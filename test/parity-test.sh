@@ -453,70 +453,77 @@ jq -e 'any(.unreadable[]; .block == true and (.reason | contains("unreadable pol
 grep -qx CLAUDE.md < <(git -C "$T/ask-repo" show --name-only --pretty=format: HEAD) && fail "CLAUDE.md leaked into the OMP auto-checkpoint"
 [ -n "$(git -C "$T/ask-repo" status --porcelain=v1 -- CLAUDE.md)" ] || fail "OMP auto-checkpoint consumed the CLAUDE.md edit"
 
-git clone -q "$T/repo" "$T/slow-repo"
-git -C "$T/slow-repo" config user.name substrate
-git -C "$T/slow-repo" config user.email substrate@localhost
-cat > "$T/slow-engine" <<SH
-#!/usr/bin/env bash
-[ "\${1:-}" = checkpoint ] && sleep 4
-exec '$(command -v substrate-engine)' "\$@"
-SH
-chmod +x "$T/slow-engine"
-cat > "$T/omp-slow-stop.ts" <<'TS'
+cat > "$T/omp-stop-budget.ts" <<'TS'
 import { appendFileSync, writeFileSync } from "node:fs";
 
-const [extensionPath, probePath, repo] = process.argv.slice(2);
+const [extensionPath, probePath, repo, scenario] = process.argv.slice(2);
 const { bootProbe } = await import(probePath);
 const probe = await bootProbe(extensionPath);
 const ctx = probe.context(repo);
+const owned = `${repo}/owned.sh`;
 const head = () => new TextDecoder().decode(Bun.spawnSync(["git", "-C", repo, "rev-parse", "HEAD"]).stdout).trim();
+const edit = async (id: string, change: () => void) => {
+	const event = probe.writeEvent(id, owned);
+	await probe.callAll("tool_call", event, ctx);
+	change();
+	await probe.resultAll(event, ctx);
+};
 const stopNow = async () => {
 	const result = (await probe.handlers.session_stop[0]({ stop_hook_active: false }, ctx)) ?? null;
 	return { result, head: head(), messages: probe.messages.length };
 };
+const until = async (done: () => boolean) => {
+	const deadline = Date.now() + 60_000;
+	while (!done() && Date.now() < deadline) await Bun.sleep(100);
+};
 await probe.callAll("session_start", {}, ctx);
-
-const red = probe.writeEvent("slow-red", `${repo}/owned.sh`);
-await probe.callAll("tool_call", red, ctx);
-appendFileSync(`${repo}/owned.sh`, "# now we check the thing\n# first we validate, then we proceed\n# finally we finish\n");
-await probe.resultAll(red, ctx);
-const redStop = await stopNow();
-const deadline = Date.now() + 60_000;
-while (probe.messages.length === 0 && Date.now() < deadline) await Bun.sleep(100);
-
-const green = probe.writeEvent("slow-green", `${repo}/owned.sh`);
-await probe.callAll("tool_call", green, ctx);
-writeFileSync(`${repo}/owned.sh`, '#!/usr/bin/env bash\nprintf "owned\\n"\nprintf "slow\\n"\n');
-await probe.resultAll(green, ctx);
-const greenBefore = head();
-const greenStop = await stopNow();
-const afterStop = await probe.tools.substrate_checkpoint.execute(
-	"after-slow-stop",
-	{ message: "fix(shell): checkpoint after a slow stop" },
-	undefined,
-	undefined,
-	ctx,
-);
-console.log(
-	JSON.stringify({
-		redStop,
-		greenBefore,
-		greenStop,
-		afterStop,
-		finalHead: head(),
-		messages: probe.messages,
-		notifications: probe.notifications,
-	}),
-);
+const report: Record<string, unknown> = { before: head() };
+if (scenario === "slow") {
+	await edit("slow-red", () =>
+		appendFileSync(owned, "# now we check the thing\n# first we validate, then we proceed\n# finally we finish\n"),
+	);
+	report.redStop = await stopNow();
+	await until(() => probe.messages.length > 0);
+	await edit("slow-green", () => writeFileSync(owned, '#!/usr/bin/env bash\nprintf "owned\\n"\nprintf "slow\\n"\n'));
+	report.greenStop = await stopNow();
+	report.afterStop = await probe.tools.substrate_checkpoint.execute(
+		"after-slow-stop",
+		{ message: "fix(shell): checkpoint after a slow stop" },
+		undefined,
+		undefined,
+		ctx,
+	);
+} else {
+	await edit("late-owned", () => writeFileSync(owned, '#!/usr/bin/env bash\nprintf "owned\\n"\nprintf "late\\n"\n'));
+	report.stop = await stopNow();
+	report.nextTurn = (await probe.handlers.before_agent_start[0]({ systemPrompt: ["base"] }, ctx)) != null;
+	await edit("late-next", () => appendFileSync(owned, 'printf "next turn\\n"\n'));
+	await until(
+		() => probe.messages.length > 0 || probe.notifications.some((note) => note.message.includes("auto-checkpoint")),
+	);
+}
+console.log(JSON.stringify({ ...report, finalHead: head(), messages: probe.messages, notifications: probe.notifications }));
 TS
-slow=$(SUBSTRATE_OMP_HANDLER_BUDGET_MS=1000 SUBSTRATE_ENGINE_BIN="$T/slow-engine" bun "$T/omp-slow-stop.ts" \
-    "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" "$T/slow-repo") \
-    || fail "OMP slow-stop probe failed"
+stop_probe() {
+    git clone -q "$T/repo" "$T/$1-repo"
+    git -C "$T/$1-repo" config user.name substrate
+    git -C "$T/$1-repo" config user.email substrate@localhost
+    cat > "$T/$1-engine" <<SH
+#!/usr/bin/env bash
+[ "\${*:1:$3}" = "$4" ] && sleep $5
+exec '$(command -v substrate-engine)' "\$@"
+SH
+    chmod +x "$T/$1-engine"
+    SUBSTRATE_OMP_HANDLER_BUDGET_MS="$2" SUBSTRATE_ENGINE_BIN="$T/$1-engine" bun "$T/omp-stop-budget.ts" \
+        "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" "$T/$1-repo" "$1"
+}
+
+slow=$(stop_probe slow 3000 1 checkpoint 5) || fail "OMP slow-stop probe failed"
 jq -e '.redStop.result == null and .redStop.messages == 0' <<< "$slow" >/dev/null \
     || fail "OMP stop waited for a checkpoint that outlasts the handler budget: $slow"
 jq -e 'any(.messages[]; .options.deliverAs == "nextTurn" and (.message.content | contains("Automatic checkpoint failed")))' \
     <<< "$slow" >/dev/null || fail "OMP did not hand a late checkpoint failure to the next turn: $slow"
-jq -e '.greenStop.result == null and .greenStop.head == .greenBefore and .finalHead != .greenBefore' \
+jq -e '.greenStop.result == null and .greenStop.head == .before and .finalHead != .before' \
     <<< "$slow" >/dev/null || fail "OMP stop returned only after the slow checkpoint committed: $slow"
 jq -e '.afterStop.isError == true and (.afterStop.content[0].text | contains("no pending agent-owned changes"))' \
     <<< "$slow" >/dev/null || fail "OMP checkpoint tool did not wait for the in-flight stop checkpoint: $slow"
@@ -524,5 +531,15 @@ jq -e 'any(.notifications[]; .message | contains("auto-checkpoint"))' <<< "$slow
     || fail "OMP did not report the late auto-checkpoint: $slow"
 [ "$(git -C "$T/slow-repo" log -1 --pretty=%s)" = 'chore(agent): checkpoint owned work at session stop' ] \
     || fail "OMP late auto-checkpoint did not commit the owned work"
+
+late=$(stop_probe late 1000 2 "hook check-hard" 3) || fail "OMP late-preflight probe failed"
+jq -e '.stop.result == null and .nextTurn and .finalHead == .before' <<< "$late" >/dev/null \
+    || fail "OMP launched the stop checkpoint after the session settled: $late"
+jq -e 'any(.messages[]; .options.deliverAs == "nextTurn" and (.message.content | contains("Automatic checkpoint skipped")))' \
+    <<< "$late" >/dev/null || fail "OMP did not report the skipped stop checkpoint to the next turn: $late"
+jq -e 'all(.notifications[]; .message | contains("auto-checkpoint") | not)' <<< "$late" >/dev/null \
+    || fail "OMP reported an auto-checkpoint that a settled stop must not start: $late"
+[ -n "$(git -C "$T/late-repo" status --porcelain=v1 -- owned.sh)" ] \
+    || fail "OMP late stop committed the next turn's edit"
 
 printf 'parity-test: structural mirrors, lifecycle, checkpoint, command, push, and ask parity green\n'

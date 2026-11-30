@@ -40,7 +40,12 @@ async function policyProtectedPending(root: string, paths: string[]): Promise<st
 type StopContext = { ui: { notify(message: string, level: "info" | "warning" | "error"): void } };
 type StopBlock = { continue: true; additionalContext: string; decision: "block"; reason: string };
 
-async function evaluateStop(root: string, stopHookActive: boolean, ctx: StopContext): Promise<StopBlock | undefined> {
+async function evaluateStop(
+	root: string,
+	stopHookActive: boolean,
+	released: AbortSignal,
+	ctx: StopContext,
+): Promise<StopBlock | undefined> {
 	await withRootLock(root, async () => {
 		await engineObserve(root);
 	});
@@ -68,7 +73,9 @@ async function evaluateStop(root: string, stopHookActive: boolean, ctx: StopCont
 	const trackingError = status?.trackingError ?? null;
 	const driftNotice = status?.driftNotice ?? null;
 	let autoFailure = "";
-	if (pendingOwned.length > 0 && !stopHookActive && !trackingError) {
+	const autoEligible = pendingOwned.length > 0 && !stopHookActive && !trackingError;
+	const autoSkipped = autoEligible && released.aborted;
+	if (autoEligible && !autoSkipped) {
 		const result = await runCheckpointTransaction(
 			root,
 			sessionId(root),
@@ -116,6 +123,7 @@ async function evaluateStop(root: string, stopHookActive: boolean, ctx: StopCont
 		unowned.length > 0 ? `Unowned pending paths (left in place): ${unowned.join(", ")}` : "",
 		driftNotice ? driftNotice : "",
 		trackingError ? `Ownership tracking error: ${trackingError}` : "",
+		autoSkipped ? "Automatic checkpoint skipped because the session settled before the stop check finished." : "",
 		autoFailure ? `Automatic checkpoint failed:\n${autoFailure}` : "",
 	].filter(Boolean);
 	const reason = [
@@ -143,9 +151,12 @@ function registerSessionLifecycle(pi: ExtensionAPI): void {
 	pi.on("session_stop", async (event, ctx) => {
 		const root = findGateRoot(ctx.cwd);
 		if (!root) return;
-		const stop = trackStop(root, () => evaluateStop(root, event.stop_hook_active, ctx));
-		const outcome = await settleWithin(stop, handlerBudgetMs());
+		const release = new AbortController();
+		const released = event.signal ? AbortSignal.any([event.signal, release.signal]) : release.signal;
+		const stop = trackStop(root, () => evaluateStop(root, event.stop_hook_active, released, ctx));
+		const outcome = await settleWithin(stop, handlerBudgetMs(), released);
 		if (outcome.settled) return outcome.value;
+		release.abort();
 		ctx.ui.notify("Substrate is still checking this session's owned work in the background.", "info");
 		void stop.then(
 			(late) => {

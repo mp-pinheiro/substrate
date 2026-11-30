@@ -143,15 +143,19 @@ function handlerBudgetMs(): number {
 
 type Settled<T> = { settled: true; value: T } | { settled: false };
 
-async function settleWithin<T>(work: Promise<T>, ms: number): Promise<Settled<T>> {
+async function settleWithin<T>(work: Promise<T>, ms: number, signal?: AbortSignal): Promise<Settled<T>> {
 	const outcome = work.then((value): Settled<T> => ({ settled: true, value }));
 	outcome.catch(() => undefined);
 	const expiry = Promise.withResolvers<Settled<T>>();
-	const timer = setTimeout(() => expiry.resolve({ settled: false }), ms);
+	const expire = () => expiry.resolve({ settled: false });
+	const timer = setTimeout(expire, ms);
+	signal?.addEventListener("abort", expire, { once: true });
+	if (signal?.aborted) expire();
 	try {
 		return await Promise.race([outcome, expiry.promise]);
 	} finally {
 		clearTimeout(timer);
+		signal?.removeEventListener("abort", expire);
 	}
 }
 

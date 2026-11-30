@@ -23,7 +23,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 	};
 	export type BeforeAgentStartEvent = { systemPrompt: string[] };
 	export type BeforeAgentStartResult = { systemPrompt: string[] } | undefined;
-	export type SessionStopEvent = { stop_hook_active: boolean };
+	export type SessionStopEvent = { stop_hook_active: boolean; signal?: AbortSignal };
 	export type SessionStopResult =
 		| {
 				continue?: boolean;
