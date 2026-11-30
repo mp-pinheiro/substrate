@@ -30,6 +30,15 @@
             "command": "substrate-engine hook gate-before-push"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate-engine hook agent-lifecycle observe"
+          }
+        ]
       }
     ],
     "PostToolUse": [

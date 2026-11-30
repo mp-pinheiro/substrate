@@ -1,6 +1,7 @@
 type ProbeContext = {
 	cwd: string;
 	hasUI: boolean;
+	sessionManager: { getSessionId(): string };
 	ui: {
 		notify(message: string, type: string): void;
 		confirm(title: string, message: string): Promise<boolean>;
@@ -48,10 +49,15 @@ export function createProbe() {
 		},
 		typebox: { Type: { Object: schema, String: schema, Boolean: schema, Optional: schema, Array: schema } },
 	};
-	function context(cwd: string, approval: ProbeApproval = { hasUI: false, approve: false }): ProbeContext {
+	function context(
+		cwd: string,
+		approval: ProbeApproval = { hasUI: false, approve: false },
+		session = "probe-session",
+	): ProbeContext {
 		return {
 			cwd,
 			hasUI: approval.hasUI,
+			sessionManager: { getSessionId: () => session },
 			ui: {
 				notify(message: string, type: string) {
 					notifications.push({ message, type });
@@ -83,6 +89,11 @@ export function createProbe() {
 		}
 		return result;
 	}
+	async function runTool(event: ProbeEvent, ctx: ProbeContext, effect: () => void = () => {}): Promise<unknown> {
+		await callAll("tool_call", event, ctx);
+		effect();
+		return resultAll(event, ctx);
+	}
 	function writeEvent(toolCallId: string, path: string): ProbeEvent {
 		return {
 			toolName: "write",
@@ -103,6 +114,7 @@ export function createProbe() {
 		context,
 		callAll,
 		resultAll,
+		runTool,
 		writeEvent,
 		label: () => label,
 	};

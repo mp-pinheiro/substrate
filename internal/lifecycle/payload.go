@@ -29,6 +29,18 @@ func sessionFromPayload(payload []byte) (session string, malformed bool) {
 	}
 }
 
+func toolPhaseFromPayload(payload []byte) (event, toolUseID string) {
+	val, err := canonjson.Unmarshal(payload)
+	if err != nil {
+		return "", ""
+	}
+	obj, ok := val.(*canonjson.Object)
+	if !ok {
+		return "", ""
+	}
+	return objString(obj, "hook_event_name"), objString(obj, "tool_use_id")
+}
+
 func jqRawSessionID(obj *canonjson.Object) string {
 	v, ok := obj.Get("session_id")
 	if !ok {

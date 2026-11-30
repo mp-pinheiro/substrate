@@ -86,6 +86,11 @@ while :; do
             exit 0
         fi
         cd "$dir" || exit 0
+        if [ "$hook" = agent-lifecycle ] \
+            && [ "$(jq -r '.hook_event_name // empty' <<< "$payload" 2>/dev/null)" = PreToolUse ]; then
+            substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload" >/dev/null 2>&1
+            exit 0
+        fi
         exec substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload"
     fi
     [ "$dir" = "/" ] && exit 0

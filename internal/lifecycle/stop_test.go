@@ -123,7 +123,7 @@ func TestEvaluateStopDecisionMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := evaluateStop(tc.ledger, tc.current, tc.stopActive)
+			d := evaluateStop(tc.ledger, tc.current, tc.stopActive, nil)
 			if !stringSliceEqual(d.Pending, tc.wantPending) {
 				t.Errorf("Pending = %v, want %v", d.Pending, tc.wantPending)
 			}
@@ -153,14 +153,28 @@ func TestEvaluateStopReentrancy(t *testing.T) {
 	ledger := ledgerFixture(t, "rev1", "fp1", "", "", []string{"a.txt"}, true)
 	current := snapshotFixture("rev1", "fp1", "", map[string]string{"a.txt": "file:aa"})
 
-	d := evaluateStop(ledger, current, false)
+	d := evaluateStop(ledger, current, false, nil)
 	if !d.AlreadyBlocked {
 		t.Fatal("AlreadyBlocked should be true when the ledger already carries stopBlocked")
 	}
 
-	d2 := evaluateStop(ledgerFixture(t, "rev1", "fp1", "", "", []string{"a.txt"}, false), current, true)
+	d2 := evaluateStop(ledgerFixture(t, "rev1", "fp1", "", "", []string{"a.txt"}, false), current, true, nil)
 	if !d2.StopActive {
 		t.Fatal("StopActive should reflect the payload's stop_hook_active flag")
+	}
+}
+
+func TestEvaluateStopLeavesContestedPathsToTheirSession(t *testing.T) {
+	current := snapshotFixture("rev1", "fp1", "", map[string]string{"a.txt": "file:aa", "b.txt": "file:bb"})
+	d := evaluateStop(ledgerFixture(t, "rev1", "fp1", "", "", []string{"a.txt", "b.txt"}, false), current, false, []string{"b.txt"})
+	if !stringSliceEqual(d.Pending, []string{"a.txt"}) || !stringSliceEqual(d.Unowned, []string{"b.txt"}) || !d.AttemptCheckpoint {
+		t.Fatalf("contested b.txt must stay out of the stop checkpoint: pending=%v unowned=%v attempt=%v", d.Pending, d.Unowned, d.AttemptCheckpoint)
+	}
+
+	moved := snapshotFixture("rev1", "fp2", "", map[string]string{"b.txt": "file:b2"})
+	only := evaluateStop(ledgerFixture(t, "rev1", "fp1", "", "", []string{"b.txt"}, false), moved, false, []string{"b.txt"})
+	if only.Tracking != "" || !only.CleanExit {
+		t.Fatalf("a session owning only another session's paths must exit cleanly: tracking=%q clean=%v", only.Tracking, only.CleanExit)
 	}
 }
 

@@ -19,7 +19,7 @@ func (e *Engine) Complete(ctx context.Context, session, commit string, handoff [
 
 	current := e.snapshot(ctx)
 	owned := intersectPreserveOrder(current.Entries.Keys(), objStringArray(state, "ownedPaths"))
-	pending := subtractPreserveOrder(owned, handoff)
+	pending := subtractPreserveOrder(subtractPreserveOrder(owned, handoff), e.foreignClaims(session, current))
 	if len(pending) != 0 {
 		return Result{Stderr: []byte("substrate lifecycle: checkpoint left owned paths pending\n"), Code: 2}
 	}
@@ -31,6 +31,7 @@ func (e *Engine) Complete(ctx context.Context, session, commit string, handoff [
 	next.Set("observed", current.Doc())
 	next.Set("initial", current.Doc())
 	next.Set("ownedPaths", []canonjson.Value{})
+	next.Delete("claimedPaths")
 	next.Set("trackingError", nil)
 	next.Set("driftNotice", nil)
 	next.Set("stopBlocked", false)

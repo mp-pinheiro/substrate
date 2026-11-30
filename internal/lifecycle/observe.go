@@ -11,11 +11,14 @@ import (
 
 func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	session, _ := sessionFromPayload(payload)
+	event, toolUseID := toolPhaseFromPayload(payload)
 	statePath := e.statePath(session)
+	defer lockLedger(statePath)()
 	current := e.snapshot(ctx)
 
 	if _, err := os.Stat(statePath); err != nil {
 		state := newLedger(session, e.paths.RepoRoot, current, "SessionStart ownership state missing")
+		applyToolPhase(state, event, toolUseID, current)
 		return e.writeLedgerResult(statePath, state)
 	}
 
@@ -39,6 +42,7 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 		next.Set("driftNotice", nil)
 		next.Set("stopBlocked", false)
 		next.Set("completedCommit", current.Revision)
+		applyToolPhase(next, event, toolUseID, current)
 		return e.writeLedgerResult(statePath, next)
 	}
 
@@ -55,6 +59,7 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 		next.Set("driftNotice", "repository revision changed outside the checkpoint transaction; ownership re-baselined")
 	}
 
+	applyToolPhase(next, event, toolUseID, current)
 	return e.writeLedgerResult(statePath, next)
 }
 

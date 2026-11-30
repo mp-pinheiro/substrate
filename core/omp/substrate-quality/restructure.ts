@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { writeRuntimeState } from "./identity";
-import { sessionId } from "./runtime";
 import { blockedToolResult, registerGateTool, runRestructureTransaction } from "./transactions";
 
 function registerRestructureTool(pi: ExtensionAPI): void {
@@ -37,7 +36,7 @@ function registerRestructureTool(pi: ExtensionAPI): void {
 			parameters,
 			blockedPrefix: "restructure",
 		},
-		async (root, params, io) => {
+		async (root, session, params, io) => {
 			const input = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
 			const op = typeof input.op === "string" ? input.op : "";
 			const revision = typeof input.revision === "string" ? input.revision : "";
@@ -60,7 +59,7 @@ function registerRestructureTool(pi: ExtensionAPI): void {
 				"--message",
 				message,
 				"--session",
-				sessionId(root),
+				session,
 				...(message2 ? ["--message2", message2] : []),
 				...(into ? ["--into", into] : []),
 				...paths.flatMap((path) => ["--path", path]),

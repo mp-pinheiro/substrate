@@ -27,8 +27,8 @@ import {
 	engineStatus,
 	handlerBudgetMs,
 	isReadOnlyTool,
-	queueObserve,
-	sessionId,
+	ledgerSession,
+	observeToolPhase,
 	settleWithin,
 	stopInFlight,
 	withRootLock,
@@ -88,7 +88,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			parameters: checkpointParameters,
 			blockedPrefix: "checkpoint",
 		},
-		async (root, params, io) => {
+		async (root, session, params, io) => {
 			if (
 				!params ||
 				typeof params !== "object" ||
@@ -102,7 +102,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			if ("content" in acceptance) return acceptance;
 			const declined = await confirmRegressionAcceptance(io, acceptance, "This checkpoint");
 			if (declined) return declined;
-			const status = await withRootLock(root, () => engineStatus(root));
+			const status = await withRootLock(root, () => engineStatus(root, session));
 			const pendingOwned = status?.pendingOwned ?? [];
 			const dirtyPaths = status?.dirtyPaths ?? [];
 			const leftover = dirtyPaths.filter((p) => !pendingOwned.includes(p)).sort();
@@ -113,8 +113,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 						: "[substrate — hand to user] policy.protected: no pending agent-owned changes; preserve the work and ask the user to handle it",
 				);
 			}
-			const sid = sessionId(root);
-			const result = await runCheckpointTransaction(root, sid, message, acceptance.keys, acceptance.reason, io);
+			const result = await runCheckpointTransaction(root, session, message, acceptance.keys, acceptance.reason, io);
 			const summary = result.summary;
 			if (!result.receipt) {
 				writeRuntimeState(root, {
@@ -173,7 +172,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			parameters: updateParameters,
 			blockedPrefix: "update",
 		},
-		async (root, params, io) => {
+		async (root, _session, params, io) => {
 			const input = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
 			if (input.message !== undefined && typeof input.message !== "string") {
 				return blockedToolResult("update blocked: message must be a string");
@@ -216,10 +215,11 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		}
 		if (event.systemPrompt.some((part) => part.includes(SUBSTRATE_POLICY))) return;
 	return withRootLock(root, async () => {
-		await engineEnsureStarted(root);
-		await engineObserve(root);
+		const session = ledgerSession(ctx);
+		await engineEnsureStarted(root, session);
+		await engineObserve(root, session);
 		writeRuntimeState(root, { loadedAt: new Date().toISOString() });
-		const status = await engineStatus(root);
+		const status = await engineStatus(root, session);
 		const dirtyPaths = status?.dirtyPaths ?? [];
 		const owned = status?.ownedPaths ?? [];
 		const unowned = dirtyPaths.filter((p) => !owned.includes(p)).sort();
@@ -299,12 +299,20 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const report = [result.stdout, result.stderr].join("\n").trim().split("\n").slice(-25).join("\n");
 		return blockedBash(`blocked: push guard rejected this state\n${report}`);
 	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		const root = trackingRoot(event, ctx.cwd);
+		if (!root) return;
+		const phase = { event: "PreToolUse" as const, toolUseId: event.toolCallId };
+		await settleWithin(observeToolPhase(root, ledgerSession(ctx), phase), handlerBudgetMs());
+	});
 	// mirrors: agent-lifecycle.sh observe — feed the engine ledger after each
 	// non-read-only tool call; the engine owns snapshot/fingerprint/reconcile.
 	pi.on("tool_result", async (event, ctx) => {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
-		await settleWithin(queueObserve(root), handlerBudgetMs());
+		const phase = { event: "PostToolUse" as const, toolUseId: event.toolCallId };
+		await settleWithin(observeToolPhase(root, ledgerSession(ctx), phase), handlerBudgetMs());
 	});
 
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered

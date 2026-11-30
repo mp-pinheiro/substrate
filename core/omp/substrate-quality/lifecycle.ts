@@ -7,7 +7,7 @@ import {
 	engineStatus,
 	handlerBudgetMs,
 	readRuntimeState,
-	sessionId,
+	ledgerSession,
 	settleWithin,
 	trackStop,
 	withRootLock,
@@ -42,14 +42,15 @@ type StopBlock = { continue: true; additionalContext: string; decision: "block";
 
 async function evaluateStop(
 	root: string,
+	session: string,
 	stopHookActive: boolean,
 	released: AbortSignal,
 	ctx: StopContext,
 ): Promise<StopBlock | undefined> {
 	await withRootLock(root, async () => {
-		await engineObserve(root);
+		await engineObserve(root, session);
 	});
-	const status = await engineStatus(root);
+	const status = await engineStatus(root, session);
 	if (!status) {
 		const reason = "[substrate — completion blocked]\nOwnership status unavailable; retry the session stop hook.";
 		if (stopHookActive) {
@@ -78,7 +79,7 @@ async function evaluateStop(
 	if (autoEligible && !autoSkipped) {
 		const result = await runCheckpointTransaction(
 			root,
-			sessionId(root),
+			session,
 			"chore(agent): checkpoint owned work at session stop",
 		);
 		const receipt = result.receipt;
@@ -101,7 +102,8 @@ async function evaluateStop(
 		}
 		autoFailure = result.summary;
 	}
-	const unowned = dirtyPaths.filter((path) => !pendingOwned.includes(path)).sort();
+	const contested = status?.contestedPaths ?? [];
+	const unowned = dirtyPaths.filter((path) => !pendingOwned.includes(path) && !contested.includes(path)).sort();
 	const blockingOwnership =
 		pendingOwned.length > 0 || (Boolean(trackingError) && dirtyPaths.length > 0);
 	const revision = status?.revision ?? "";
@@ -121,6 +123,7 @@ async function evaluateStop(
 			? `Policy-protected pending paths require policy repair: ${fixableProtected.join(", ")}`
 			: "",
 		unowned.length > 0 ? `Unowned pending paths (left in place): ${unowned.join(", ")}` : "",
+		contested.length > 0 ? `Paths another agent session's tool calls changed (left in place): ${contested.join(", ")}` : "",
 		driftNotice ? driftNotice : "",
 		trackingError ? `Ownership tracking error: ${trackingError}` : "",
 		autoSkipped ? "Automatic checkpoint skipped because the session settled before the stop check finished." : "",
@@ -153,7 +156,8 @@ function registerSessionLifecycle(pi: ExtensionAPI): void {
 		if (!root) return;
 		const release = new AbortController();
 		const released = event.signal ? AbortSignal.any([event.signal, release.signal]) : release.signal;
-		const stop = trackStop(root, () => evaluateStop(root, event.stop_hook_active, released, ctx));
+		const session = ledgerSession(ctx);
+		const stop = trackStop(root, () => evaluateStop(root, session, event.stop_hook_active, released, ctx));
 		const outcome = await settleWithin(stop, handlerBudgetMs(), released);
 		if (outcome.settled) return outcome.value;
 		release.abort();

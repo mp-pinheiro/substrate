@@ -24,9 +24,9 @@ type stopDecision struct {
 	AlreadyBlocked    bool
 }
 
-func evaluateStop(state *canonjson.Object, current *Snapshot, stopActive bool) stopDecision {
+func evaluateStop(state *canonjson.Object, current *Snapshot, stopActive bool, contested []string) stopDecision {
 	paths := current.Entries.Keys()
-	owned := objStringArray(state, "ownedPaths")
+	owned := subtractPreserveOrder(objStringArray(state, "ownedPaths"), contested)
 	pending := intersectPreserveOrder(paths, owned)
 	unowned := subtractPreserveOrder(paths, owned)
 
@@ -102,7 +102,7 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 		return Result{Code: 2}
 	}
 	current := e.snapshot(ctx)
-	decision := evaluateStop(state, current, stopHookActive(payload))
+	decision := evaluateStop(state, current, stopHookActive(payload), e.foreignClaims(session, current))
 	cfg, _ := config.LoadConfig(e.paths.ConfigPath)
 	uncommittable := 0
 	var handoff []string

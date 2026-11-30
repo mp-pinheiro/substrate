@@ -85,10 +85,10 @@ await handlers.session_start[0]({}, context);
 await probe.commands.substrate.handler("", context);
 const writes = [];
 for (const path of process.argv.slice(7)) {
-	writes.push(await protect({ toolName: "write", input: { path } }, { cwd: outsideCwd }));
+	writes.push(await protect({ toolName: "write", input: { path } }, probe.context(outsideCwd)));
 }
-const policyRepo = await policy({ systemPrompt: ["base"] }, { cwd: repoCwd });
-const policyOutside = await policy({ systemPrompt: ["base"] }, { cwd: outsideCwd });
+const policyRepo = await policy({ systemPrompt: ["base"] }, probe.context(repoCwd));
+const policyOutside = await policy({ systemPrompt: ["base"] }, probe.context(outsideCwd));
 const lspCall = {
 	toolName: "lsp",
 	toolCallId: "mutating-lsp",
@@ -96,9 +96,9 @@ const lspCall = {
 	content: [{ type: "text", text: "rename applied" }],
 	isError: false,
 };
-await probe.callAll("tool_call", lspCall, { cwd: outsideCwd });
+await probe.callAll("tool_call", lspCall, probe.context(outsideCwd));
 appendFileSync(scanFile, "# now we check the thing\n");
-const lsp = await probe.resultAll(lspCall, { cwd: outsideCwd });
+const lsp = await probe.resultAll(lspCall, probe.context(outsideCwd));
 const lspRead = await probe.resultAll(
 	{
 		toolName: "lsp",
@@ -107,7 +107,7 @@ const lspRead = await probe.resultAll(
 		content: [{ type: "text", text: "references found" }],
 		isError: false,
 	},
-	{ cwd: outsideCwd },
+	probe.context(outsideCwd),
 );
 console.log(
 	JSON.stringify({

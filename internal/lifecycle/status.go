@@ -21,7 +21,8 @@ func (e *Engine) Status(ctx context.Context, session string) Result {
 
 	current := e.snapshot(ctx)
 	owned := objStringArray(state, "ownedPaths")
-	pending := intersectPreserveOrder(current.Entries.Keys(), owned)
+	contested := intersectPreserveOrder(e.foreignClaims(session, current), owned)
+	pending := subtractPreserveOrder(intersectPreserveOrder(current.Entries.Keys(), owned), contested)
 	observed := objObject(state, "observed")
 
 	doc := canonjson.NewObject().
@@ -30,6 +31,7 @@ func (e *Engine) Status(ctx context.Context, session string) Result {
 		Set("ownedPaths", stringsToValues(owned)).
 		Set("dirtyPaths", stringsToValues(current.Entries.Keys())).
 		Set("pendingOwned", stringsToValues(pending)).
+		Set("contestedPaths", stringsToValues(contested)).
 		Set("trackingError", nullable(objString(state, "trackingError"))).
 		Set("driftNotice", nullable(objString(state, "driftNotice"))).
 		Set("revision", current.Revision).

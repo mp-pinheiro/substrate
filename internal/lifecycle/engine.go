@@ -83,7 +83,7 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 	case "start":
 		return e.Start(ctx, payload)
 	case "observe":
-		return e.Observe(ctx, payload)
+		return neverBlockTool(payload, e.Observe(ctx, payload))
 	case "verify":
 		return e.Verify(ctx, session)
 	case "status":

@@ -341,9 +341,8 @@ git -C "$T/hydrate-repo" config user.email substrate@localhost
 bun "$T/omp-hydrate.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
     "$T/hydrate-repo" seed >/dev/null \
     || fail "hydration seed probe failed"
-digest=$(printf '%s' "$T/hydrate-repo" | sha256sum | cut -c1-16)
 jq -e '.observed.entries["owned.sh"] | type == "string"' \
-    "$T/hydrate-repo/.git/substrate/agent-sessions/substrate-omp-$digest.json" >/dev/null \
+    "$T/hydrate-repo/.git/substrate/agent-sessions/substrate-omp-probe-session.json" >/dev/null \
     || fail "engine session ledger did not persist owned entries"
 hydrated=$(bun "$T/omp-hydrate.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
     "$T/hydrate-repo" hydrate) \
@@ -462,12 +461,7 @@ const probe = await bootProbe(extensionPath);
 const ctx = probe.context(repo);
 const owned = `${repo}/owned.sh`;
 const head = () => new TextDecoder().decode(Bun.spawnSync(["git", "-C", repo, "rev-parse", "HEAD"]).stdout).trim();
-const edit = async (id: string, change: () => void) => {
-	const event = probe.writeEvent(id, owned);
-	await probe.callAll("tool_call", event, ctx);
-	change();
-	await probe.resultAll(event, ctx);
-};
+const edit = (id: string, change: () => void) => probe.runTool(probe.writeEvent(id, owned), ctx, change);
 const stopNow = async () => {
 	const result = (await probe.handlers.session_stop[0]({ stop_hook_active: false }, ctx)) ?? null;
 	return { result, head: head(), messages: probe.messages.length };
@@ -541,5 +535,77 @@ jq -e 'all(.notifications[]; .message | contains("auto-checkpoint") | not)' <<< 
     || fail "OMP reported an auto-checkpoint that a settled stop must not start: $late"
 [ -n "$(git -C "$T/late-repo" status --porcelain=v1 -- owned.sh)" ] \
     || fail "OMP late stop committed the next turn's edit"
+
+git clone -q "$T/repo" "$T/shared-repo"
+git -C "$T/shared-repo" config user.name substrate
+git -C "$T/shared-repo" config user.email substrate@localhost
+cat > "$T/omp-two-sessions.ts" <<'TS'
+import { appendFileSync, writeFileSync } from "node:fs";
+
+const [extensionPath, probePath, repo] = process.argv.slice(2);
+const { bootProbe } = await import(probePath);
+const probe = await bootProbe(extensionPath);
+const first = probe.context(repo, undefined, "session-a");
+const second = probe.context(repo, undefined, "session-b");
+const committed = () =>
+	new TextDecoder()
+		.decode(Bun.spawnSync(["git", "-C", repo, "show", "--name-only", "--pretty=format:", "HEAD"]).stdout)
+		.trim()
+		.split("\n");
+const quietTool = (id: string) => ({ toolName: "bash", toolCallId: id, input: { command: "true" }, content: [], isError: false });
+const stop = async (ctx: typeof first) => (await probe.handlers.session_stop[0]({ stop_hook_active: false }, ctx)) ?? null;
+await probe.callAll("session_start", {}, first);
+await probe.callAll("session_start", {}, second);
+await probe.runTool(probe.writeEvent("first-edit", `${repo}/owned.sh`), first, () =>
+	appendFileSync(`${repo}/owned.sh`, 'printf "first session\\n"\n'),
+);
+await probe.runTool(probe.writeEvent("second-edit", `${repo}/theirs.sh`), second, () =>
+	writeFileSync(`${repo}/theirs.sh`, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "second session\\n"\n', { mode: 0o755 }),
+);
+await probe.runTool(quietTool("first-quiet"), first);
+const firstStop = await stop(first);
+const afterFirst = committed();
+await probe.runTool(quietTool("second-quiet"), second);
+const secondStop = await stop(second);
+console.log(JSON.stringify({ firstStop, afterFirst, secondStop, afterSecond: committed(), notifications: probe.notifications }));
+TS
+two=$(bun "$T/omp-two-sessions.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
+    "$T/shared-repo") || fail "OMP two-session probe failed"
+jq -e '.firstStop == null and (.afterFirst | index("owned.sh")) != null and (.afterFirst | index("theirs.sh")) == null' \
+    <<< "$two" >/dev/null || fail "OMP stop committed another session's edit: $two"
+jq -e '.secondStop == null and (.afterSecond | index("theirs.sh")) != null and (.afterSecond | index("owned.sh")) == null' \
+    <<< "$two" >/dev/null || fail "OMP stop did not commit its own session's edit: $two"
+
+git clone -q "$T/repo" "$T/claude-repo"
+git -C "$T/claude-repo" config user.name substrate
+git -C "$T/claude-repo" config user.email substrate@localhost
+claude_hook() { printf '%s\n' "$2" | ( cd "$T/claude-repo" && substrate-engine hook agent-lifecycle "$1" ); }
+claude_tool() { claude_hook observe "{\"session_id\":\"$1\",\"hook_event_name\":\"$2\",\"tool_use_id\":\"$3\"}"; }
+claude_hook start '{"session_id":"claude-a"}' >/dev/null
+claude_hook start '{"session_id":"claude-b"}' >/dev/null
+claude_tool claude-a PreToolUse a1
+printf 'printf "claude a\\n"\n' >> "$T/claude-repo/owned.sh"
+claude_tool claude-a PostToolUse a1
+claude_tool claude-b PreToolUse b1
+printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "claude b\\n"\n' > "$T/claude-repo/theirs.sh"
+chmod +x "$T/claude-repo/theirs.sh"
+claude_tool claude-b PostToolUse b1
+claude_tool claude-a PreToolUse a2
+claude_tool claude-a PostToolUse a2
+( cd "$T/claude-repo" && substrate-engine hook agent-lifecycle status claude-a ) > "$T/claude-status.out"
+jq -e '.pendingOwned == ["owned.sh"] and .contestedPaths == ["theirs.sh"]' "$T/claude-status.out" >/dev/null \
+    || fail "Claude session a owns the file session b wrote in its own tool call: $(cat "$T/claude-status.out")"
+claude_hook stop '{"session_id":"claude-a","stop_hook_active":false}' > "$T/claude-stop.out" 2>&1 \
+    || fail "Claude session a stop did not auto-checkpoint its own work: $(cat "$T/claude-stop.out")"
+grep -qx owned.sh < <(git -C "$T/claude-repo" show --name-only --pretty=format: HEAD) \
+    || fail "Claude session a auto-checkpoint missed owned.sh"
+grep -qx theirs.sh < <(git -C "$T/claude-repo" show --name-only --pretty=format: HEAD) \
+    && fail "Claude session a auto-checkpoint committed session b's file"
+claude_tool claude-b PreToolUse b2
+claude_tool claude-b PostToolUse b2
+claude_hook stop '{"session_id":"claude-b","stop_hook_active":false}' > "$T/claude-stop.out" 2>&1 \
+    || fail "Claude session b stop did not auto-checkpoint its own work: $(cat "$T/claude-stop.out")"
+grep -qx theirs.sh < <(git -C "$T/claude-repo" show --name-only --pretty=format: HEAD) \
+    || fail "Claude session b auto-checkpoint missed theirs.sh"
 
 printf 'parity-test: structural mirrors, lifecycle, checkpoint, command, push, and ask parity green\n'

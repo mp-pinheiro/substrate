@@ -60,11 +60,11 @@ function readRuntimeState(root: string): Record<string, unknown> {
 	}
 }
 
-// Deterministic per-repo session id: same repo → same id → same engine ledger,
-// so ownership carries forward across omp restarts (observe reconciles).
-function sessionId(root: string): string {
-	return `substrate-omp-${createHash("sha256").update(resolve(root)).digest("hex").slice(0, 16)}`;
+function ledgerSession(ctx: { sessionManager: { getSessionId(): string } }): string {
+	return `substrate-omp-${ctx.sessionManager.getSessionId().replace(/[^A-Za-z0-9._-]/g, "-")}`;
 }
+
+const startedLedgers = new Set<string>();
 
 function engineBaseCmd(root: string): string[] {
 	const fromEnv = process.env.SUBSTRATE_ENGINE_BIN;
@@ -76,21 +76,23 @@ function engineBaseCmd(root: string): string[] {
 
 // Ensure the engine ledger exists for this session (start creates it; observe
 // requires it). Idempotent: if status answers, the ledger is already live.
-async function engineEnsureStarted(root: string): Promise<void> {
-	const sid = sessionId(root);
-	const status = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", sid]);
-	if (status.exitCode === 0) return;
-	await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "start"], {
-		stdin: JSON.stringify({ session_id: sid }),
-	});
+async function engineEnsureStarted(root: string, session: string): Promise<void> {
+	const key = `${root}\0${session}`;
+	if (startedLedgers.has(key)) return;
+	const status = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session]);
+	if (status.exitCode !== 0) {
+		await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "start"], {
+			stdin: JSON.stringify({ session_id: session }),
+		});
+	}
+	startedLedgers.add(key);
 }
 
-// Feed the engine ledger after a tool call; the engine computes the snapshot,
-// reconciles observed/initial, recomputes ownedPaths, detects maintenance transitions.
-async function engineObserve(root: string): Promise<void> {
-	const sid = sessionId(root);
+type ToolPhase = { event: "PreToolUse" | "PostToolUse"; toolUseId: string };
+
+async function engineObserve(root: string, session: string, phase?: ToolPhase): Promise<void> {
 	await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "observe"], {
-		stdin: JSON.stringify({ session_id: sid }),
+		stdin: JSON.stringify({ session_id: session, hook_event_name: phase?.event, tool_use_id: phase?.toolUseId }),
 	});
 }
 
@@ -98,6 +100,7 @@ type OwnershipStatus = {
 	ownedPaths: string[];
 	dirtyPaths: string[];
 	pendingOwned: string[];
+	contestedPaths?: string[];
 	trackingError: string | null;
 	driftNotice: string | null;
 	revision: string;
@@ -106,9 +109,8 @@ type OwnershipStatus = {
 	error: string | null;
 };
 
-async function engineStatus(root: string): Promise<OwnershipStatus | null> {
-	const sid = sessionId(root);
-	const result = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", sid]);
+async function engineStatus(root: string, session: string): Promise<OwnershipStatus | null> {
+	const result = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session]);
 	if (result.exitCode !== 0) return null;
 	try {
 		return JSON.parse(result.stdout.trim()) as OwnershipStatus;
@@ -159,18 +161,11 @@ async function settleWithin<T>(work: Promise<T>, ms: number, signal?: AbortSigna
 	}
 }
 
-const queuedObserves = new Map<string, Promise<void>>();
-
-function queueObserve(root: string): Promise<void> {
-	const queued = queuedObserves.get(root);
-	if (queued) return queued;
-	const next = withRootLock(root, async () => {
-		queuedObserves.delete(root);
-		await engineEnsureStarted(root);
-		await engineObserve(root);
+function observeToolPhase(root: string, session: string, phase?: ToolPhase): Promise<void> {
+	return withRootLock(root, async () => {
+		await engineEnsureStarted(root, session);
+		await engineObserve(root, session, phase);
 	});
-	queuedObserves.set(root, next);
-	return next;
 }
 
 const stopWork = new Map<string, Promise<void>>();
@@ -200,9 +195,9 @@ export {
 	engineStatus,
 	handlerBudgetMs,
 	isReadOnlyTool,
-	queueObserve,
+	ledgerSession,
+	observeToolPhase,
 	readRuntimeState,
-	sessionId,
 	runtimeStatePath,
 	settleWithin,
 	stopInFlight,

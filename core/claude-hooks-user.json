@@ -30,6 +30,15 @@
             "command": "bash \"$HOME/.claude/hooks/substrate-launch.sh\" gate-before-push.sh"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/substrate-launch.sh\" agent-lifecycle.sh observe"
+          }
+        ]
       }
     ],
     "PostToolUse": [

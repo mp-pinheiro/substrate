@@ -9,6 +9,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 	export type ToolResult = { content: ToolContent[]; details?: unknown; isError?: boolean };
 	export type ToolEvent = {
 		toolName: string;
+		toolCallId: string;
 		input: Record<string, unknown>;
 		isError?: boolean;
 		content: ToolContent[];
@@ -16,6 +17,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 	export type ToolCtx = {
 		cwd: string;
 		hasUI: boolean;
+		sessionManager: { getSessionId(): string };
 		ui: {
 			notify(message: string, level: "info" | "warning" | "error"): void;
 			confirm(title: string, message: string): Promise<boolean>;
