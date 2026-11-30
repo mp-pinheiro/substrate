@@ -95,5 +95,9 @@ declare module "@oh-my-pi/pi-coding-agent" {
 				handler: (args: string, ctx: ToolCtx) => Promise<void> | void;
 			},
 		): void;
+		sendMessage(
+			message: { customType: string; content: string; display?: boolean },
+			options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" | "aside" },
+		): void;
 	};
 }

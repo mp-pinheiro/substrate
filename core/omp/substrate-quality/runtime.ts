@@ -134,16 +134,75 @@ function withRootLock<T>(root: string, run: () => Promise<T>): Promise<T> {
 	return queued;
 }
 
+const HANDLER_BUDGET_MS = 20_000;
+
+function handlerBudgetMs(): number {
+	const requested = Number(process.env.SUBSTRATE_OMP_HANDLER_BUDGET_MS);
+	return requested > 0 && requested < HANDLER_BUDGET_MS ? requested : HANDLER_BUDGET_MS;
+}
+
+type Settled<T> = { settled: true; value: T } | { settled: false };
+
+async function settleWithin<T>(work: Promise<T>, ms: number): Promise<Settled<T>> {
+	const outcome = work.then((value): Settled<T> => ({ settled: true, value }));
+	outcome.catch(() => undefined);
+	const expiry = Promise.withResolvers<Settled<T>>();
+	const timer = setTimeout(() => expiry.resolve({ settled: false }), ms);
+	try {
+		return await Promise.race([outcome, expiry.promise]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+const queuedObserves = new Map<string, Promise<void>>();
+
+function queueObserve(root: string): Promise<void> {
+	const queued = queuedObserves.get(root);
+	if (queued) return queued;
+	const next = withRootLock(root, async () => {
+		queuedObserves.delete(root);
+		await engineEnsureStarted(root);
+		await engineObserve(root);
+	});
+	queuedObserves.set(root, next);
+	return next;
+}
+
+const stopWork = new Map<string, Promise<void>>();
+
+function trackStop<T>(root: string, run: () => Promise<T>): Promise<T> {
+	const work = (stopWork.get(root) ?? Promise.resolve()).then(run);
+	const settled = work.then(
+		() => undefined,
+		() => undefined,
+	);
+	stopWork.set(root, settled);
+	void settled.then(() => {
+		if (stopWork.get(root) === settled) stopWork.delete(root);
+	});
+	return work;
+}
+
+function stopInFlight(root: string): Promise<void> | undefined {
+	return stopWork.get(root);
+}
+
 export {
 	callKey,
 	engineBaseCmd,
 	engineEnsureStarted,
 	engineObserve,
 	engineStatus,
+	handlerBudgetMs,
 	isReadOnlyTool,
+	queueObserve,
 	readRuntimeState,
 	sessionId,
 	runtimeStatePath,
+	settleWithin,
+	stopInFlight,
+	trackStop,
 	withRootLock,
 };
 export type { OwnershipStatus };

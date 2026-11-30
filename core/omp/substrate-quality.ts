@@ -25,8 +25,12 @@ import {
 	engineEnsureStarted,
 	engineObserve,
 	engineStatus,
+	handlerBudgetMs,
 	isReadOnlyTool,
+	queueObserve,
 	sessionId,
+	settleWithin,
+	stopInFlight,
 	withRootLock,
 } from "./substrate-quality/runtime";
 import {
@@ -204,7 +208,13 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		const root = findGateRoot(ctx.cwd);
-		if (!root || event.systemPrompt.some((part) => part.includes(SUBSTRATE_POLICY))) return;
+		if (!root) return;
+		const stopping = stopInFlight(root);
+		if (stopping) {
+			ctx.ui.notify("Substrate is finishing the session-stop checkpoint before this turn starts.", "info");
+			await settleWithin(stopping, handlerBudgetMs());
+		}
+		if (event.systemPrompt.some((part) => part.includes(SUBSTRATE_POLICY))) return;
 	return withRootLock(root, async () => {
 		await engineEnsureStarted(root);
 		await engineObserve(root);
@@ -294,17 +304,16 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	pi.on("tool_result", async (event, ctx) => {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
-		await withRootLock(root, async () => {
-			await engineEnsureStarted(root);
-			await engineObserve(root);
-		});
+		await settleWithin(queueObserve(root), handlerBudgetMs());
 	});
 
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered
 	pi.on("tool_result", async (event, ctx) => {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
-		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "changed-files-scan"]);
+		const deadline = AbortSignal.timeout(handlerBudgetMs());
+		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "changed-files-scan"], { signal: deadline });
+		if (deadline.aborted) return;
 		const at = new Date().toISOString();
 		if (result.exitCode === 0) {
 			writeRuntimeState(root, { lastScan: { status: "pass", at } });

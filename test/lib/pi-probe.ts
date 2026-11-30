@@ -27,6 +27,7 @@ export function createProbe() {
 	const tools: Record<string, ProbeTool> = {};
 	const notifications: Array<{ message: string; type: string }> = [];
 	const prompts: Array<{ title: string; message: string }> = [];
+	const messages: Array<{ message: Record<string, unknown>; options?: Record<string, unknown> }> = [];
 	let label = "";
 	const schema = (..._args: unknown[]): Record<string, never> => ({});
 	const pi = {
@@ -41,6 +42,9 @@ export function createProbe() {
 		},
 		registerTool(tool: ProbeTool) {
 			tools[tool.name] = tool;
+		},
+		sendMessage(message: Record<string, unknown>, options?: Record<string, unknown>) {
+			messages.push({ message, options });
 		},
 		typebox: { Type: { Object: schema, String: schema, Boolean: schema, Optional: schema, Array: schema } },
 	};
@@ -95,6 +99,7 @@ export function createProbe() {
 		tools,
 		notifications,
 		prompts,
+		messages,
 		context,
 		callAll,
 		resultAll,

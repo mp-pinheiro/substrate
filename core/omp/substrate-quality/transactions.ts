@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { findGateRoot, runCommand } from "./policy";
 import type { ApprovalContext } from "./policy";
+import { stopInFlight } from "./runtime";
 
 type CheckpointReceipt = {
 	commit: string;
@@ -159,6 +160,11 @@ function registerGateTool(
 				);
 			}
 			const progress = onUpdate && ((text: string) => onUpdate({ content: [{ type: "text" as const, text }] }));
+			const stopping = stopInFlight(root);
+			if (stopping) {
+				progress?.("Waiting for the session-stop checkpoint to finish");
+				await stopping;
+			}
 			return run(root, params, { progress, signal, approval: ctx });
 		},
 	});
