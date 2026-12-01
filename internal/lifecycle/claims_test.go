@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -55,5 +56,26 @@ func TestForeignClaimsCountOnlyCurrentClaimsFromThisCheckout(t *testing.T) {
 	current := snapshotFixture("rev", "fp", "", map[string]string{"mine.sh": "file:m", "theirs.sh": "file:t", "rewritten.sh": "file:new"})
 	if got := e.foreignClaims("me", current); !stringSliceEqual(got, []string{"theirs.sh"}) {
 		t.Fatalf("foreignClaims = %v, want [theirs.sh]", got)
+	}
+}
+
+func TestStateDirKeepsLinkedCheckoutsApart(t *testing.T) {
+	main := t.TempDir()
+	linked := t.TempDir()
+	meta := filepath.Join(main, ".git")
+	shared := filepath.Join(meta, "substrate", "agent-sessions")
+	if got := StateDir(meta, main); got != shared {
+		t.Fatalf("main checkout state dir = %s, want %s", got, shared)
+	}
+	own := StateDir(meta, linked)
+	if own == shared || filepath.Dir(own) != shared {
+		t.Fatalf("linked checkout state dir = %s, want its own subdirectory of %s", own, shared)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(linked, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got := StateDir(meta, alias); got != own {
+		t.Fatalf("a symlinked path to the linked checkout got %s, want %s", got, own)
 	}
 }

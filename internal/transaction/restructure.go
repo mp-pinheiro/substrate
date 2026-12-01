@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -53,7 +54,7 @@ func RunRestructure(ctx context.Context, args []string) int {
 
 	var allowedChanges []string
 	if opts.session != "" {
-		stateDir := filepath.Join(metadataDir, "substrate", "agent-sessions")
+		stateDir := lifecycle.StateDir(metadataDir, repoRoot)
 		allowedChanges = readSessionChanges(stateDir, opts.session)
 	} else {
 		allowedChanges = opts.allowChanges
@@ -293,7 +294,7 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 	}
 
 	if opts.session != "" {
-		stateDir := filepath.Join(metadataDir, "substrate", "agent-sessions")
+		stateDir := lifecycle.StateDir(metadataDir, repoRoot)
 		_ = updateSessionAfterRestructure(stateDir, repo, opts.session, newRevision, newChanges)
 	}
 

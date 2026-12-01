@@ -68,7 +68,7 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 			return ExitPreflight
 		}
 		le := lifecycle.New(pathsCfg, repo)
-		le.SetStateDir(filepath.Join(metadataDir, "substrate", "agent-sessions"))
+		le.SetMetadataDir(metadataDir)
 		result := le.Verify(ctx, opts.session)
 		if result.Code != 0 {
 			_, _ = os.Stderr.Write(result.Stderr)
@@ -474,7 +474,7 @@ func finishCheckpoint(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir
 		substrateDir := filepath.Join(repoRoot, ".substrate")
 		pathsCfg, _ := config.DiscoverFromSubstrateDir(substrateDir)
 		le := lifecycle.New(pathsCfg, repo)
-		le.SetStateDir(filepath.Join(metadataDir, "substrate", "agent-sessions"))
+		le.SetMetadataDir(metadataDir)
 		result := le.Complete(ctx, opts.session, commit, handoff)
 		if result.Code != 0 {
 			_, _ = os.Stderr.Write(result.Stderr)

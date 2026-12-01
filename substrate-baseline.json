@@ -118,6 +118,7 @@
   "comments:internal/hook/scan.go": 0,
   "comments:internal/jqx/jqx.go": 0,
   "comments:internal/kit/kit.go": 0,
+  "comments:internal/lifecycle/checkout.go": 0,
   "comments:internal/lifecycle/checkpoint_exec.go": 0,
   "comments:internal/lifecycle/claims.go": 0,
   "comments:internal/lifecycle/claims_test.go": 0,
@@ -325,7 +326,7 @@
   "comments:test/vendor-drift-test.sh": 0,
   "comments:test/vendor-source-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.6593647316538882,
+  "dup_pct": 1.6563712895643141,
   "oversized_files": 0
 },
   "direction": {
@@ -447,6 +448,7 @@
   "comments:internal/hook/scan.go": "lo",
   "comments:internal/jqx/jqx.go": "lo",
   "comments:internal/kit/kit.go": "lo",
+  "comments:internal/lifecycle/checkout.go": "lo",
   "comments:internal/lifecycle/checkpoint_exec.go": "lo",
   "comments:internal/lifecycle/claims.go": "lo",
   "comments:internal/lifecycle/claims_test.go": "lo",

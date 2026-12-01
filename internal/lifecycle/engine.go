@@ -25,17 +25,19 @@ type Result struct {
 }
 
 type Engine struct {
-	paths    config.Paths
-	repo     *vcs.Repo
-	stateDir string
+	paths       config.Paths
+	repo        *vcs.Repo
+	metadataDir string
+	stateDir    string
 }
 
 func New(paths config.Paths, repo *vcs.Repo) *Engine {
 	return &Engine{paths: paths, repo: repo}
 }
 
-func (e *Engine) SetStateDir(dir string) {
-	e.stateDir = dir
+func (e *Engine) SetMetadataDir(metadataDir string) {
+	e.metadataDir = metadataDir
+	e.stateDir = StateDir(metadataDir, e.paths.RepoRoot)
 }
 
 func (e *Engine) statePath(session string) string {
@@ -53,7 +55,7 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 	if err != nil {
 		return Result{Code: 0}
 	}
-	e.stateDir = filepath.Join(metadata, "substrate", "agent-sessions")
+	e.SetMetadataDir(metadata)
 	if err := os.MkdirAll(e.stateDir, 0o755); err != nil {
 		return Result{Stderr: []byte(msgCannotCreateStateDir), Code: 2}
 	}

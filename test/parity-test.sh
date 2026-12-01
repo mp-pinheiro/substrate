@@ -643,4 +643,21 @@ jq -e '.main.details.status == "passed" and .linked.details.status == "passed"' 
 [ "$(git -C "$T/wt-main" log -1 --pretty=%s)" = 'fix(shell): checkpoint the main checkout' ] \
     || fail "OMP main-checkout checkpoint wrote the wrong commit"
 
+wt_hook() { printf '%s\n' "$3" | ( cd "$1" && substrate-engine hook agent-lifecycle "$2" ); }
+wt_edit() {
+    wt_hook "$1" observe "{\"session_id\":\"claude-shared\",\"hook_event_name\":\"PreToolUse\",\"tool_use_id\":\"$2\"}"
+    printf 'printf "%s\\n"\n' "$2" >> "$1/owned.sh"
+    wt_hook "$1" observe "{\"session_id\":\"claude-shared\",\"hook_event_name\":\"PostToolUse\",\"tool_use_id\":\"$2\"}"
+}
+wt_hook "$T/wt-main" start '{"session_id":"claude-shared"}' >/dev/null
+wt_edit "$T/wt-main" claude-main
+wt_edit "$T/wt-linked" claude-linked
+for checkout in wt-main wt-linked; do
+    ( cd "$T/$checkout" && substrate-engine checkpoint --session claude-shared --message "fix(shell): checkpoint $checkout for claude" ) \
+        > "$T/wt-claude.out" 2>&1 \
+        || fail "Claude session mixed up the ledgers of two linked worktrees in $checkout: $(cat "$T/wt-claude.out")"
+    [ "$(git -C "$T/$checkout" log -1 --pretty=%s)" = "fix(shell): checkpoint $checkout for claude" ] \
+        || fail "Claude checkpoint in $checkout wrote the wrong commit"
+done
+
 printf 'parity-test: structural mirrors, lifecycle, checkpoint, command, push, and ask parity green\n'

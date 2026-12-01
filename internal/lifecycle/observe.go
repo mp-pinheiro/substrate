@@ -132,7 +132,7 @@ func reconcileLedger(state *canonjson.Object, current *Snapshot, changed []strin
 }
 
 func (e *Engine) maintenanceReconcileApplies(ctx context.Context, from, to string) bool {
-	receiptPath := filepath.Join(e.stateDir, "..", "maintenance-receipt.json")
+	receiptPath := filepath.Join(e.metadataDir, "substrate", "maintenance-receipt.json")
 	if !e.maintenanceReceiptMatches(ctx, receiptPath) {
 		return false
 	}
