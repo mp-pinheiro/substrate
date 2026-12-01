@@ -215,7 +215,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		}
 		if (event.systemPrompt.some((part) => part.includes(SUBSTRATE_POLICY))) return;
 	return withRootLock(root, async () => {
-		const session = ledgerSession(ctx);
+		const session = ledgerSession(ctx, root);
 		await engineEnsureStarted(root, session);
 		await engineObserve(root, session);
 		writeRuntimeState(root, { loadedAt: new Date().toISOString() });
@@ -304,7 +304,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
 		const phase = { event: "PreToolUse" as const, toolUseId: event.toolCallId };
-		await settleWithin(observeToolPhase(root, ledgerSession(ctx), phase), handlerBudgetMs());
+		await settleWithin(observeToolPhase(root, ledgerSession(ctx, root), phase), handlerBudgetMs());
 	});
 	// mirrors: agent-lifecycle.sh observe — feed the engine ledger after each
 	// non-read-only tool call; the engine owns snapshot/fingerprint/reconcile.
@@ -312,7 +312,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
 		const phase = { event: "PostToolUse" as const, toolUseId: event.toolCallId };
-		await settleWithin(observeToolPhase(root, ledgerSession(ctx), phase), handlerBudgetMs());
+		await settleWithin(observeToolPhase(root, ledgerSession(ctx, root), phase), handlerBudgetMs());
 	});
 
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered

@@ -165,7 +165,7 @@ function registerGateTool(
 				progress?.("Waiting for the session-stop checkpoint to finish");
 				await stopping;
 			}
-			return run(root, ledgerSession(ctx), params, { progress, signal, approval: ctx });
+			return run(root, ledgerSession(ctx, root), params, { progress, signal, approval: ctx });
 		},
 	});
 }

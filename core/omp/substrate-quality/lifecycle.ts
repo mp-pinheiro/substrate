@@ -156,7 +156,7 @@ function registerSessionLifecycle(pi: ExtensionAPI): void {
 		if (!root) return;
 		const release = new AbortController();
 		const released = event.signal ? AbortSignal.any([event.signal, release.signal]) : release.signal;
-		const session = ledgerSession(ctx);
+		const session = ledgerSession(ctx, root);
 		const stop = trackStop(root, () => evaluateStop(root, session, event.stop_hook_active, released, ctx));
 		const outcome = await settleWithin(stop, handlerBudgetMs(), released);
 		if (outcome.settled) return outcome.value;

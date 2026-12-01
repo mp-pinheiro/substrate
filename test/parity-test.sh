@@ -341,8 +341,9 @@ git -C "$T/hydrate-repo" config user.email substrate@localhost
 bun "$T/omp-hydrate.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
     "$T/hydrate-repo" seed >/dev/null \
     || fail "hydration seed probe failed"
+checkout=$(printf '%s' "$(realpath "$T/hydrate-repo")" | sha256sum | cut -c1-16)
 jq -e '.observed.entries["owned.sh"] | type == "string"' \
-    "$T/hydrate-repo/.git/substrate/agent-sessions/substrate-omp-probe-session.json" >/dev/null \
+    "$T/hydrate-repo/.git/substrate/agent-sessions/substrate-omp-probe-session-$checkout.json" >/dev/null \
     || fail "engine session ledger did not persist owned entries"
 hydrated=$(bun "$T/omp-hydrate.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
     "$T/hydrate-repo" hydrate) \
@@ -607,5 +608,39 @@ claude_hook stop '{"session_id":"claude-b","stop_hook_active":false}' > "$T/clau
     || fail "Claude session b stop did not auto-checkpoint its own work: $(cat "$T/claude-stop.out")"
 grep -qx theirs.sh < <(git -C "$T/claude-repo" show --name-only --pretty=format: HEAD) \
     || fail "Claude session b auto-checkpoint missed theirs.sh"
+
+git clone -q "$T/repo" "$T/wt-main"
+git -C "$T/wt-main" config user.name substrate
+git -C "$T/wt-main" config user.email substrate@localhost
+git -C "$T/wt-main" worktree add -q -b linked "$T/wt-linked"
+cat > "$T/omp-worktrees.ts" <<'TS'
+import { appendFileSync } from "node:fs";
+
+const [extensionPath, probePath, main, linked] = process.argv.slice(2);
+const { bootProbe } = await import(probePath);
+const probe = await bootProbe(extensionPath);
+const inMain = probe.context(main, undefined, "shared-session");
+const inLinked = probe.context(linked, undefined, "shared-session");
+const append = (checkout: string, text: string) => () => appendFileSync(`${checkout}/owned.sh`, text);
+await probe.callAll("session_start", {}, inMain);
+await probe.runTool(probe.writeEvent("main-edit", `${main}/owned.sh`), inMain, append(main, 'printf "main\\n"\n'));
+await probe.runTool(probe.writeEvent("linked-edit", `${linked}/owned.sh`), inMain, append(linked, 'printf "linked\\n"\n'));
+const checkpoint = (ctx: typeof inMain, message: string) =>
+	probe.tools.substrate_checkpoint.execute(message, { message }, undefined, undefined, ctx);
+console.log(
+	JSON.stringify({
+		main: await checkpoint(inMain, "fix(shell): checkpoint the main checkout"),
+		linked: await checkpoint(inLinked, "fix(shell): checkpoint the linked checkout"),
+	}),
+);
+TS
+worktrees=$(bun "$T/omp-worktrees.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" \
+    "$T/wt-main" "$T/wt-linked") || fail "OMP linked-worktree probe failed"
+jq -e '.main.details.status == "passed" and .linked.details.status == "passed"' <<< "$worktrees" >/dev/null \
+    || fail "OMP session mixed up the ledgers of two linked worktrees: $worktrees"
+[ "$(git -C "$T/wt-linked" log -1 --pretty=%s)" = 'fix(shell): checkpoint the linked checkout' ] \
+    || fail "OMP linked-worktree checkpoint wrote the wrong commit"
+[ "$(git -C "$T/wt-main" log -1 --pretty=%s)" = 'fix(shell): checkpoint the main checkout' ] \
+    || fail "OMP main-checkout checkpoint wrote the wrong commit"
 
 printf 'parity-test: structural mirrors, lifecycle, checkpoint, command, push, and ask parity green\n'

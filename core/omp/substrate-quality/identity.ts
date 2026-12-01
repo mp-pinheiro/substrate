@@ -87,7 +87,7 @@ function initializeRuntime(pi: ExtensionAPI): boolean {
 		// report.sh's write_report stages into a gitignored temp file (see
 		// core/report.sh ensure_report_ignored), so this can run unlocked.
 		const reportWarning = await refreshReport(root);
-		await observeToolPhase(root, ledgerSession(ctx));
+		await observeToolPhase(root, ledgerSession(ctx, root));
 		writeRuntimeState(root, { loadedAt: new Date().toISOString() });
 		if (reportWarning) ctx.ui.notify(`Substrate ${reportWarning}`, "warning");
 		ctx.ui.notify(`Substrate active · ${EXTENSION_HASH.slice(0, 8)} · ${root}`, "info");

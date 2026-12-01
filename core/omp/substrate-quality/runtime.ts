@@ -4,7 +4,7 @@
 // state machine that previously lived here was a parallel implementation of
 // internal/lifecycle and is deleted — one home for policy (issue #12 rc #3).
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runCommand, toolPath } from "./policy";
 
@@ -60,8 +60,10 @@ function readRuntimeState(root: string): Record<string, unknown> {
 	}
 }
 
-function ledgerSession(ctx: { sessionManager: { getSessionId(): string } }): string {
-	return `substrate-omp-${ctx.sessionManager.getSessionId().replace(/[^A-Za-z0-9._-]/g, "-")}`;
+function ledgerSession(ctx: { sessionManager: { getSessionId(): string } }, root: string): string {
+	const session = ctx.sessionManager.getSessionId().replace(/[^A-Za-z0-9._-]/g, "-");
+	const checkout = createHash("sha256").update(realpathSync(root)).digest("hex").slice(0, 16);
+	return `substrate-omp-${session}-${checkout}`;
 }
 
 const startedLedgers = new Set<string>();
