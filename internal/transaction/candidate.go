@@ -114,10 +114,7 @@ func (c *Candidate) seedGitRepo(ctx context.Context) error {
 		args []string
 	}{
 		{"git", []string{"-C", c.Dir, "init", "-q", "--initial-branch=main"}},
-		{"git", []string{"-C", c.Dir, "config", "user.name", "substrate-checkpoint"}},
-		{"git", []string{"-C", c.Dir, "config", "user.email", "substrate@localhost"}},
 		{"git", []string{"-C", c.Dir, "add", "-f", "-A"}},
-		{"git", []string{"-C", c.Dir, "commit", "-q", "--allow-empty", "-m", "chore: seed checkpoint candidate"}},
 	}
 	for _, s := range steps {
 		if err := xshell.Check(xshell.Run(ctx, s.name, s.args...)); err != nil {

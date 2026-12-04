@@ -51,8 +51,32 @@ rm -f staged.txt
 
 printf '%s\n' "$canary" > untracked.txt
 scan_red "Git untracked addition" untracked.txt
+[ -z "$(git diff --cached --name-only)" ] || fail "pending scan staged untracked.txt in the real index"
 rm -f untracked.txt
+
+printf 'forced.txt\n' >> .git/info/exclude
+printf '%s\n' "$canary" > forced.txt
+git add -f forced.txt
+scan_red "Git force-added ignored file" forced.txt
+git rm -q --cached forced.txt
+rm -f forced.txt
+
+printf '%s\n' "$canary" > committed.txt
+git add committed.txt
+git commit -q --no-verify -m 'test: commit canary'
+scan_red "Git unpublished commit" committed.txt
+git reset -q --hard HEAD~1
 scan_green "clean Git tree did not recover"
+
+mkdir -p "$T/unborn-git"
+cd "$T/unborn-git" || exit 9
+export SUBSTRATE_DIR="$PWD/.substrate"
+git init -q --initial-branch=main
+"$KIT_ROOT/bin/substrate" init --profile base --vcs git >/dev/null 2>&1 || fail "Git init without commits failed"
+scan_green "Git repository without commits"
+printf '%s\n' "$canary" > fresh.txt
+scan_red "Git repository without commits" fresh.txt
+rm -f fresh.txt
 
 mkdir -p "$T/jj-repo"
 cd "$T/jj-repo" || exit 9
@@ -91,6 +115,8 @@ git push -q --no-verify -u origin main || fail "maintenance fixture push failed"
 git fetch -q origin || fail "maintenance fixture fetch failed"
 git show-ref --verify --quiet refs/remotes/origin/main \
     || fail "maintenance fixture origin ref missing"
+export SUBSTRATE_DIR="$PWD/.substrate"
+scan_green "pushed Git canary was rescanned as pending work"
 if ! out=$("$KIT_ROOT/bin/substrate" bootstrap --profile base --vcs git --checkpoint --accept-baseline --repo-only 2>&1); then
     fail "maintenance candidate rejected the unchanged seed: $out"
 fi
@@ -110,4 +136,4 @@ grep -Fq 'substrate.json' <<< "$out" \
 grep -Fq 'potential secrets in pending work' <<< "$out" \
     || fail "pending secret failure was not reported"
 
-printf 'gitleaks-scope-test: Git tracked, staged, untracked and Jujutsu pending coverage green\n'
+printf 'gitleaks-scope-test: Git tracked, staged, force-added, untracked, unpublished, unborn, published and Jujutsu pending coverage green\n'
