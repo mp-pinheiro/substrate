@@ -3,48 +3,49 @@
 # shellcheck source=./engine-shim.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/engine-shim.sh" 2>/dev/null || true
 
-synthetic_git_tip() {
-    local index tree tip rc parent=()
-    index=$(mktemp) || return 1
-    rm -f "$index"
-    (
-        export GIT_INDEX_FILE="$index"
-        if git rev-parse --verify HEAD >/dev/null 2>&1; then
-            git read-tree HEAD || exit 1
-            parent=(-p HEAD)
-        else
-            git read-tree --empty || exit 1
-        fi
-        git add -A -- . || exit 1
-        tree=$(git write-tree) || exit 1
-        export GIT_AUTHOR_NAME=substrate GIT_AUTHOR_EMAIL=substrate@localhost
-        export GIT_COMMITTER_NAME=substrate GIT_COMMITTER_EMAIL=substrate@localhost
-        tip=$(printf 'substrate pending scan\n' | git commit-tree "$tree" "${parent[@]}") || exit 1
-        printf '%s\n' "$tip"
-    )
-    rc=$?
-    rm -f "$index"
-    return "$rc"
+pending_scan_uses_jj() {
+    [ -e .jj ] && command -v jj >/dev/null 2>&1
 }
 
 pending_git_tip() {
-    if [ -e .jj ] && command -v jj >/dev/null 2>&1; then
-        jj log -r @ --no-graph -T 'commit_id' 2>/dev/null
+    local tip
+    if pending_scan_uses_jj; then
+        tip=$(jj log -r @ --no-graph -T 'commit_id' 2>/dev/null) || return 1
+        [ -n "$tip" ] || return 1
+        printf '%s\n' "$tip"
     else
-        synthetic_git_tip
+        git rev-parse --verify -q HEAD || true
     fi
 }
 
 pending_gitleaks_log_opts() {
-    local tip oid opts
+    local tip oid first
+    local -a revs
     tip=$(pending_git_tip) || return 1
-    [ -n "$tip" ] || return 1
-    opts="$tip"
+    [ -n "$tip" ] || return 0
+    revs=("$tip")
     while IFS= read -r oid; do
         [ -n "$oid" ] || continue
-        opts="$opts ^$oid"
+        revs+=("^$oid")
     done < <(git for-each-ref --format='%(objectname)' refs/remotes | LC_ALL=C sort -u)
-    printf '%s\n' "$opts"
+    first=$(git rev-list -n 1 "${revs[@]}" --) || return 1
+    [ -n "$first" ] || return 0
+    local IFS=' '
+    printf '%s\n' "${revs[*]}"
+}
+
+pending_git_index() {
+    local index live
+    pending_scan_uses_jj && return 0
+    index=$(mktemp) || return 1
+    live=$(git rev-parse --git-path index) || { rm -f "$index"; return 1; }
+    if [ -f "$live" ]; then
+        cp -- "$live" "$index" || { rm -f "$index"; return 1; }
+    else
+        rm -f "$index"
+    fi
+    GIT_INDEX_FILE="$index" git add -A -- . || { rm -f "$index"; return 1; }
+    printf '%s\n' "$index"
 }
 
 gitleaks_config_hash() {
