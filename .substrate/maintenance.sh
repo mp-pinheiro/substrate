@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
+maintenance_record_phase() {
+    "$1" maintenance external-status "$2" "$3" \
+        || warn "maintenance receipt still reports the $2 phase as the engine left it"
+}
+
 maintenance_run() {
-    local dir root bin rc
+    local dir root bin rc arg harness=1
     dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     root="$(cd "$dir/.." && pwd)"
     bin="${SUBSTRATE_ENGINE_BIN:-$root/build/substrate-engine}"
+    for arg in "$@"; do
+        [ "$arg" != --repo-only ] || harness=0
+    done
+    [ "${SUBSTRATE_NO_USER_HARNESS:-}" != "1" ] || harness=0
+    declare -F install_user_harness >/dev/null 2>&1 || harness=0
     SUBSTRATE_KIT_ROOT="$root" "$bin" maintenance "$@"
     rc=$?
-    if [ "$rc" -eq 0 ] && declare -F sync_repo_runtime >/dev/null 2>&1; then
-        sync_repo_runtime || rc=1
-    fi
-    if [ "$rc" -eq 0 ] && [ "${SUBSTRATE_NO_USER_HARNESS:-}" != "1" ] && declare -F install_user_harness >/dev/null 2>&1; then
-        install_user_harness || rc=1
+    [ "$rc" -eq 0 ] || return "$rc"
+    if declare -F sync_repo_runtime >/dev/null 2>&1 && ! sync_repo_runtime; then
+        rc=1
+        maintenance_record_phase "$bin" repoRuntime failed
+        [ "$harness" -eq 0 ] || maintenance_record_phase "$bin" userHarness pending
+    elif [ "$harness" -eq 1 ] && ! install_user_harness; then
+        rc=1
+        maintenance_record_phase "$bin" userHarness failed
     fi
     if [ "$rc" -eq 0 ] && [ -f substrate.json ] \
         && [ "$(jq -r '.ci.provider // "github"' substrate.json 2>/dev/null)" = "external" ]; then
