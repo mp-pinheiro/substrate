@@ -260,21 +260,12 @@ sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     SG=()
     resolve_sg
-    local errf out rc
-    errf=$(mktemp)
-    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=stream "$@" 2>"$errf")
-    rc=$?
-    if [ "$rc" -eq 1 ] && [ -z "$out" ]; then
-        rm -f "$errf"
-        return 1
-    fi
-    if [ "$rc" -ne 0 ]; then
-        cat "$errf" >&2
-        rm -f "$errf"
-        die_infra "ast-grep failed on pattern '$pattern' (rc=$rc) — cannot pass blind"
-    fi
-    rm -f "$errf"
-    printf '%s' "$out"
+    local out
+    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "$@")
+    jq -e 'type == "array"' <<< "$out" >/dev/null \
+        || die_infra "ast-grep produced no JSON for pattern '$pattern': the gate cannot pass blind"
+    jq -e 'length > 0' <<< "$out" >/dev/null || return 1
+    jq -c '.[]' <<< "$out"
 }
 
 cfg_check_json() {

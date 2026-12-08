@@ -67,6 +67,7 @@ The interfaces every component implements. Change these deliberately — everyth
 - `slop_fixtures` are native-language files each containing exactly one slop comment; `selftest` injects every one and requires red at the injected path. Include an extensionless shebang fixture when the profile declares `shebang` mappings. A profile without fixtures cannot pass selftest.
 - `shebang` maps interpreter names onto a claim entry (`{"interpreters": ["bash", "sh"], "as": ".sh"}`) so extensionless executables are claimed source, not ledger fodder.
 - `check_fixtures` pair a bad file (or directory) with the check that must reject it: `[{"file": "fixtures/bad-vet.go", "fails": "61-go-vet.sh"}]`. `test/matrix.sh` injects each into a scratch repo and requires the gate red with the check named. A profile that ships checks without check_fixtures fails the matrix — checks without an oracle do not ship. Missing profile tools are infrastructure failures in every environment.
+- `blind_checks` pair tools with the checks that must fail closed when those tools break: `[{"tools": ["ast-grep", "bunx"], "fails": ["75-no-inline-sql.sh"]}]`. `test/matrix.sh` shadows each tool with a stub that exits 1 and prints nothing, then requires the gate to report every listed check as an infrastructure failure.
 
 ## langmap.json (generated into `.substrate/` by init/update; never hand-edited)
 

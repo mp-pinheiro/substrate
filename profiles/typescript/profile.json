@@ -27,6 +27,9 @@
     { "file": "fixtures/bad-as-any.tsx", "fails": "74-no-as-any.sh" },
     { "file": "fixtures/bad-inline-sql.ts", "fails": "75-no-inline-sql.sh" }
   ],
+  "blind_checks": [
+    { "tools": ["ast-grep", "bunx"], "fails": ["74-no-as-any.sh", "75-no-inline-sql.sh"] }
+  ],
   "lsp": {
     "typescript-language-server": { "bin": "typescript-language-server", "hint": "bun install -g typescript-language-server typescript" }
   }

@@ -131,6 +131,28 @@ for name in "${profiles[@]}"; do
             fi
         done < <(jq -r '(.check_fixtures // [])[] | "\(.file)\t\(.fails)\t\(.dest // "")"' "$pdir/profile.json")
 
+        while IFS=$'\t' read -r blind_tools blind_fails; do
+            [ -n "$blind_tools" ] || continue
+            read -r -a blind_tool_list <<< "$blind_tools"
+            read -r -a blind_fail_list <<< "$blind_fails"
+            shim=$(mktemp -d)
+            for tool in "${blind_tool_list[@]}"; do
+                printf '#!/usr/bin/env bash\nexit 1\n' > "$shim/$tool"
+                chmod +x "$shim/$tool"
+            done
+            out=$(PATH="$shim:$PATH" substrate-engine gate 2>&1)
+            rm -rf "$shim"
+            for fails_check in "${blind_fail_list[@]}"; do
+                if grep -qF "FAIL $fails_check: infrastructure failure" <<< "$out"; then
+                    echo "blind oracle: $fails_check failed closed with broken $blind_tools"
+                else
+                    printf '%s\n' "$out"
+                    echo "blind oracle FAILED: $fails_check did not fail closed with broken $blind_tools"
+                    exit 9
+                fi
+            done
+        done < <(jq -r '(.blind_checks // [])[] | "\(.tools | join(" "))\t\(.fails | join(" "))"' "$pdir/profile.json")
+
         if jq -e '(.checks // []) | length > 0' "$pdir/profile.json" >/dev/null \
             && ! jq -e '(.check_fixtures // []) | length > 0' "$pdir/profile.json" >/dev/null; then
             echo "profile ships checks but no check_fixtures — its checks have no oracle"

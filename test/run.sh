@@ -16,7 +16,7 @@ export SUBSTRATE_ENGINE_BIN="$KIT_ROOT/build/substrate-engine"
 
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(
-    ab-hooks-test ab-stop-test baseline-floor-test baseline-test battery-path-test bootstrap-test changed-scan-test
+    ab-hooks-test ab-stop-test ast-grep-checks-test baseline-floor-test baseline-test battery-path-test bootstrap-test changed-scan-test
     checkpoint-test claims-table-test comment-colon-test contract-drift-test doctor-attestation-test
     duplication-report-test engine-rollback-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test golden-ledger-test
     golden-vectors-test import-linter-packaging-test init-idempotent-test kit-embed-test maintenance-test parity-test

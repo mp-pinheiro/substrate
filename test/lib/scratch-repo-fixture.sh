@@ -11,10 +11,14 @@ scratch_repo_init() {
         || { printf 'scratch_repo_init: substrate init failed\n' >&2; return 1; }
 }
 
-scratch_suite() {
+suite_begin() {
     SUITE="$1"
     fail() { printf '%s FAIL: %s\n' "$SUITE" "$1" >&2; exit 1; }
     T=$(mktemp -d) || fail "scratch dir"
     trap 'rm -rf "$T"' EXIT
+}
+
+scratch_suite() {
+    suite_begin "$1"
     scratch_repo_init "$T/repo" "${2:-shell}" || fail "init failed"
 }

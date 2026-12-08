@@ -8,7 +8,10 @@ mapfile -t files < <(profile_files typescript typescript)
 
 [ ${#files[@]} -gt 0 ] || exit 0
 
-out=$(sg_scan ts '$OBJ.execute($SQL)' "${files[@]}") || exit 0
+out=$(sg_scan ts '$OBJ.execute($SQL)' "${files[@]}")
+rc=$?
+[ "$rc" -ne 1 ] || exit 0
+[ "$rc" -eq 0 ] || exit "$rc"
 
 SQL_FILTER='select((.metaVariables.single.SQL.text // "") | test("^[\"'\''`]\\s*(select|insert|update|delete|with)\\b"; "i"))'
 
