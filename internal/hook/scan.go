@@ -15,7 +15,6 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -141,7 +140,7 @@ func precheckInfra(paths config.Paths) error {
 }
 
 func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
-	_, _ = io.ReadAll(stdin)
+	payload, _ := io.ReadAll(stdin)
 
 	paths := e.paths()
 	if _, err := os.Stat(paths.ConfigPath); err != nil {
@@ -159,6 +158,11 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	if err != nil {
 		return 0
 	}
+	major := scanKitMajor(ctx, repo, paths.RepoRoot, changes)
+	governed := ""
+	if major >= 1 && cfg.PathRulesValid(major) {
+		governed = deletedProtected(repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, parseScanCall(payload), changes)
+	}
 
 	var changedPaths []string
 	for _, c := range changes {
@@ -167,9 +171,13 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 		}
 	}
 	if len(changedPaths) == 0 {
-		return 0
+		if governed == "" {
+			return 0
+		}
+		writeResult(nil, []byte(governed))
+		return 2
 	}
-	if !cfg.PathRulesValid(kitver.Major(paths.RepoRoot)) {
+	if !cfg.PathRulesValid(major) {
 		writeResult(nil, []byte(config.PathRulesHint+": fix the config\n"))
 		return 2
 	}
@@ -237,6 +245,7 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 		newEntries = append(newEntries, key)
 	}
 	appendCacheLines(cachePath, newEntries)
+	report.WriteString(governed)
 
 	if report.Len() == 0 {
 		return 0

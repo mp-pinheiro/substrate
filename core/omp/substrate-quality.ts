@@ -258,7 +258,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		if (!root) return;
 	if (!existsSync(join(root, ".substrate", "VERSION"))) return;
 	const result = await runCommand(root, [...engineBaseCmd(root), "hook", "protect-command"], {
-		stdin: JSON.stringify({ hook_event_name: "PreToolUse", tool_input: event.input }),
+		stdin: JSON.stringify({ hook_event_name: "PreToolUse", tool_input: event.input, cwd: ctx.cwd }),
 	});
 		return applyPolicyDecision(hookDecision(result, "BLOCKED: Bash governance guard failed"), ctx);
 	});
@@ -320,7 +320,17 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
 		const deadline = AbortSignal.timeout(handlerBudgetMs());
-		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "changed-files-scan"], { signal: deadline });
+		const target = toolPath(event.input);
+		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "changed-files-scan"], {
+			signal: deadline,
+			stdin: JSON.stringify({
+				hook_event_name: "PostToolUse",
+				session_id: ledgerSession(ctx, root),
+				tool_name: event.toolName,
+				tool_input: target ? { ...event.input, file_path: resolve(ctx.cwd, target) } : event.input,
+				cwd: ctx.cwd,
+			}),
+		});
 		if (deadline.aborted) return;
 		const at = new Date().toISOString();
 		if (result.exitCode === 0) {

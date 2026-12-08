@@ -40,6 +40,9 @@ func buildInput(payload []byte, cmdPaths ...string) (policy.Input, bool) {
 		return in, true
 	}
 	in.HookEvent = event
+	sessionCwd, _ := jqAlt(v, "cwd")
+	toolCwd, _ := jqAlt(v, "tool_input.cwd")
+	in.Cwd = policy.EffectiveCwd(sessionCwd, toolCwd)
 	return in, false
 }
 

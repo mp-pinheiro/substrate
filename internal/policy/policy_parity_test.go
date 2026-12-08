@@ -44,9 +44,11 @@ type payloadJSON struct {
 	ToolInput struct {
 		Command  string `json:"command"`
 		FilePath string `json:"file_path"`
+		Cwd      string `json:"cwd"`
 	} `json:"tool_input"`
 	Command   string `json:"command"`
 	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd"`
 }
 
 func inputFromPayload(raw []byte) Input {
@@ -56,7 +58,7 @@ func inputFromPayload(raw []byte) Input {
 	if cmd == "" {
 		cmd = p.Command
 	}
-	return Input{Raw: raw, Command: cmd, FilePath: p.ToolInput.FilePath, SessionID: p.SessionID}
+	return Input{Raw: raw, Command: cmd, FilePath: p.ToolInput.FilePath, SessionID: p.SessionID, Cwd: EffectiveCwd(p.Cwd, p.ToolInput.Cwd)}
 }
 
 func loadCfgForTest(t *testing.T, repoRoot string) (cfg *config.Config, present, corrupt bool) {

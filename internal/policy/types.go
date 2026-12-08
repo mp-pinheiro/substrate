@@ -14,6 +14,7 @@ type Input struct {
 	FilePath  string
 	SessionID string
 	RepoRoot  string
+	Cwd       string
 	HookEvent string
 }
 

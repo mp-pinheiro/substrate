@@ -26,6 +26,10 @@ var (
 )
 
 func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
+	return protectCommandAt(kitver.Major(in.RepoRoot), in, cfg, configPresent, configCorrupt)
+}
+
+func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
 	cmd := in.Command
 	if cmd == "" {
 		return allow()
@@ -57,8 +61,14 @@ func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt b
 	if configPresent && configCorrupt {
 		return block("blocked: substrate.json is corrupt — fix it before running mutating Bash commands\n")
 	}
-	if configPresent && cfg != nil && !cfg.PathRulesValid(kitver.Major(in.RepoRoot)) {
+	if configPresent && cfg != nil && !cfg.PathRulesValid(kitMajor) {
 		return block("blocked: %s: fix the config before running Bash commands\n", config.PathRulesHint)
+	}
+	if kitMajor >= 1 {
+		if !configPresent {
+			cfg = nil
+		}
+		return guardWholeCommand(in, cfg)
 	}
 
 	mutator := commandHasMutator(cmd)
@@ -93,29 +103,26 @@ func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt b
 			}
 		}
 	}
-	if matchAnyLine(reBaselineFlags, cmd) {
-		if !sanctionedBaselineCommand(cmd) {
-			return block("BLOCKED: only a standalone substrate or substrate-engine command may move the ratchet baseline (--accept-regression, --update-baseline or --tighten); other programs, chains, pipes, redirections and substitutions are blocked so the reviewed command is the whole command\n")
-		}
-		return ask("Bash command moves the ratchet baseline (--accept-regression, --update-baseline or --tighten): it raises a ceiling or grandfathers debt, and the result lands in substrate-baseline.json. Approve only after reviewing the metric and the reason.")
+	if d, hit := baselineFlagDecision(cmd); hit {
+		return d
 	}
 	for _, needle := range agentInstructionFiles {
 		if namedMutation(cmd, mutator, needle) != mutationNone {
-			return ask("Bash command can change %s, which holds agent instructions. Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", needle)
+			return askInstructionFile(needle)
 		}
 	}
 	if namedMutation(cmd, mutator, "substrate.json") != mutationNone {
-		return ask("Bash command can change substrate.json, which holds this repo's Substrate policy; the hooks read the edited file as soon as it is saved. Approve only after reviewing the command; the checkpoint leaves the result for you to commit.")
+		return askPolicyFile()
 	}
 	if configPresent && cfg != nil {
 		for _, g := range cfg.AskPaths {
 			lit := literalPrefix(g)
 			if lit != "" && namedMutation(cmd, mutator, lit) != mutationNone {
-				return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", lit)
+				return askListedPath(lit)
 			}
 		}
 		if lit, asked := askRuleNamed(cmd, mutator, cfg, in.RepoRoot); asked {
-			return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", lit)
+			return askListedPath(lit)
 		}
 	}
 	return allow()
