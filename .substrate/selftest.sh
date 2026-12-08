@@ -31,7 +31,7 @@ LIST="$SANDBOX/.filelist"
 : > "$LIST"
 while IFS= read -r -d '' f; do
     [ -f "$f" ] || continue
-    cp --parents "$f" "$SANDBOX/"
+    cp --parents -- "$f" "$SANDBOX/"
     printf '%s\n' "$f" >> "$LIST"
 done < "$inventory"
 cp -R .substrate "$SANDBOX/.substrate"

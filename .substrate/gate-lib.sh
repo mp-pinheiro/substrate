@@ -241,6 +241,10 @@ require_bin_ci() {
     require_bin "$@"
 }
 
+protect_dash_paths() {
+    local -n _dash_paths=$1
+    [ "${#_dash_paths[@]}" -eq 0 ] || _dash_paths=("${_dash_paths[@]/#-/./-}")
+}
 
 resolve_sg() {
     local version=""
@@ -260,8 +264,9 @@ sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     SG=()
     resolve_sg
-    local out
-    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "$@")
+    local out paths=("$@")
+    protect_dash_paths paths
+    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "${paths[@]}")
     jq -e 'type == "array"' <<< "$out" >/dev/null \
         || die_infra "ast-grep produced no JSON for pattern '$pattern': the gate cannot pass blind"
     jq -e 'length > 0' <<< "$out" >/dev/null || return 1

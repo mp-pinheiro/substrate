@@ -12,6 +12,7 @@ if [ ${#files[@]} -eq 0 ]; then
     metric "dead_code" 0
     exit 0
 fi
+protect_dash_paths files
 
 require_bin vulture "pipx install vulture"
 

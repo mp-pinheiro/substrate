@@ -24,6 +24,9 @@ zsh_files=()
 while IFS= read -r f; do
     zsh_files+=("$f")
 done < <(profile_files shell zsh scan_target)
+protect_dash_paths executables
+protect_dash_paths fragments
+protect_dash_paths zsh_files
 
 rc=0
 

@@ -9,6 +9,7 @@ files=()
 mapfile -t files < <(profile_files python)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 require_bin python3 "profile toolchain — see profiles/python/profile.json"
 

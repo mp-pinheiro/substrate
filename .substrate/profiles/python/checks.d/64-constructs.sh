@@ -9,6 +9,7 @@ files=()
 mapfile -t files < <(profile_files_ext python .py)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 SG=()
 resolve_sg
