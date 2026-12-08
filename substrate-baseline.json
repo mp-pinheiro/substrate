@@ -273,6 +273,7 @@
   "comments:test/contract-drift-test.sh": 0,
   "comments:test/dev-toolchain.sh": 0,
   "comments:test/doctor-attestation-test.sh": 0,
+  "comments:test/duplication-report-test.sh": 0,
   "comments:test/engine-rollback-test.sh": 0,
   "comments:test/gate-ab-test.sh": 0,
   "comments:test/gate-empty-checks-test.sh": 0,
@@ -326,7 +327,7 @@
   "comments:test/vendor-drift-test.sh": 0,
   "comments:test/vendor-source-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.6516311902101333,
+  "dup_pct": 1.6492937430258825,
   "oversized_files": 0
 },
   "direction": {
@@ -603,6 +604,7 @@
   "comments:test/contract-drift-test.sh": "lo",
   "comments:test/dev-toolchain.sh": "lo",
   "comments:test/doctor-attestation-test.sh": "lo",
+  "comments:test/duplication-report-test.sh": "lo",
   "comments:test/engine-rollback-test.sh": "lo",
   "comments:test/gate-ab-test.sh": "lo",
   "comments:test/gate-empty-checks-test.sh": "lo",

@@ -32,7 +32,7 @@ min_tokens=$(cfg '.duplication.min_tokens')
 report_dir=$(mktemp -d)
 out=$("${JSCPD[@]}" --min-tokens "$min_tokens" --reporters json --output "$report_dir" "${files[@]}" 2>&1)
 rc=$?
-pct=$(jq -r '.statistics.total.percentage // 0' "$report_dir/jscpd-report.json" 2>/dev/null)
+pct=$(jq -r '.statistics.total.percentage' "$report_dir/jscpd-report.json" 2>/dev/null)
 rm -rf "$report_dir"
 
 if [ "$rc" -ne 0 ] || [ -z "$pct" ] || [ "$pct" = "null" ]; then
