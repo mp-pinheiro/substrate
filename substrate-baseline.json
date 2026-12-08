@@ -330,7 +330,7 @@
   "comments:test/vendor-drift-test.sh": 0,
   "comments:test/vendor-source-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.6411200779938253,
+  "dup_pct": 1.639166892074655,
   "oversized_files": 0
 },
   "direction": {

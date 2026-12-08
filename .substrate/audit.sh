@@ -26,6 +26,20 @@ unset SUBSTRATE_VENDOR_FROM_WORKTREE
 results=$(mktemp -d) || exit 2
 trap 'rm -rf "$results"' EXIT
 
+{ IFS= read -r kit_version < "$(dirname "${BASH_SOURCE[0]}")/VERSION"; } 2>/dev/null || kit_version=""
+kit_major="${kit_version%%.*}"
+case "$kit_major" in
+    '' | *[!0-9]*) kit_major=0 ;;
+esac
+REMOTE_UNAVAILABLE=69
+
+unverifiable_exit() {
+    if [ "$1" -eq "$REMOTE_UNAVAILABLE" ] && [ "$2" -eq 1 ]; then
+        return 0
+    fi
+    [ "$1" -eq 3 ] && [ "$kit_major" -lt 1 ]
+}
+
 declare -A slot_of
 slots=0
 running=0
@@ -81,6 +95,7 @@ for plan in "${plans[@]}"; do
         esac
         rest="${line:6}"
         cmd="${rest#* :: }"
+        cmd="${cmd#remote: }"
         if [ "$delegate_matrix" -eq 1 ] && [[ "$cmd" == *"test/matrix.sh"* ]]; then
             printf '  [~~] %s — DELEGATED (profile-matrix CI)\n' "${rest%% :: *}"
             delegated=$((delegated + 1))
@@ -96,6 +111,13 @@ for plan in "${plans[@]}"; do
         rest="${line:6}"
         claim="${rest%% :: *}"
         cmd="${rest#* :: }"
+        remote=0
+        case "$cmd" in
+            'remote: '*)
+                remote=1
+                cmd="${cmd#remote: }"
+                ;;
+        esac
         slot="${slot_of[$cmd]}"
         while [ ! -s "$results/$slot.rc" ]; do sleep 0.1; done
         cmd_rc=$(cat "$results/$slot.rc")
@@ -104,9 +126,10 @@ for plan in "${plans[@]}"; do
             printf '  [ok] %s\n' "$claim"
             pass=$((pass + 1))
             [ "$box" = " " ] && printf '       ^ passing but unchecked — check the box\n'
-        elif [ "$cmd_rc" -eq 3 ]; then
+        elif unverifiable_exit "$cmd_rc" "$remote"; then
             printf '  [--] %s — UNVERIFIABLE (no credentials/offline)\n' "$claim"
             unverifiable=$((unverifiable + 1))
+            [ "$cmd_rc" -ne 3 ] || printf '       ^ kit 1.0 fails a checked claim that exits 3: mark the item "remote:" and exit %s when the forge is out of reach\n' "$REMOTE_UNAVAILABLE"
         else
             if [ "$box" = "x" ] || [ "$state" = "committed" ]; then
                 printf '  [XX] %s — REGRESSION (checked claim no longer holds)\n' "$claim"
