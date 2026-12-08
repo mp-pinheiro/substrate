@@ -23,6 +23,7 @@ elif [ "$rc" -ne 0 ]; then
 fi
 before=""
 [ -n "$n" ] && before=$(.substrate/forge.sh issue-json "$n" | jq -r '.updated_at')
+since=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
 
 api=${GITHUB_API_URL:-https://api.github.com}
 if [ "$api" = "https://api.github.com" ]; then
@@ -53,6 +54,12 @@ for _ in $(seq 1 36); do
     fi
 done
 if [ -z "$issue_json" ]; then
+    state=$(.substrate/forge.sh run-state substrate-report.yml "$since") || state=unknown
+    printf 'report-e2e: dispatched report run is %s\n' "$state" >&2
+    if [ "$state" = waiting ]; then
+        printf 'report-e2e: unverifiable, the dispatched run has not started\n' >&2
+        exit 69
+    fi
     printf 'report-e2e: queue issue never updated after dispatch\n' >&2
     exit 1
 fi

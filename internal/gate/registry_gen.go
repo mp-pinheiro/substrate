@@ -13,7 +13,7 @@ var RegistryDigests = map[string]string{
 	"62-import-linter.sh":    "a3fa6aa92277dfc247fde45337477e968d881be23dc35abd8bbe4e1f81fb761b",
 	"63-vulture.sh":          "10eb00f2d3f9af2945f763182fd250d6a2bd8f57b05c2d2174f9635fb8de82e5",
 	"64-constructs.sh":       "65a4e7e8622af8802675f463b814a76c3c6ba0a05a424f56d823b7d8a81c68d7",
-	"71-kit-tsc.sh":          "68fc1fc57bbd384796fbc9945091c164684b01bf8029ecf1018e1295ff1daffc",
+	"71-kit-tsc.sh":          "4a3546962ea4b88bb9a72c26c86702d13f0badf0e6668a4be8fcb83bf51d9bb4",
 	"75-go-build.sh":         "b1270dae0bd3edd89ead3231e3083906734d6a55ac9546ea9657d8e578ebcba9",
 	"76-golangci.sh":         "416f020d003e5af2ec60142f01726b01b7c9d18cc4503211a86a459f33f50d96",
 	"81-engine-ts-parity.sh": "c9031c40d9c238748979173b3eaaca48a4734ff5e2c29ebf66d97ec17e6ee38a",

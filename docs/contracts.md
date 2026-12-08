@@ -79,6 +79,8 @@ Executable bash. Environment: `REPO_ROOT` (cwd), `SUBSTRATE_DIR`, `CONFIG`, `LAN
 
 A tracked file may be named like a flag (`-x.py`). A check that passes inventory paths as arguments calls `protect_dash_paths <array-name>` on its list first: entries that start with `-` gain a `./` prefix, and every other entry stays byte for byte as it was.
 
+A check that runs a package through `bunx` calls `bunx_locked <bunx-args>`. Concurrent `bunx` runs of one package race its install directory under `TMPDIR` (reproduced on bun 1.3.14 with `typescript@6.0.3`), so `bunx_locked` holds a per-user lock file there for the length of the run.
+
 Runner inputs (set by the caller, not by a check): `SUBSTRATE_FILE_LIST` scopes the inventory to a file of paths, used verbatim; `SUBSTRATE_GATE_JOBS` caps concurrency (default `nproc`) and, because reporting lags submission, moves where disabled-check warnings appear in stdout; `SUBSTRATE_CLAIMS_OUT` publishes the resolved CLAIMS table for byte-comparison; `SUBSTRATE_NATIVE_CHECKS` is the space-separated set of check names the engine dispatches natively from its embedded registry, which have no bash body on disk by design.
 
 - exit 0 — pass

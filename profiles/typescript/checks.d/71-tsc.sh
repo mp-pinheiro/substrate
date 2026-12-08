@@ -10,7 +10,7 @@ fi
 
 override=$(cfg_check .command)
 if [ -n "$override" ]; then
-    if ! find . -maxdepth 3 -type d -name node_modules 2>/dev/null | grep -q .; then
+    if [ -z "$(find . -maxdepth 3 -type d -name node_modules -print -quit 2>/dev/null)" ]; then
         die_infra "node_modules absent — install dependencies before running the gate"
     fi
     errf=$(mktemp)
@@ -29,7 +29,7 @@ fi
 require_bin bun "profile toolchain — https://bun.sh"
 
 errf=$(mktemp)
-out=$(bunx --yes -p typescript@6.0.3 tsc --noEmit 2>"$errf")
+out=$(bunx_locked --yes -p typescript@6.0.3 tsc --noEmit 2>"$errf")
 rc=$?
 err=$(cat "$errf")
 rm -f "$errf"

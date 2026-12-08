@@ -156,6 +156,29 @@ forgejo_green_run() {
         || die "forgejo workflow runs lookup failed" 1
 }
 
+classify_run() {
+    jq -r --arg since "$1" --arg workflow "$2" '
+        [(.workflow_runs // [])[]
+            | {created: (.created_at // .created // ""), status: (.status // ""), workflow: (.workflow_id // "" | tostring)}
+            | select(.created >= $since and ($workflow == "" or .workflow == $workflow))]
+        | if length == 0 then "none"
+          else (max_by(.created).status) as $s
+            | if $s == "running" or $s == "in_progress" then "running"
+              elif $s == "completed" or $s == "success" or $s == "failure" or $s == "cancelled" or $s == "skipped" then "finished"
+              else "waiting" end
+          end'
+}
+
+github_run_state() {
+    gh api "repos/$slug/actions/workflows/$1/runs?per_page=20" | classify_run "$2" "" \
+        || die "gh api workflow runs lookup failed" 1
+}
+
+forgejo_run_state() {
+    forgejo_curl "$api/repos/$slug/actions/runs?page=1&limit=20" | classify_run "$2" "$1" \
+        || die "forgejo workflow runs lookup failed" 1
+}
+
 dry_run() {
     [ -n "${SUBSTRATE_FORGE_DRYRUN:-}" ]
 }
@@ -275,7 +298,7 @@ prune_prereleases() {
 }
 
 cmd=${1:-}
-[ -n "$cmd" ] || die "usage: forge.sh <upsert-issue|open-issue|issue-json|ref-status|green-run|create-release|upload-asset|prune-prereleases> ..." 2
+[ -n "$cmd" ] || die "usage: forge.sh <upsert-issue|open-issue|issue-json|ref-status|green-run|run-state|create-release|upload-asset|prune-prereleases> ..." 2
 shift
 
 resolve_host
@@ -305,6 +328,10 @@ case "$cmd" in
     green-run)
         [ $# -eq 1 ] || die "usage: forge.sh green-run <workflow-file>" 2
         if [ "$is_github" -eq 1 ]; then github_green_run "$1"; else forgejo_green_run "$1"; fi
+        ;;
+    run-state)
+        [ $# -eq 2 ] || die "usage: forge.sh run-state <workflow-file> <created-since-utc>" 2
+        if [ "$is_github" -eq 1 ]; then github_run_state "$1" "$2"; else forgejo_run_state "$1" "$2"; fi
         ;;
     create-release)
         [ $# -eq 5 ] || die "usage: forge.sh create-release <tag> <name> <prerelease> <notes-file> <target-commitish>" 2
