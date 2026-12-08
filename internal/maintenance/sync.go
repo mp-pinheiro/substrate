@@ -86,6 +86,23 @@ func updatePhaseStatus(txReceiptPath, stablePath, key, status string) error {
 	return WriteJSON(stablePath, nextStr)
 }
 
+func RecordExternalStatus(phase, status string) error {
+	if phase != "repoRuntime" && phase != "userHarness" {
+		return fmt.Errorf("unknown external phase %q", phase)
+	}
+	switch status {
+	case PhasePending, PhasePassed, PhaseFailed, PhaseSkipped:
+	default:
+		return fmt.Errorf("unknown phase status %q", status)
+	}
+	metaDir, err := MetadataDir()
+	if err != nil {
+		return err
+	}
+	stable := StablePath(metaDir)
+	return updatePhaseStatus(stable, stable, "."+phase+".status", status)
+}
+
 func SyncUserLocked(ctx context.Context) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

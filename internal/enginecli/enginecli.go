@@ -82,6 +82,16 @@ func Run(args []string, version string) int {
 					return 1
 				}
 				return 0
+			case "external-status":
+				if len(args) < 4 {
+					fmt.Fprintf(os.Stderr, "usage: substrate-engine maintenance external-status <repoRuntime|userHarness> <status>\n")
+					return 2
+				}
+				if err := maintenance.RecordExternalStatus(args[2], args[3]); err != nil {
+					fmt.Fprintf(os.Stderr, "substrate-engine: external-status: %v\n", err)
+					return 1
+				}
+				return 0
 			}
 		}
 		rc := maintenance.RunMaintenance(context.Background(), args[1:])

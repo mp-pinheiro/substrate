@@ -37,6 +37,8 @@ env -u CI -u SUBSTRATE_NO_USER_HARNESS "$KIT_ROOT/bin/substrate" init --profile 
     || fail "init failed"
 
 [ -f "$HOME/.omp/agent/extensions/substrate-quality.ts" ] || fail "user-level omp extension not installed"
+jq -e '.userHarness.status == "passed"' .git/substrate/maintenance-receipt.json >/dev/null \
+    || fail "receipt does not record the installed user harness as passed"
 cmp -s "$HOME/.omp/agent/extensions/substrate-quality.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" \
     || fail "user-level omp extension differs from kit copy"
 [ -f "$HOME/.omp/agent/extensions/substrate-quality/runtime.ts" ] \
@@ -241,4 +243,32 @@ fi
 [ -L "$HOME2/.claude/settings.json" ] || fail "user settings symlink was replaced"
 [ "$settings_before" = "$(sha256sum "$T/external-settings.json")" ] \
     || fail "user settings symlink target changed"
-printf 'user-harness-test: install, policy, lsp scan, idempotency, no-op, cross-repo, walk, stand-down, gap-fill green\n'
+jq -e '.userHarness.status == "failed"' .git/substrate/maintenance-receipt.json >/dev/null \
+    || fail "receipt does not record the refused user harness install as failed"
+
+HOME3="$T/home-repo-only"
+mkdir -p "$HOME3" "$T/repo-only"
+cd "$T/repo-only" || exit 9
+git init -q .
+git config user.email substrate@localhost
+git config user.name substrate
+for step in "init --profile shell --checkpoint --accept-baseline" "bootstrap --checkpoint" "update --apply --checkpoint"; do
+    read -r -a step_args <<< "$step"
+    HOME="$HOME3" env -u CI -u SUBSTRATE_NO_USER_HARNESS \
+        "$KIT_ROOT/bin/substrate" "${step_args[@]}" --repo-only > "$T/repo-only.out" 2>&1 \
+        || fail "$step --repo-only failed: $(cat "$T/repo-only.out")"
+    [ ! -e "$HOME3/.omp/agent" ] || fail "$step --repo-only wrote the user-level omp harness"
+    [ ! -e "$HOME3/.claude" ] || fail "$step --repo-only wrote the user-level Claude harness"
+    jq -e '.userHarness.status == "skipped"' .git/substrate/maintenance-receipt.json >/dev/null \
+        || fail "$step --repo-only receipt does not record the user harness as skipped"
+done
+HOME="$HOME3" env -u CI -u SUBSTRATE_NO_USER_HARNESS \
+    "$KIT_ROOT/bin/substrate" bootstrap > "$T/repo-only.out" 2>&1 \
+    || fail "bootstrap without --repo-only failed: $(cat "$T/repo-only.out")"
+[ -f "$HOME3/.omp/agent/extensions/substrate-quality.ts" ] \
+    || fail "bootstrap without --repo-only did not install the user-level omp extension"
+[ -x "$HOME3/.claude/hooks/substrate-launch.sh" ] \
+    || fail "bootstrap without --repo-only did not install the user-level Claude launcher"
+jq -e '.userHarness.status == "passed"' .git/substrate/maintenance-receipt.json >/dev/null \
+    || fail "receipt does not record the bootstrap user harness install as passed"
+printf 'user-harness-test: install, policy, lsp scan, idempotency, no-op, cross-repo, walk, stand-down, gap-fill, repo-only green\n'
