@@ -45,7 +45,7 @@ Make a mutating OMP task mechanically converge through edit feedback, verificati
 - [x] pending Gitleaks handles added, modified, renamed, deleted, working-copy, and add-then-remove secrets in Git and jj with one local invocation :: test/gitleaks-scope-test.sh
 - [x] deep-scan ownership and cache invalidation preserve full-history coverage without duplicate CI scans :: test/gitleaks-deep-test.sh
 - [x] automatic tightening is atomic and monotonic while initial debt and regressions remain explicit :: test/baseline-test.sh
-- [x] report maintenance refreshes automatically and never blocks the code gate :: test/report-freshness-test.sh && test/report-e2e.sh
+- [x] report maintenance refreshes automatically and never blocks the code gate :: remote: test/report-freshness-test.sh && test/report-e2e.sh
 - [x] push stays explicit, rejects stale receipts, and remains gated outside OMP :: test/receipt-test.sh && test/vcs-hooks-test.sh
 - [x] Claude and OMP lifecycle semantics remain mechanically equivalent :: test/parity-test.sh
 - [x] negative battery green :: bin/substrate selftest

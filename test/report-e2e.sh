@@ -16,7 +16,7 @@ if [ "$rc" -eq 3 ]; then
         exit 1
     fi
     printf 'report-e2e: unverifiable — no forge token and no runner repository\n' >&2
-    exit 3
+    exit 69
 elif [ "$rc" -ne 0 ]; then
     printf 'report-e2e: open-issue lookup failed\n' >&2
     exit 1
