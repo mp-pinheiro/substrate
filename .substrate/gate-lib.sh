@@ -246,6 +246,14 @@ protect_dash_paths() {
     [ "${#_dash_paths[@]}" -eq 0 ] || _dash_paths=("${_dash_paths[@]/#-/./-}")
 }
 
+bunx_locked() {
+    if have flock; then
+        flock "${TMPDIR:-/tmp}/substrate-bunx-$(id -u).lock" bunx "$@"
+    else
+        bunx "$@"
+    fi
+}
+
 resolve_sg() {
     local version=""
     if have ast-grep; then
@@ -264,9 +272,9 @@ sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     SG=()
     resolve_sg
-    local out paths=("$@")
-    protect_dash_paths paths
-    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "${paths[@]}")
+    local out sg_paths=("$@")
+    protect_dash_paths sg_paths
+    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "${sg_paths[@]}")
     jq -e 'type == "array"' <<< "$out" >/dev/null \
         || die_infra "ast-grep produced no JSON for pattern '$pattern': the gate cannot pass blind"
     jq -e 'length > 0' <<< "$out" >/dev/null || return 1

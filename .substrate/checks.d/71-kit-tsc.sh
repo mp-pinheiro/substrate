@@ -51,11 +51,11 @@ run_tsc() {
     done
     jq --args '.files = $ARGS.positional' "${abs_files[@]}" < "$dir/tsconfig.json" > "$dir/t2.json" \
         && mv "$dir/t2.json" "$dir/tsconfig.json"
-    out=$(bunx --bun -p typescript@6.0.3 tsc -p "$dir/tsconfig.json" 2>&1)
+    out=$(bunx_locked --bun -p typescript@6.0.3 tsc -p "$dir/tsconfig.json" 2>&1)
     rc=$?
     [ "$rc" -eq 0 ] && return 0
     printf '%s\n' "$out"
-    if printf '%s' "$out" | grep -q 'error TS'; then
+    if grep -q 'error TS' <<< "$out"; then
         printf 'kit-tsc (%s): findings above\n' "$label"
         return 1
     fi
