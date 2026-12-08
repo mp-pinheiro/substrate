@@ -10,3 +10,11 @@ scratch_repo_init() {
     "$KIT_ROOT/bin/substrate" init --profile "$profile" --vcs git >/dev/null 2>&1 \
         || { printf 'scratch_repo_init: substrate init failed\n' >&2; return 1; }
 }
+
+scratch_suite() {
+    SUITE="$1"
+    fail() { printf '%s FAIL: %s\n' "$SUITE" "$1" >&2; exit 1; }
+    T=$(mktemp -d) || fail "scratch dir"
+    trap 'rm -rf "$T"' EXIT
+    scratch_repo_init "$T/repo" "${2:-shell}" || fail "init failed"
+}

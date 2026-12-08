@@ -3,7 +3,7 @@
 package gate
 
 var RegistryDigests = map[string]string{
-	"20-duplication.sh":      "f720ad9a1c6c313a7c31007d4496ee5ad74439a7332486e3a3607f97abfa5c9d",
+	"20-duplication.sh":      "5b03680a270e23a6a08a62a8664b7cd4ee674895cec784f259b1082b36b8a81f",
 	"45-contract-drift.sh":   "3f24a1739efdeaeea6c01602667d12d5e0033feca3da1016610ed101ba217f46",
 	"50-gitleaks.sh":         "a9e76caa0df16005c43846f3f1e4d0fa81b1b05c2d304727eb95bb37b8ddb9de",
 	"59-actionlint.sh":       "49d85296e0f1cb30fe1d7c58fdf1a56fa0c0c0af7aa82ce9c4e6780a58c7e28b",
