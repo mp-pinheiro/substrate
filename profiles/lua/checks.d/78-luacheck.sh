@@ -8,6 +8,7 @@ files=()
 mapfile -t files < <(profile_files lua lua)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 require_bin luacheck "profile toolchain — see profiles/lua/profile.json"
 

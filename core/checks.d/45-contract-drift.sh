@@ -16,7 +16,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 while IFS= read -r f; do
     [ -f "$REPO_ROOT/$f" ] || continue
-    mkdir -p "$scratch/$(dirname "$f")"
+    mkdir -p "$scratch/$(dirname -- "$f")"
     cp "$REPO_ROOT/$f" "$scratch/$f"
 done < "$INVENTORY"
 

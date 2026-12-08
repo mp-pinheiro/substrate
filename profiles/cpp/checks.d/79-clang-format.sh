@@ -14,6 +14,7 @@ files=()
 mapfile -t files < <(profile_files cpp cpp)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 require_bin clang-format "profile toolchain — see profiles/cpp/profile.json"
 

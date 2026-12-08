@@ -25,6 +25,7 @@ while IFS= read -r f; do
     files+=("$f")
 done < "$INVENTORY"
 [ ${#files[@]} -eq 0 ] && { metric dup_pct 0; exit 0; }
+protect_dash_paths files
 
 min_tokens=$(cfg '.duplication.min_tokens')
 [ -n "$min_tokens" ] || min_tokens=35

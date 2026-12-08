@@ -9,6 +9,7 @@ files=()
 mapfile -t files < <(profile_files sql)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 require_bin sqlfluff "profile toolchain — see profiles/sql/profile.json"
 

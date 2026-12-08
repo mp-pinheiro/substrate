@@ -14,7 +14,9 @@ tree="$T/tree"
 mkdir -p "$tree" "$T/exit2" "$T/exit1" "$T/absent"
 cp "$TS/fixtures/clean.ts" "$tree/sample.ts"
 cp "$PY/fixtures/clean.py" "$tree/sample.py"
-printf 'sample.ts\nsample.py\n' > "$T/inventory"
+cp "$TS/fixtures/clean--dash.ts" "$tree/-dash.ts"
+cp "$PY/fixtures/clean--dash.py" "$tree/-dash.py"
+printf '%s\n' sample.ts sample.py -dash.ts -dash.py > "$T/inventory"
 printf '{"unscanned": []}\n' > "$T/config.json"
 jq -s 'map(. as $p | .claims | with_entries(.value += {profile: $p.name})) | add' \
     "$TS/profile.json" "$PY/profile.json" > "$T/langmap.json" || fail "langmap fixture"
@@ -50,11 +52,20 @@ for check in "${CHECKS[@]}"; do
     grep -q 'ast-grep 0.45.0 is required' <<< "$CHECK_OUT" || fail "$name did not name the missing detector: $CHECK_OUT"
 done
 
-cp "$TS/fixtures/bad-inline-sql.ts" "$tree/query.ts"
-printf 'query.ts\n' >> "$T/inventory"
-run_check "$PATH" "$TS/checks.d/75-no-inline-sql.sh"
-rc=$?
-[ "$rc" -eq 1 ] || fail "75-no-inline-sql.sh exited $rc on inline SQL, want 1: $CHECK_OUT"
-grep -q '^query.ts:[0-9]' <<< "$CHECK_OUT" || fail "75-no-inline-sql.sh did not name query.ts: $CHECK_OUT"
+cp "$TS/fixtures/bad-as-any.ts" "$tree/-any.ts"
+cp "$TS/fixtures/bad-inline-sql.ts" "$tree/-query.ts"
+cp "$PY/fixtures/bad-constructs.py" "$tree/-constructs.py"
+printf '%s\n' -any.ts -query.ts -constructs.py >> "$T/inventory"
+for pair in "74-no-as-any.sh:-any.ts" "75-no-inline-sql.sh:-query.ts" "64-constructs.sh:-constructs.py"; do
+    name=${pair%%:*}
+    bad=${pair#*:}
+    for check in "${CHECKS[@]}"; do
+        [ "$(basename "$check")" = "$name" ] || continue
+        run_check "$PATH" "$check"
+        rc=$?
+        [ "$rc" -eq 1 ] || fail "$name exited $rc on $bad, want 1: $CHECK_OUT"
+        grep -qF -- "$bad:" <<< "$CHECK_OUT" || fail "$name did not name $bad: $CHECK_OUT"
+    done
+done
 
-printf 'ast-grep-checks-test: clean green, failing or missing ast-grep red, inline SQL found\n'
+printf 'ast-grep-checks-test: clean green, failing or missing ast-grep red, findings named, leading-dash names scanned\n'

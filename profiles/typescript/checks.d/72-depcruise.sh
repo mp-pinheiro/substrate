@@ -14,6 +14,7 @@ files=()
 mapfile -t files < <(profile_files typescript typescript)
 
 [ ${#files[@]} -gt 0 ] || exit 0
+protect_dash_paths files
 
 # global depcruise, pinned by the ci install line (bunx would re-resolve gate:allow-comment
 # the latest release on every run — version drift in the verdict path).

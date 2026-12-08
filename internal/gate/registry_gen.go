@@ -3,16 +3,16 @@
 package gate
 
 var RegistryDigests = map[string]string{
-	"20-duplication.sh":      "5b03680a270e23a6a08a62a8664b7cd4ee674895cec784f259b1082b36b8a81f",
-	"45-contract-drift.sh":   "3f24a1739efdeaeea6c01602667d12d5e0033feca3da1016610ed101ba217f46",
+	"20-duplication.sh":      "323d0beec8dbc8e0f4b7577463e1fa545edcfd5b22f6ca0531e6e07570647e0e",
+	"45-contract-drift.sh":   "9932a92dbb6a2999e4d1401bcc939d1b19a3f83acddc9374bb12fd151647c898",
 	"50-gitleaks.sh":         "a9e76caa0df16005c43846f3f1e4d0fa81b1b05c2d304727eb95bb37b8ddb9de",
 	"59-actionlint.sh":       "49d85296e0f1cb30fe1d7c58fdf1a56fa0c0c0af7aa82ce9c4e6780a58c7e28b",
-	"60-ruff.sh":             "6eaa847753a5b88a578c1c2f7ea8855d512d1607d2480ba8a1ca0c1b4d3fd44d",
-	"60-shellcheck.sh":       "f5bc53004d975e56be587fe1af71c5ab93f1c86e3ccf5973313a4dcae75cec65",
-	"61-py-syntax.sh":        "01d2bb78a74e218e298d0a794501c925da078fd20e51d30c01db717a6c7e3bbe",
+	"60-ruff.sh":             "127d984763d53bee428da8911a7486021722c1cde64b39f2f43fb014f24529a4",
+	"60-shellcheck.sh":       "937f965abff42dbfb141d7bd4fae535e2748ddd8b07edffd6cbcce0eb35274ee",
+	"61-py-syntax.sh":        "bd781efa01551a88b7bfd5947e75be33501b3e6eefdae2d700de9a8c1c1c95bc",
 	"62-import-linter.sh":    "a3fa6aa92277dfc247fde45337477e968d881be23dc35abd8bbe4e1f81fb761b",
-	"63-vulture.sh":          "bab9bfcb5492c27aa04456fb6219cd64db5a3f8ddfbe4805ffba7764d4db2121",
-	"64-constructs.sh":       "a3f13728b8d4298e37602124caaacc20a0077fb7968bc2d1f34c96d37222bb9f",
+	"63-vulture.sh":          "10eb00f2d3f9af2945f763182fd250d6a2bd8f57b05c2d2174f9635fb8de82e5",
+	"64-constructs.sh":       "65a4e7e8622af8802675f463b814a76c3c6ba0a05a424f56d823b7d8a81c68d7",
 	"71-kit-tsc.sh":          "68fc1fc57bbd384796fbc9945091c164684b01bf8029ecf1018e1295ff1daffc",
 	"75-go-build.sh":         "b1270dae0bd3edd89ead3231e3083906734d6a55ac9546ea9657d8e578ebcba9",
 	"76-golangci.sh":         "416f020d003e5af2ec60142f01726b01b7c9d18cc4503211a86a459f33f50d96",

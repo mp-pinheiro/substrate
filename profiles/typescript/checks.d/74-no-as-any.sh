@@ -9,6 +9,8 @@ tsx_files=()
 mapfile -t tsx_files < <(profile_files typescript tsx)
 
 [ $((${#ts_files[@]} + ${#tsx_files[@]})) -gt 0 ] || exit 0
+protect_dash_paths ts_files
+protect_dash_paths tsx_files
 
 SG=()
 resolve_sg
