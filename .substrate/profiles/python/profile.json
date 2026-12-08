@@ -32,6 +32,9 @@
     { "file": "fixtures/bad-constructs.py", "fails": "64-constructs.sh" },
     { "file": "fixtures/bad-imports", "fails": "62-import-linter.sh", "dest": "." }
   ],
+  "blind_checks": [
+    { "tools": ["ast-grep", "bunx"], "fails": ["64-constructs.sh"] }
+  ],
   "lsp": {
     "ruff": { "bin": "ruff", "hint": "pipx install ruff (or: uv tool install ruff)" }
   }

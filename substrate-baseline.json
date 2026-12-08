@@ -257,6 +257,7 @@
   "comments:substrate.json": 0,
   "comments:test/ab-hooks-test.sh": 0,
   "comments:test/ab-stop-test.sh": 0,
+  "comments:test/ast-grep-checks-test.sh": 0,
   "comments:test/audit-test.sh": 0,
   "comments:test/baseline-floor-test.sh": 0,
   "comments:test/baseline-test.sh": 0,
@@ -327,7 +328,7 @@
   "comments:test/vendor-drift-test.sh": 0,
   "comments:test/vendor-source-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.6492937430258825,
+  "dup_pct": 1.6457105613339489,
   "oversized_files": 0
 },
   "direction": {
@@ -588,6 +589,7 @@
   "comments:substrate.json": "lo",
   "comments:test/ab-hooks-test.sh": "lo",
   "comments:test/ab-stop-test.sh": "lo",
+  "comments:test/ast-grep-checks-test.sh": "lo",
   "comments:test/audit-test.sh": "lo",
   "comments:test/baseline-floor-test.sh": "lo",
   "comments:test/baseline-test.sh": "lo",
