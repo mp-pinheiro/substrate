@@ -21,7 +21,7 @@ SUITES=(
     duplication-report-test engine-rollback-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test golden-ledger-test
     golden-vectors-test import-linter-packaging-test init-idempotent-test kit-embed-test maintenance-test parity-test
     profile-workspace-test ratchet-tolerance-test receipt-cross-engine-test receipt-test release-bump-test release-lane-test
-    release-wait-gate-test restructure-test toolchain-parity-test transaction-ab-test vcs-hooks-test vendor-drift-test
+    release-notes-test release-wait-gate-test restructure-test toolchain-parity-test transaction-ab-test vcs-hooks-test vendor-drift-test
     vendor-source-test
 )
 

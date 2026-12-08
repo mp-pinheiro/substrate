@@ -85,16 +85,9 @@ jobs:
       - name: Compose release notes
         if: steps.gate-status.outputs.status == 'success' && steps.identity.outputs.skip != 'true'
         env:
-          TAG: ${{ steps.identity.outputs.tag }}
-        run: |
-          previous=$(git describe --tags --abbrev=0 2>/dev/null) || previous=""
-          if [ -n "$previous" ]; then
-            git log "$previous..HEAD" --pretty='* %s' > notes.md
-          else
-            git log -20 --pretty='* %s' > notes.md
-          fi
-          printf '\nRevision: %s\n' "$GITHUB_SHA" >> notes.md
-          cat notes.md
+          RELEASE_TAG: ${{ steps.identity.outputs.tag }}
+          RELEASE_HEAD_SHA: ${{ github.sha }}
+        run: .substrate/release-notes.sh
       - name: Publish to Forgejo and the GitHub mirror
         if: steps.gate-status.outputs.status == 'success' && steps.identity.outputs.skip != 'true'
         env:
