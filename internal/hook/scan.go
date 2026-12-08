@@ -15,6 +15,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -168,6 +169,10 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	if len(changedPaths) == 0 {
 		return 0
 	}
+	if !cfg.PathRulesValid(kitver.Major(paths.RepoRoot)) {
+		writeResult(nil, []byte(config.PathRulesHint+": fix the config\n"))
+		return 2
+	}
 
 	infraErr := precheckInfra(paths)
 	var lm *config.LangMap
@@ -195,7 +200,7 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	var report strings.Builder
 	var newEntries []string
 	for _, path := range changedPaths {
-		if matchesAny(cfg.ProtectedPaths, path) {
+		if cfg.Protects(path) {
 			fmt.Fprintf(&report, "protected path written outside the write hook: %s — revert it and edit the source instead\n", path)
 			continue
 		}

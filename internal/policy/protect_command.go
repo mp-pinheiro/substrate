@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 const bq = "`"
@@ -56,6 +57,9 @@ func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt b
 	if configPresent && configCorrupt {
 		return block("blocked: substrate.json is corrupt — fix it before running mutating Bash commands\n")
 	}
+	if configPresent && cfg != nil && !cfg.PathRulesValid(kitver.Major(in.RepoRoot)) {
+		return block("blocked: %s: fix the config before running Bash commands\n", config.PathRulesHint)
+	}
 
 	mutator := commandHasMutator(cmd)
 
@@ -74,6 +78,9 @@ func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt b
 			if d, blocked := blockIfNamed(cmd, mutator, lit, "protected_paths"); blocked {
 				return d
 			}
+		}
+		if d, blocked := blockIfRuleNamed(cmd, mutator, cfg, in.RepoRoot); blocked {
+			return d
 		}
 		for _, c := range cfg.Contracts {
 			for _, p := range c.Paths {
@@ -106,6 +113,9 @@ func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt b
 			if lit != "" && namedMutation(cmd, mutator, lit) != mutationNone {
 				return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", lit)
 			}
+		}
+		if lit, asked := askRuleNamed(cmd, mutator, cfg, in.RepoRoot); asked {
+			return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", lit)
 		}
 	}
 	return allow()

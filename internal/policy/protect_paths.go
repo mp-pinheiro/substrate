@@ -7,6 +7,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 // WHY: cfg is nil when substrate.json exists but failed to parse — the
@@ -21,6 +22,9 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 	}
 	if cfg.Present && !cfg.ContractsValid() {
 		return block("blocked: substrate.json contracts entries need name/regen/paths — fix the config\n")
+	}
+	if cfg.Present && !cfg.PathRulesValid(kitver.Major(repoRoot)) {
+		return block("blocked: %s: fix the config\n", config.PathRulesHint)
 	}
 
 	abs := filepath.Clean(path)
@@ -74,6 +78,13 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 			}
 			if bashglob.Match(g, real) {
 				return block("blocked: %s is protected by substrate.json protected_paths\n", real)
+			}
+		}
+		for _, r := range cfg.ProtectedRules {
+			for _, candidate := range [2]string{rel, real} {
+				if r.Matches(candidate) {
+					return block("blocked: %s is protected by substrate.json protected_paths\n", candidate)
+				}
 			}
 		}
 		for _, c := range cfg.Contracts {
@@ -133,10 +144,11 @@ func askRule(name string, cfg *config.Config) (Decision, bool) {
 	if cfg == nil || !cfg.Present {
 		return allow(), false
 	}
-	for _, g := range cfg.AskPaths {
-		if g != "" && bashglob.Match(g, name) {
-			return ask("%s is listed in substrate.json ask_paths. Approve only after reviewing the change; the checkpoint leaves it for you to commit.", name), true
-		}
+	if !cfg.PathRulesValid(0) {
+		return ask("%s: fix the config. Until then the checkpoint leaves every path for you to commit.", config.PathRulesHint), true
+	}
+	if cfg.Asks(name) {
+		return ask("%s is listed in substrate.json ask_paths. Approve only after reviewing the change; the checkpoint leaves it for you to commit.", name), true
 	}
 	return allow(), false
 }

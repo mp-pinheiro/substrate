@@ -24,12 +24,16 @@ type Config struct {
 	Unscanned      []string
 	ProtectedPaths []string
 	AskPaths       []string
+	ProtectedRules []PathRule
+	AskRules       []PathRule
 	Contracts      []Contract
 	Scopes         map[string]Scope
 	CommentTags    []string
 	Present        bool
 
-	contractsValid bool
+	contractsValid    bool
+	pathRulesInvalid  bool
+	legacyPathEntries bool
 }
 
 var defaultCommentTags = []string{"SAFETY:", "WHY:", "PERF:", "HACK:"}
@@ -49,8 +53,8 @@ func LoadConfig(path string) (*Config, error) {
 		cfg := &Config{Present: true}
 		decodeStringSlice(top["profiles"], &cfg.Profiles)
 		decodeStringSlice(top["unscanned"], &cfg.Unscanned)
-		decodeStringSlice(top["protected_paths"], &cfg.ProtectedPaths)
-		decodeStringSlice(top["ask_paths"], &cfg.AskPaths)
+		cfg.ProtectedPaths, cfg.ProtectedRules = cfg.decodePathList(top["protected_paths"])
+		cfg.AskPaths, cfg.AskRules = cfg.decodePathList(top["ask_paths"])
 		cfg.Scopes = decodeScopes(top["scopes"])
 		cfg.Contracts, cfg.contractsValid = decodeContracts(top["contracts"])
 		cfg.CommentTags = decodeCommentTags(top["comment"])
