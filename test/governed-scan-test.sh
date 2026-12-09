@@ -15,8 +15,8 @@ kit_version() {
 
 scan() {
     local tool="$1" session="$2" command="$3" file="${4:-}"
-    jq -cn --arg tool "$tool" --arg session "$session" --arg command "$command" --arg file "$file" --arg cwd "$REPO" \
-        '{hook_event_name: "PostToolUse", session_id: $session, tool_name: $tool, cwd: $cwd,
+    jq -cn --arg tool "$tool" --arg session "$session" --arg command "$command" --arg file "$file" --arg cwd "${SCAN_CWD:-$REPO}" --argjson failed "${SCAN_FAILED:-false}" \
+        '{hook_event_name: "PostToolUse", session_id: $session, tool_name: $tool, cwd: $cwd, tool_failed: $failed,
           tool_input: ({command: $command} + (if $file == "" then {} else {file_path: $file} end))}' \
         | substrate-engine hook changed-files-scan 2>&1
 }
@@ -41,10 +41,28 @@ guard_exit() {
     printf '%s' "$rc"
 }
 
+catalog='catalog[1].txt'
+part='generated/nested/part one.txt'
+mkdir -p generated/nested
+printf 'first revision\n' > model.txt
+printf 'previous schema\n' > schema.txt
+cp schema.txt other.txt
+cp model.txt generated/legacy.txt
+cat > render.sh <<'SH'
+#!/usr/bin/env sh
+set -e
+cp model.txt 'catalog[1].txt'
+cp model.txt 'generated/nested/part one.txt'
+if [ -f retire.txt ]; then rm -f generated/legacy.txt; fi
+SH
+sh render.sh || fail 'seed contract outputs'
 mkdir -p secrets
 printf 'key\n' > secrets/key.txt
 printf 'Guide\n' > AGENTS.md
-jq '.protected_paths = ["secrets/*"]' substrate.json > "$T/config.json" || fail "config edit failed"
+jq --arg file "$catalog" '.protected_paths = ["secrets/*"] | .contracts = [
+    {name:"catalog", regen:"sh render.sh", paths:[$file,"generated"]},
+    {name:"schema", regen:"cp schema.txt other.txt", paths:["other.txt"]}
+]' substrate.json > "$T/config.json" || fail "config edit failed"
 cat "$T/config.json" > substrate.json
 git add -A
 env -u CI substrate-engine gate --update-baseline >/dev/null 2>&1 || fail "baseline not green"
@@ -58,10 +76,62 @@ sed -i 's/{/{ /' substrate-baseline.json
 rm secrets/key.txt
 expect_scan 0 "0.x kit ignores a baseline edit and a protected deletion" "" Bash zero "sed -i 's/{/{ /' substrate-baseline.json"
 git checkout -q -- substrate-baseline.json secrets/key.txt
+printf 'manual\n' >> "$catalog"
+rm -- "$part"
+expect_scan 0 "0.x leaves contract edits and deletions to the drift check" "" Bash zero "ls"
+git --literal-pathspecs restore -- "$catalog" "$part"
 
 kit_version 1.0.0
 start_session one
 expect_scan 0 "clean tree" "" Bash one "ls"
+
+contract_cases() (
+    local vcs="$1" path out rc=0
+    git clone -q "$REPO" "$T/contracts-$vcs" || fail "clone for $vcs"
+    cd "$T/contracts-$vcs" || exit 1
+    REPO=$PWD
+    if [ "$vcs" = jj ]; then jj git init --colocate >/dev/null 2>&1 || fail 'initialize jj'; fi
+    printf 'present before session\n' >> "$part"
+    start_session contracts
+    expect_scan 0 "$vcs: preexisting generated output" "" Bash contracts "ls"
+    for path in "$catalog" "$part"; do
+        printf 'manual edit\n' >> "$path"
+        expect_scan 2 "$vcs: edited output" "contract output changed outside its declared regeneration: $path" Write contracts "" "$REPO/$path"
+        rm -- "$path"
+        expect_scan 2 "$vcs: deleted output" "contract output deleted outside its declared regeneration: $path" Bash contracts "ls"
+        git --literal-pathspecs restore -- "$path"
+        expect_scan 0 "$vcs: restored output" "" Bash contracts "ls"
+    done
+    printf 'sibling\n' > catalog1.txt
+    printf 'sibling\n' > generated-copy.txt
+    expect_scan 0 "$vcs: literal output and directory boundary" "" Bash contracts "ls"
+    printf 'new output\n' > generated/new.txt
+    expect_scan 2 "$vcs: new output without a session ID" 'contract output changed outside its declared regeneration: generated/new.txt' bash "" "ls"
+    rm generated/new.txt
+    printf 'next revision\n' > model.txt
+    touch retire.txt
+    printf 'wrong schema\n' >> other.txt
+    sh render.sh || fail 'run declared generator'
+    out=$(scan Bash contracts 'sh render.sh') || rc=$?
+    [ "$rc" -eq 2 ] && [[ "$out" == *'outside its declared regeneration: other.txt'* ]] || fail "$vcs: cross-contract change: $out"
+    git restore -- other.txt
+    expect_scan 0 "$vcs: regenerated outputs and generator deletion stay accepted" "" Bash contracts "ls"
+    printf 'wrong working directory\n' >> "$part"
+    SCAN_CWD="$REPO/generated" expect_scan 2 "$vcs: generator outside repo root" "outside its declared regeneration: $part" Bash contracts 'sh render.sh'
+    printf 'partial output\n' >> "$part"
+    SCAN_FAILED=true expect_scan 2 "$vcs: failed generator" "outside its declared regeneration: $part" bash contracts 'sh render.sh'
+    expect_scan 2 "$vcs: unchanged flagged output" "outside its declared regeneration: $part" Bash contracts 'sh render.sh'
+    printf 'third revision\n' > model.txt
+    sh render.sh || fail 'repair generated output'
+    expect_scan 0 "$vcs: regenerated state replaces flagged state" "" bash contracts 'sh render.sh'
+    if [ "$vcs" = git ]; then
+        git --literal-pathspecs mv -- "$catalog" moved.txt || fail 'stage output rename'
+    else
+        mv -- "$catalog" moved.txt
+    fi
+    expect_scan 2 "$vcs: output moved outside its contract" "contract output deleted outside its declared regeneration: $catalog" Bash contracts "ls"
+)
+for vcs in git jj; do contract_cases "$vcs" || fail "contract scans for $vcs"; done
 
 sed -i 's/{/{ /' substrate-baseline.json
 expect_scan 2 "sed -i on the baseline" "$BASELINE_CHANGE" Bash one "sed -i 's/{/{ /' substrate-baseline.json"
@@ -114,13 +184,24 @@ expect_scan 2 "later change to the same file" "AGENTS.md needs the user's approv
 git checkout -q -- AGENTS.md
 
 cat > "$T/omp-scan.ts" <<'TS'
-import { writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const [extensionPath, probePath, repo, ...commands] = process.argv.slice(2);
 const { bootProbe } = await import(probePath);
 const probe = await bootProbe(extensionPath);
 const ctx = probe.context(repo);
 await probe.callAll("session_start", {}, ctx);
+const generated = `${repo}/catalog[1].txt`;
+const original = readFileSync(generated);
+try {
+	const failed = { toolName: "bash", toolCallId: "partial-render", input: { command: "sh render.sh" }, content: [], isError: true };
+	const edited = await probe.runTool(failed, ctx, () => writeFileSync(generated, "partial output\n"));
+	if (!JSON.stringify(edited).includes("contract output changed outside its declared regeneration: catalog[1].txt")) throw new Error("omp missed a partial generator write");
+	const deleted = await probe.runTool(probe.writeEvent("side-effect", "notes.txt"), ctx, () => unlinkSync(generated));
+	if (!JSON.stringify(deleted).includes("contract output deleted outside its declared regeneration: catalog[1].txt")) throw new Error("omp missed a deleted contract output");
+} finally {
+	writeFileSync(generated, original);
+}
 const results = [];
 for (const [index, command] of commands.entries()) {
 	const event = { toolName: "bash", toolCallId: `write-${index}`, input: { command }, content: [{ type: "text", text: "done" }], isError: false };
@@ -139,4 +220,4 @@ else
     harnesses="Claude payloads (bun missing, omp probe skipped)"
 fi
 
-printf 'governed-scan-test: baseline, kit, protected deletion and ask paths reported on a 1.x kit and silent on 0.x (%s)\n' "$harnesses"
+printf 'governed-scan-test: 0.x compatibility, 1.x protected paths, contract changes and scoped regeneration passed (%s)\n' "$harnesses"

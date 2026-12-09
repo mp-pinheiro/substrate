@@ -88,15 +88,8 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 			}
 		}
 		for _, c := range cfg.Contracts {
-			for _, g := range c.Paths {
-				if g == "" {
-					continue
-				}
-				for _, candidate := range [2]string{rel, real} {
-					if candidate == g || strings.HasPrefix(candidate, g+"/") {
-						return block("blocked: %s is generated from a contract — edit the contract source; the gate regenerates (substrate.json contracts)\n", candidate)
-					}
-				}
+			if candidate := c.MatchOutput(false, rel, real); candidate != "" {
+				return block("blocked: %s is generated from a contract — edit the contract source; the gate regenerates (substrate.json contracts)\n", candidate)
 			}
 		}
 	}

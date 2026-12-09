@@ -53,6 +53,32 @@ func (r *Repo) changedSummaryGit(ctx context.Context) ([]Change, error) {
 	return out, nil
 }
 
+func (r *Repo) LiteralChanges(ctx context.Context) ([]Change, error) {
+	cmd := "git"
+	args := []string{"status", "--porcelain=v1", "-z", "-uall", "--no-renames"}
+	if r.Kind == KindJJ {
+		cmd = "jj"
+		args = []string{"diff", "--no-pager", "-T", `if(status == "renamed", "D  " ++ source.path() ++ "\0") ++ status_char ++ "  " ++ path ++ "\0"`}
+	}
+	res, err := xshell.RunInC(ctx, r.Root, cmd, args...)
+	if err != nil {
+		return nil, fmt.Errorf("enumerate changed paths with %s: %w", cmd, err)
+	}
+	if res.Code != 0 {
+		return nil, fmt.Errorf("enumerate changed paths with %s: %s", cmd, strings.TrimSpace(string(res.Stderr)))
+	}
+	var changes []Change
+	for rest := string(res.Stdout); rest != ""; {
+		entry, next, ok := strings.Cut(rest, "\x00")
+		if !ok || len(entry) < 4 || entry[2] != ' ' {
+			return nil, fmt.Errorf("invalid changed-path record from %s", cmd)
+		}
+		changes = append(changes, Change{Status: strings.TrimSpace(entry[:2]), Path: entry[3:]})
+		rest = next
+	}
+	return changes, nil
+}
+
 func splitStatusPath(line string) (string, string) {
 	idx := strings.IndexByte(line, ' ')
 	if idx < 0 {

@@ -371,7 +371,7 @@
   "comments:test/vendor-source-test.sh": 0,
   "comments:test/verifier-policy-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.4169478988488744,
+  "dup_pct": 1.4105573197109853,
   "oversized_files": 0
 },
   "direction": {

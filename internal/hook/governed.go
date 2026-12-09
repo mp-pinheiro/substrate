@@ -31,6 +31,7 @@ type scanCall struct {
 	command  string
 	filePath string
 	cwd      string
+	failed   bool
 }
 
 func parseScanCall(payload []byte) *scanCall {
@@ -39,10 +40,13 @@ func parseScanCall(payload []byte) *scanCall {
 		return nil
 	}
 	tool, _ := jqAlt(v, "tool_name")
-	if tool == "" {
+	event, _ := jqAlt(v, "hook_event_name")
+	if tool == "" && event != "PostToolUse" && event != "PostToolUseFailure" {
 		return nil
 	}
 	call := &scanCall{tool: strings.ToLower(tool)}
+	failedTool, _ := jqAlt(v, "tool_failed")
+	call.failed = event == "PostToolUseFailure" || failedTool == "true"
 	call.session, _ = jqAlt(v, "session_id")
 	call.command, _ = jqAlt(v, "tool_input.command")
 	call.filePath, _ = jqAlt(v, "tool_input.file_path", "tool_input.notebook_path", "tool_input.path")
@@ -52,17 +56,30 @@ func parseScanCall(payload []byte) *scanCall {
 	return call
 }
 
-func scanKitMajor(ctx context.Context, repo *vcs.Repo, root string, changes []vcs.Change) int {
+func scanChanges(ctx context.Context, repo *vcs.Repo, root string) ([]vcs.Change, int, error) {
 	major := kitver.Major(root)
-	for _, c := range changes {
-		if c.Path != kitVersionPath {
-			continue
+	if major < 1 {
+		changes, err := repo.ChangedSummary(ctx)
+		if err != nil {
+			return nil, major, fmt.Errorf("read changed paths: %w", err)
 		}
-		if base, ok := repo.BaseContent(ctx, c.Path); ok && kitver.ParseMajor(base) > major {
-			major = kitver.ParseMajor(base)
+		for _, c := range changes {
+			if c.Path == kitVersionPath {
+				if base, ok := repo.BaseContent(ctx, c.Path); ok {
+					major = kitver.ParseMajor(base)
+				}
+				break
+			}
+		}
+		if major < 1 {
+			return changes, major, nil
 		}
 	}
-	return major
+	changes, err := repo.LiteralChanges(ctx)
+	if err != nil {
+		return nil, major, fmt.Errorf("read governed paths: %w", err)
+	}
+	return changes, major, nil
 }
 
 func deletedProtected(kind vcs.Kind, cfg *config.Config, changes []vcs.Change) string {
@@ -154,32 +171,68 @@ func (a scanApproval) covers(path string, level policy.Level) bool {
 	return a.ask || a.path == path
 }
 
+type scanTarget struct {
+	level       policy.Level
+	contract    bool
+	regenerated bool
+}
+
+func targetFor(path string, cfg *config.Config, regen string) scanTarget {
+	t := scanTarget{level: policy.CheckpointDecision(path, cfg).Level}
+	if t.level == policy.LevelBlock {
+		return t
+	}
+	for _, contract := range cfg.Contracts {
+		if contract.MatchOutput(false, path) != "" {
+			t.level, t.contract = policy.LevelBlock, true
+			if regen != "" && regen == contract.Regen {
+				t.regenerated = true
+				break
+			}
+		}
+	}
+	return t
+}
+
+func (t scanTarget) governed() bool {
+	return t.level == policy.LevelBlock || t.level == policy.LevelAsk
+}
+
 func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *config.Config, call *scanCall, changes []vcs.Change) string {
-	if call == nil || call.session == "" {
+	if call == nil {
 		return ""
 	}
 	metadataDir, err := repo.MetadataDir(ctx)
 	if err != nil {
-		return ""
+		return fmt.Sprintf("governed scan: cannot locate repository metadata: %v\n", err)
 	}
-	level := func(path string) policy.Level { return policy.CheckpointDecision(path, cfg).Level }
-	governed := func(path string) bool { return level(path) == policy.LevelBlock || level(path) == policy.LevelAsk }
+	regen := ""
+	if call.tool == "bash" && !call.failed && call.cwd == root {
+		regen = call.command
+	}
 
 	statePath := governedStatePath(metadataDir, root)
 	state := loadGovernedState(statePath)
 	before, _ := json.Marshal(state)
-	state.adoptSession(call.session, lifecycle.InitialEntries(metadataDir, root, call.session), governed)
+	if call.session != "" {
+		state.adoptSession(call.session, lifecycle.InitialEntries(metadataDir, root, call.session), func(path string) bool {
+			return targetFor(path, cfg, regen).governed()
+		})
+	}
 
 	approval := scanApproval{}
 	approvalKnown := false
 	pending := map[string]bool{}
 	var lines []string
 	for _, c := range changes {
-		pathLevel := level(c.Path)
-		if pathLevel != policy.LevelBlock && pathLevel != policy.LevelAsk {
+		target := targetFor(c.Path, cfg, regen)
+		if !target.governed() {
 			continue
 		}
 		pending[c.Path] = true
+		if call.session == "" && !target.contract {
+			continue
+		}
 		current := deletedPathState
 		if !isDeleteStatus(repo.Kind, c.Status) {
 			current = lifecycle.PathState(root, c.Path)
@@ -187,17 +240,27 @@ func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *confi
 		if state.Accepted[c.Path] == current {
 			continue
 		}
-		if !approvalKnown {
-			approval, approvalKnown = approvalFor(call, cfg, root), true
+		approved := target.regenerated && state.Flagged[c.Path] != current
+		if !target.contract {
+			if !approvalKnown {
+				approval, approvalKnown = approvalFor(call, cfg, root), true
+			}
+			approved = approval.covers(c.Path, target.level)
 		}
-		if approval.covers(c.Path, pathLevel) {
+		if approved {
 			state.Accepted[c.Path] = current
 			delete(state.Flagged, c.Path)
 			continue
 		}
 		delete(state.Accepted, c.Path)
 		state.Flagged[c.Path] = current
-		if pathLevel == policy.LevelBlock {
+		if target.contract {
+			action := "changed"
+			if current == deletedPathState {
+				action = "deleted"
+			}
+			lines = append(lines, fmt.Sprintf("contract output %s outside its declared regeneration: %s. Restore it or regenerate from its source.\n", action, c.Path))
+		} else if target.level == policy.LevelBlock {
 			lines = append(lines, fmt.Sprintf("governed path changed outside the Substrate workflow: %s. Restore it; if this session did not change it, tell the user.\n", c.Path))
 		} else {
 			lines = append(lines, fmt.Sprintf("%s needs the user's approval and changed without it. Restore it or hand the change to the user.\n", c.Path))

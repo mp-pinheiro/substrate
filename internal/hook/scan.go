@@ -158,13 +158,20 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	if err != nil {
 		return 0
 	}
-	changes, err := repo.ChangedSummary(ctx)
+	changes, major, err := scanChanges(ctx, repo, paths.RepoRoot)
 	if err != nil {
+		if major >= 1 {
+			writeResult(nil, []byte(fmt.Sprintf("governed scan: %v\n", err)))
+			return 2
+		}
 		return 0
 	}
-	major := scanKitMajor(ctx, repo, paths.RepoRoot, changes)
 	governed := ""
 	if major >= 1 && cfg.PathRulesValid(major) {
+		if cfg.Present && !cfg.ContractsValid() {
+			writeResult(nil, []byte("governed scan: invalid substrate.json contracts; check name, regen and paths\n"))
+			return 2
+		}
 		if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
 			return failVerifierPolicy(err)
 		}

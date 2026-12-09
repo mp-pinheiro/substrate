@@ -327,6 +327,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 				hook_event_name: "PostToolUse",
 				session_id: ledgerSession(ctx, root),
 				tool_name: event.toolName,
+				tool_failed: event.isError,
 				tool_input: target ? { ...event.input, file_path: resolve(ctx.cwd, target) } : event.input,
 				cwd: ctx.cwd,
 			}),

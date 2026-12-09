@@ -15,6 +15,20 @@ type Contract struct {
 	Paths []string
 }
 
+func (c Contract) MatchOutput(tree bool, candidates ...string) string {
+	for _, output := range c.Paths {
+		if output == "" {
+			continue
+		}
+		for _, path := range candidates {
+			if path == output || strings.HasPrefix(path, output+"/") || tree && strings.HasPrefix(output, path+"/") {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
 type Scope struct {
 	Profiles []string
 }

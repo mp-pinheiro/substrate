@@ -334,10 +334,8 @@ func (j *judge) classifyRel(rel string, own, dir bool) *finding {
 			}
 		}
 		for _, c := range j.cfg.Contracts {
-			for _, p := range c.Paths {
-				if p != "" && (rel == p || strings.HasPrefix(rel, p+"/") || (dir && strings.HasPrefix(p, rel+"/"))) {
-					return &finding{level: LevelBlock, path: rel, label: "contract"}
-				}
+			if c.MatchOutput(dir, rel) != "" {
+				return &finding{level: LevelBlock, path: rel, label: "contract"}
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -15,6 +16,18 @@ func HasParentSegment(path string) bool {
 }
 
 func (r *Repo) ChangedPaths(ctx context.Context) ([]string, string, error) {
+	if kitver.Major(r.Root) >= 1 {
+		changes, err := r.LiteralChanges(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		paths := make([]string, len(changes))
+		for i, c := range changes {
+			paths[i] = c.Path
+		}
+		sort.Strings(paths)
+		return slices.Compact(paths), "", nil
+	}
 	if r.Kind == KindJJ {
 		return r.changedPathsJJ(ctx)
 	}
