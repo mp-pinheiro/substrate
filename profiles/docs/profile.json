@@ -1,0 +1,18 @@
+{
+  "name": "docs",
+  "claims": { ".md": { "mode": "owned", "owner": "docs" } },
+  "toolchain": [],
+  "checks": ["60-docs-inventory.sh", "61-docs-local-links.sh", "62-docs-examples.sh"],
+  "blind_checks": [{ "tools": ["bun"], "fails": ["60-docs-inventory.sh", "61-docs-local-links.sh"] }],
+  "check_fixtures": [
+    { "file": "fixtures/bad-unclassified.md", "dest": "unclassified/bad-unclassified.md", "fails": "60-docs-inventory.sh" },
+    { "file": "fixtures/bad-local-link.md", "dest": "docs/bad-local-link.md", "fails": "61-docs-local-links.sh" },
+    { "file": "fixtures/bad-fragment.md", "dest": "docs/bad-fragment.md", "fails": "61-docs-local-links.sh" },
+    {
+      "file": "fixtures/bad-example.sh",
+      "dest": "bad-example.sh",
+      "fails": "62-docs-examples.sh",
+      "config": { "docs": { "verifiers": [{ "name": "bad-example", "run": "bash bad-example.sh", "mode": "required" }] } }
+    }
+  ]
+}

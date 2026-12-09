@@ -117,6 +117,66 @@ memo_battery() {
     rm -f "$err" "$stamp" components/memo.sh
 }
 
+compare_battery() (
+    local vcs="$1" repo="$T/findings-$1" file='sample[1].sh' moved
+    mkdir -p "$repo/.substrate/profiles/base"
+    cd "$repo" || exit 1
+    export TMPDIR="$repo/../compare-cache-$vcs"
+    mkdir -p "$TMPDIR"
+    git init -q -b main || fail "$vcs: init finding fixture"
+    git config user.name substrate
+    git config user.email substrate@localhost
+    cp "$KIT_ROOT/profiles/base/profile.json" .substrate/profiles/base/profile.json
+    printf '{"scopes":{"ignored/":{"profiles":[]}}}\n' > substrate.json
+    printf '{"metrics":{"comments:sample[1].sh":2}}\n' > substrate-baseline.json
+    printf '{".sh":{"mode":"line","markers":["#"],"profile":"shell"}}\n' > .substrate/langmap.json
+    printf '0.4.7\n' > .substrate/VERSION
+    printf 'printf "records\\n" # check records\n' > "$file"
+    git add -A && git commit -qm 'test: grandfather a finding' || fail "$vcs: commit finding fixture"
+    if [ "$vcs" = jj ]; then jj git init --colocate >/dev/null 2>&1 || fail 'init jj finding fixture'; fi
+
+    save() {
+        if [ "$vcs" = jj ]; then
+            jj commit -m "$1" >/dev/null 2>&1
+        else
+            git add -A && git commit -qm "$1"
+        fi
+    }
+    expect() {
+        local want="$1" needle="${2:-}" rc=0 out
+        out=$(substrate-engine hook changed-files-scan 2>&1 <<< '{"hook_event_name":"PostToolUse","tool_name":"Bash"}') || rc=$?
+        [ "$want" -eq "$rc" ] || fail "$vcs: finding comparison exit $rc, want $want: $out"
+        [ -z "$needle" ] || [[ "$out" == *"$needle"* ]] || fail "$vcs: missing '$needle': $out"
+    }
+
+    printf 'printf "records\\n" # check groups\n' > "$file"
+    expect 0
+    printf 'printf "records\\n" # check records\n' > "$file"
+    printf '1.0.0\n' > .substrate/VERSION
+    save 'test: upgrade fixture kit' || fail "$vcs: commit 1.x kit"
+
+    printf 'printf "records\\n" # check groups\n' > "$file"
+    expect 2 "$file:1: restates-code"
+    expect 2 "$file:1: restates-code"
+    printf '\nprintf "all records\\n" # check records\n' > "$file"
+    expect 0
+    moved=$(cat "$file")
+    printf 'printf "more records\\n" # check records\n' >> "$file"
+    expect 2 "$file:3: restates-code"
+    printf 'printf "other records\\n" # check records\n' >> "$file"
+    expect 2 'grandfathered allowance is 2'
+
+    printf 'printf "groups\\n" # check groups\n' > "$file"
+    save 'test: change the committed finding' || fail "$vcs: commit changed finding"
+    printf '%s\n' "$moved" > "$file"
+    expect 2 "$file:2: restates-code"
+
+    printf 'printf "groups\\n" # check groups\n' > "$file"
+    mkdir ignored
+    printf 'printf "records\\n" # check records\n' > ignored/example.sh
+    expect 0
+)
+
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
@@ -140,6 +200,8 @@ mkdir -p "$T/git-repo"
     ) || exit 1
     battery git
 ) || exit 1
+compare_battery git || exit 1
+
 
 mkdir -p "$T/jj-repo"
 (
@@ -181,5 +243,8 @@ SH
     grep -q 'lib/renamed.sh' "$err" || fail "jj: dir-renamed path not resolved from prefix-brace summary: $(cat "$err")"
     rm -f "$err"
 ) || exit 1
+if command -v jj >/dev/null 2>&1; then
+    compare_battery jj || exit 1
+fi
 
-printf 'changed-scan-test: git + jj batteries green (clean, slop, memo, content-key, untracked, protected, rename)\n'
+printf 'changed-scan-test: Git and jj scans passed (legacy memo, finding identity, revision, scope and ratchet)\n'

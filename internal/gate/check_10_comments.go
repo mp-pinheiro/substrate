@@ -13,16 +13,20 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
-func check10Comments(ctx context.Context, inv []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
+func check10Comments(ctx context.Context, _ []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
 	subDir := env["SUBSTRATE_DIR"]
 	repoRoot := env["REPO_ROOT"]
 
 	var files []string
-	for _, f := range inv {
-		if !isClaimed(claims, f) {
+	for _, row := range strings.Split(string(claims), "\n") {
+		parts := strings.SplitN(row, "\x1f", 5)
+		if len(parts) < 4 {
 			continue
 		}
-		files = append(files, f)
+		switch parts[3] {
+		case "ast", "line", "exempt":
+			files = append(files, parts[0])
+		}
 	}
 	if len(files) == 0 {
 		return 0, nil, "", nil

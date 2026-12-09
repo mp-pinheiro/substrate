@@ -8,11 +8,24 @@ REPO_ROOT="$(cd "$SUBSTRATE_DIR/.." && pwd)"
 cd "$REPO_ROOT" || exit 2
 source "$SUBSTRATE_DIR/receipt-lib.sh"
 
+push_jj() {
+    local wrapper
+    if [ -f "$SUBSTRATE_DIR/VERSION" ] && [[ $(<"$SUBSTRATE_DIR/VERSION") =~ ^[1-9][0-9]*\. ]] \
+        && jq -e '.codeowners_authors != null and .codeowners_authors != false' substrate.json >/dev/null; then
+        SUBSTRATE_JJ_AUTHOR_GIT=$(jj config get git.executable-path) || exit 2
+        SUBSTRATE_JJ_AUTHOR_ROOT=$REPO_ROOT
+        export SUBSTRATE_JJ_AUTHOR_GIT SUBSTRATE_JJ_AUTHOR_ROOT
+        wrapper=$(jq -cn --arg path "$SUBSTRATE_DIR/jj-author-git.sh" '$path') || exit 2
+        exec jj git push "$@" --config "git.executable-path=$wrapper"
+    fi
+    exec jj git push "$@"
+}
+
 if ! "$SUBSTRATE_DIR/push-gate.sh"; then
     exit 2
 fi
 if [ "$#" -gt 0 ]; then
-    exec jj git push "$@"
+    push_jj "$@"
 fi
 
 receipt_path=$(gate_receipt_path) || { printf 'push blocked: cannot locate checkpoint receipt\n' >&2; exit 2; }
@@ -57,4 +70,4 @@ else
     fi
     bookmark=${candidates[0]}
 fi
-exec jj git push --bookmark "$bookmark"
+push_jj --bookmark "$bookmark"

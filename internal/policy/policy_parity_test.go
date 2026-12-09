@@ -83,6 +83,7 @@ type engineResult struct {
 func runEngineHook(t *testing.T, repoRoot, guard string, payload []byte) engineResult {
 	t.Helper()
 	cmd := exec.Command(policyEnginePath, "hook", guard)
+	cmd.Dir = repoRoot
 	cmd.Env = append(os.Environ(),
 		"REPO_ROOT="+repoRoot,
 		"SUBSTRATE_DIR="+filepath.Join(repoRoot, ".substrate"),

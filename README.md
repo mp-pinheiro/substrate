@@ -22,11 +22,7 @@ The same binary answers to `substrate-engine` when invoked under that name, and 
 
 ### One machine, many kit versions
 
-Every engine command except `version`, `pin`, `capabilities` and `maintenance` first reads the nearest
-`.substrate/vendor.json` and hands off to an engine that repository accepts: the exact version for `trunk`
-and `worktree` vendoring, `<version>+release`, `+nightly` or `+module` for published kits. Whichever
-`substrate-engine` a hook, Git hook, shell or harness launches, the command runs on the engine the
-repository pins.
+Gate and hook commands read the nearest `.substrate/vendor.json` and select an engine the repository accepts. Trunk and worktree kits require the exact version. Published kits accept that version with the `+release`, `+nightly` or `+module` suffix. `version`, `pin`, `capabilities`, `maintenance` and the offline `advisory` reports run on the invoking engine.
 
 - A matching `substrate-engine` elsewhere on `PATH` wins.
 - Otherwise a published kit's engine is downloaded once from the GitHub release (the public mirror;
@@ -41,12 +37,7 @@ repository pins.
 repository that still pins the old one. A `substrate-engine` symlink left beside a `go install`ed binary by
 a release older than this behavior can still shadow a kit checkout; delete it once.
 
-Working on the kit itself still wants a checkout:
-
-```sh
-git clone https://github.com/mp-pinheiro/substrate.git ~/git/substrate
-export PATH="$HOME/git/substrate/bin:$PATH"
-```
+Develop the kit in a checkout separate from the CLI and engine used by other repositories. `just engine` and `just cli` write candidates under `build/dev/`. Run the checkout's `bin/substrate` with `SUBSTRATE_ENGINE_BIN="$PWD/build/dev/substrate-engine"` when testing it.
 
 The canonical remote is `https://forgejo.yfrit.com/fairfruit/substrate`; this GitHub repository is a
 read-only mirror of `main`.
@@ -94,7 +85,7 @@ Repository maintenance is transactional. `bootstrap`, `init`, and `update --appl
 
 What lands in the repo: `.substrate/` (vendored, pinned core), `substrate.json` (profiles, reviewed exclusions, budgets, protected and ask paths), `substrate-baseline.json` (grandfathered debt; only the gate writes it), Claude and omp hooks, `.omp/lsp.json` (seeded once from active profile declarations), managed agents and skills for both harnesses, managed CI workflows, and a `just gate` recipe. Agent and skill roots carrying `.substrate-managed.json` are fully kit-owned and converge exactly; unmarked same-name assets remain repo-owned.
 
-Agents and skills are optional helpers, not the enforcement layer, and they are repo-scoped: `substrate init` installs them into a governed repository's `.claude/` and `.omp/`, and the user harness carries no copy of them — a helper that named the gate from every unrelated repository would be instruction noise where nothing enforces it. Omp enforcement comes from the automatically loaded user-scoped `substrate-quality.ts` extension and its private modules: it injects gate policy, tracks agent-owned paths, blocks protected operations and direct commits, scans every mutating tool result (including LSP refactors), and refuses task completion until the agent runs a green local `substrate_checkpoint`. The checkpoint tightens improved ceilings, commits only owned paths, and records an exact-state receipt; it never pushes. `substrate doctor` and `/substrate` expose the installed and loaded path, aggregate source hash, engine version, and latest lifecycle state.
+`substrate init` installs optional agents and skills in the repository. The user-scoped omp extension enforces the target repository's rules, tracks agent-owned paths and scans mutating tool results. A green `substrate_checkpoint` tightens improved ceilings and commits only owned paths. On a 1.x kit, `substrate_blocked` can instead record a current gate failure and the decision it needs, leaving the work uncommitted. Neither operation pushes. `substrate doctor` and `/substrate` show the loaded runtime and its latest status.
 
 ## Editor feedback
 
@@ -119,7 +110,7 @@ Everything fails closed: a broken or missing detector is a red gate ("cannot pas
 
 ## Profiles
 
-`base` (always on: YAML/JSON claims) plus per-language profiles under [`profiles/`](profiles/). Each declares its claims (extension → comment-gate mode), toolchain, CI install lines, optional LSP mappings, config templates, checks, and fixtures. Every profile is proven by [`test/matrix.sh`](test/matrix.sh): scratch repo → init → baseline → selftest (slop fixtures must go red) → own-check oracles (bad fixtures must be rejected *by the profile's own checks*). A profile without oracles does not ship.
+The `base` profile claims YAML and JSON. The [profile authoring guide](guides/adding-a-profile.md) describes language claims, checks, tools and fixtures. On a 1.x kit, the `docs` profile owns Markdown without passing prose to source-code scanners. The [profile matrix](test/matrix.sh) installs each profile in a scratch repository, runs its selftest and verifies that each negative fixture fails its named check.
 
 ## Developing the kit
 
@@ -131,7 +122,7 @@ bin/substrate selftest
 test/matrix.sh             # every profile, scratch-repo oracle
 ```
 
-`just battery` ([`test/run.sh`](test/run.sh)) shadows `gitleaks` for suites that are not about secret scanning, because it costs ~4.7s of fixed rule compilation per invocation regardless of repo size and every fixture gate pays it. Each directory on `PATH` that holds `gitleaks` is mirrored in place without it, so every other tool resolves as it does in your shell and the checkout's own `build/substrate-engine` comes first.
+`just battery` builds a candidate engine in a temporary directory or uses the executable named by `SUBSTRATE_ENGINE_BIN`. The [runner](test/run.sh) puts that engine first on `PATH`. Suites unrelated to secret scanning use a test substitute for `gitleaks`.
 
 ## Contributing and security
 

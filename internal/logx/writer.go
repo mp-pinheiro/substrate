@@ -4,15 +4,24 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
+	"unsafe"
 )
 
 type Writer struct {
-	w   io.Writer
-	err error
+	w     io.Writer
+	err   error
+	color bool
 }
 
 func NewWriter(w io.Writer) *Writer {
-	return &Writer{w: w}
+	writer := &Writer{w: w}
+	if f, ok := w.(*os.File); ok && os.Getenv("NO_COLOR") == "" {
+		var term syscall.Termios
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&term)))
+		writer.color = errno == 0
+	}
+	return writer
 }
 
 var (
@@ -61,14 +70,15 @@ func (w *Writer) Err() error {
 	return w.err
 }
 
-func Info(msg string) {
-	Out().Line("\033[0;34m[+]\033[0m %s", msg)
+func (w *Writer) status(color, label, format string, args ...any) {
+	if w.color {
+		label = "\033[0;" + color + "m" + label + "\033[0m"
+	}
+	w.Line(label+" "+format, args...)
 }
 
-func Success(msg string) {
-	Out().Line("\033[0;32m[ok]\033[0m %s", msg)
-}
+func (w *Writer) Infof(format string, args ...any)    { w.status("34", "[+]", format, args...) }
+func (w *Writer) Successf(format string, args ...any) { w.status("32", "[ok]", format, args...) }
+func (w *Writer) Warnf(format string, args ...any)    { w.status("33", "[!]", format, args...) }
 
-func Warn(msg string) {
-	Out().Line("\033[0;33m[!]\033[0m %s", msg)
-}
+func Info(msg string) { Out().Infof("%s", msg) }

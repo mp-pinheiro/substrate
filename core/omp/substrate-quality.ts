@@ -4,10 +4,13 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { initializeRuntime, writeRuntimeState } from "./substrate-quality/identity";
-import { registerSessionLifecycle } from "./substrate-quality/lifecycle";
+import { registerBlockedTool, registerSessionLifecycle } from "./substrate-quality/lifecycle";
 import {
 	applyPolicyDecision,
+	commandArgv,
 	commandTargetCwd,
+	commandVerbIndex,
+	engineVersion,
 	hasDirectCommit,
 	hasGitMutation,
 	hasRawGitPush,
@@ -15,6 +18,7 @@ import {
 	findGateRoot,
 	findJjRoot,
 	hookDecision,
+	pathPolicyPayload,
 	runCommand,
 	SUBSTRATE_POLICY,
 	toolPath,
@@ -42,7 +46,7 @@ import {
 	runUpdateTransaction,
 } from "./substrate-quality/transactions";
 
-const GATE_TOOLS: Record<string, true> = { substrate_checkpoint: true, substrate_restructure: true, substrate_update: true };
+const GATE_TOOLS: Record<string, true> = { substrate_checkpoint: true, substrate_restructure: true, substrate_update: true, substrate_blocked: true };
 function blockedBash(reason: string): { block: true; reason: string } {
 	return { block: true, reason };
 }
@@ -204,6 +208,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	);
 
 	registerRestructureTool(pi);
+	registerBlockedTool(pi);
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		const root = findGateRoot(ctx.cwd);
@@ -246,7 +251,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		if (!root) return;
 		if (!existsSync(join(root, ".substrate", "VERSION"))) return;
 		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "protect-paths"], {
-			stdin: JSON.stringify({ hook_event_name: "PreToolUse", tool_input: { file_path: abs } }),
+			stdin: pathPolicyPayload(root, abs, event),
 		});
 		return applyPolicyDecision(hookDecision(result, "blocked: protected-path guard failed"), ctx);
 	});
@@ -291,25 +296,46 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		if (event.toolName !== "bash") return;
 		const cmd = String(event.input.command ?? "");
 		if (!hasPush(cmd)) return;
-		if (/\s-R\s/.test(cmd)) return;
+		const explicitRepo = /\s-R\s/.test(cmd);
 		const root = findGateRoot(commandTargetCwd(cmd, ctx.cwd));
 		if (!root) return;
+		if (/^[1-9]\d*\./.test(engineVersion(root)) && commandArgv(cmd).some((argv) => {
+			const verb = commandVerbIndex(argv);
+			return argv[0] === "jj" && verb >= 0 && argv[verb] === "git" && argv[verb + 1] === "push";
+		})) {
+			const result = await runCommand(root, [...engineBaseCmd(root), "hook", "gate-before-push"], {
+				stdin: JSON.stringify({ tool_input: { command: explicitRepo ? "jj -R . git push" : "jj git push" } }),
+			});
+			if (result.exitCode === 0) return;
+			return blockedBash(`blocked: push guard rejected this state\n${[result.stdout, result.stderr].join("\n").trim()}`);
+		}
+		if (explicitRepo) return;
 		const result = await runCommand(root, [".substrate/push-gate.sh"]);
 		if (result.exitCode === 0) return;
 		const report = [result.stdout, result.stderr].join("\n").trim().split("\n").slice(-25).join("\n");
 		return blockedBash(`blocked: push guard rejected this state\n${report}`);
 	});
 
+	const scanRoots = new Map<string, string>();
+	const scanKey = (session: string, tool: string) => `${session}\0${tool}`;
+
 	pi.on("tool_call", async (event, ctx) => {
 		const root = trackingRoot(event, ctx.cwd);
 		if (!root) return;
+		if (/^[1-9]\d*\./.test(engineVersion(root))) {
+			if (scanRoots.size >= 64) {
+				const oldest = scanRoots.keys().next();
+				if (!oldest.done) scanRoots.delete(oldest.value);
+			}
+			scanRoots.set(scanKey(ctx.sessionManager.getSessionId(), event.toolCallId), root);
+		}
 		const phase = { event: "PreToolUse" as const, toolUseId: event.toolCallId };
 		await settleWithin(observeToolPhase(root, ledgerSession(ctx, root), phase), handlerBudgetMs());
 	});
 	// mirrors: agent-lifecycle.sh observe — feed the engine ledger after each
 	// non-read-only tool call; the engine owns snapshot/fingerprint/reconcile.
 	pi.on("tool_result", async (event, ctx) => {
-		const root = trackingRoot(event, ctx.cwd);
+		const root = scanRoots.get(scanKey(ctx.sessionManager.getSessionId(), event.toolCallId)) ?? trackingRoot(event, ctx.cwd);
 		if (!root) return;
 		const phase = { event: "PostToolUse" as const, toolUseId: event.toolCallId };
 		await settleWithin(observeToolPhase(root, ledgerSession(ctx, root), phase), handlerBudgetMs());
@@ -317,7 +343,9 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered
 	pi.on("tool_result", async (event, ctx) => {
-		const root = trackingRoot(event, ctx.cwd);
+		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
+		const root = scanRoots.get(key) ?? trackingRoot(event, ctx.cwd);
+		scanRoots.delete(key);
 		if (!root) return;
 		const deadline = AbortSignal.timeout(handlerBudgetMs());
 		const target = toolPath(event.input);

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
@@ -98,6 +99,13 @@ func renderRatchetFindings(rel string, r comments.RatchetResult, scoped bool) st
 	return b.String()
 }
 
+func renderIntroducedFindings(report *strings.Builder, findings []comments.Finding) {
+	for _, f := range findings {
+		fmt.Fprintln(report, f.String())
+	}
+	report.WriteString("\ncomment gate: remove the new findings (compared with the committed version) or encode the fact in names/structure.\n")
+}
+
 func infraFailureText(err error) (stdout, stderr string) {
 	code := 3
 	var infra *comments.InfrastructureError
@@ -146,13 +154,11 @@ func precheckInfra(paths config.Paths) error {
 func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	payload, _ := io.ReadAll(stdin)
 
+	call := parseScanCall(payload)
 	paths := e.paths()
-	if _, err := os.Stat(paths.ConfigPath); err != nil {
+	_, statErr := os.Stat(paths.ConfigPath)
+	if statErr != nil && call == nil {
 		return 0
-	}
-	cfg, err := config.LoadConfig(paths.ConfigPath)
-	if err != nil || cfg == nil {
-		cfg = &config.Config{}
 	}
 	repo, err := e.repo()
 	if err != nil {
@@ -166,16 +172,33 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 		}
 		return 0
 	}
+	if major < 1 && (statErr != nil || call != nil && call.failureEvent) {
+		return 0
+	}
+	cfg, err := config.LoadConfig(paths.ConfigPath)
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	if major >= 1 && (err != nil || !cfg.PathRulesValid(major)) {
+		message := config.PathRulesHint + ": fix the config\n"
+		if err != nil {
+			message = fmt.Sprintf("governed scan: %v\n", err)
+		}
+		writeResult(nil, []byte(message))
+		return 2
+	}
 	governed := ""
-	if major >= 1 && cfg.PathRulesValid(major) {
+	if major >= 1 {
 		if cfg.Present && !cfg.ContractsValid() {
 			writeResult(nil, []byte("governed scan: invalid substrate.json contracts; check name, regen and paths\n"))
 			return 2
 		}
-		if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
-			return failVerifierPolicy(err)
+		verifierErr := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major)
+		governed = deletedProtected(paths.RepoRoot, repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, call, changes)
+		if verifierErr != nil {
+			writeResult(nil, []byte(governed))
+			return failVerifierPolicy(verifierErr)
 		}
-		governed = deletedProtected(repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, parseScanCall(payload), changes)
 	}
 
 	var changedPaths []string
@@ -214,13 +237,29 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	scanner.Scoped = major >= 1
 
 	cachePath := scanCachePath(paths.RepoRoot, paths.BaselinePath, paths.ConfigPath)
+	compare := scanner.Scoped && call != nil
+	cachePrefix := ""
+	useCache := true
+	revision := ""
 	if scanner.Scoped {
 		cachePath += "-scoped"
+		cachePrefix = sigFile(paths.LangMapPath) + "|"
+		if compare {
+			rev, revFailure, revErr := repo.Revision(ctx)
+			useCache = revErr == nil && revFailure == "" && rev != ""
+			if useCache {
+				revision = rev
+				cachePrefix += rev + "|"
+			}
+		}
 	}
-	cacheLines := readCacheLines(cachePath)
-	if len(cacheLines) > 4096 {
-		cacheLines = map[string]bool{}
-		_ = os.WriteFile(cachePath, nil, 0o600)
+	var cacheLines map[string]bool
+	if useCache {
+		cacheLines = readCacheLines(cachePath)
+		if len(cacheLines) > 4096 {
+			cacheLines = nil
+			_ = os.WriteFile(cachePath, nil, 0o600)
+		}
 	}
 
 	var report strings.Builder
@@ -231,14 +270,22 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 			continue
 		}
 		full := filepath.Join(paths.RepoRoot, path)
-		info, statErr := os.Stat(full)
+		stat := os.Stat
+		if scanner.Scoped {
+			stat = os.Lstat
+		}
+		info, statErr := stat(full)
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		if matchesAny(cfg.Unscanned, path) {
 			continue
 		}
-		key := path + "|" + sigFile(full)
+		cacheName := path
+		if scanner.Scoped {
+			cacheName = strconv.Quote(path)
+		}
+		key := cachePrefix + cacheName + "|" + sigFile(full)
 		if cacheLines[key] {
 			continue
 		}
@@ -260,7 +307,24 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 			report.WriteString(renderRatchetFindings(path, result, scanner.Scoped))
 			continue
 		}
-		newEntries = append(newEntries, key)
+		if compare && len(result.Findings) != 0 {
+			var prior []comments.Finding
+			if base, ok := repo.BaseContent(ctx, path, revision); ok {
+				var scanErr error
+				prior, scanErr = scanner.ScanReader(ctx, lm, path, strings.NewReader(base))
+				if scanErr != nil {
+					report.WriteString(renderInfraFailureEntry(scanErr))
+					continue
+				}
+			}
+			if introduced := comments.NewFindings(result.Findings, prior); len(introduced) != 0 {
+				renderIntroducedFindings(&report, introduced)
+				continue
+			}
+		}
+		if useCache {
+			newEntries = append(newEntries, key)
+		}
 	}
 	appendCacheLines(cachePath, newEntries)
 	report.WriteString(governed)

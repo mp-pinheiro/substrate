@@ -59,10 +59,17 @@ guard_vendor_downgrade() {
     fi
 }
 seed_config() {
-    local profiles_json="$1" staged
+    local profiles_json="$1" staged major docs=false entrypoints='[]'
     repo_path_safe substrate.json "substrate configuration" || die "unsafe substrate.json destination"
+    major=$(<"$KIT_ROOT/VERSION")
+    major=${major%%.*}
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    if [ "$((10#$major))" -ge 1 ] && jq -e 'index("docs") != null' <<< "$profiles_json" >/dev/null; then
+        docs=true
+        [ ! -f README.md ] || entrypoints='["README.md"]'
+    fi
     staged=$(mktemp substrate.json.XXXXXX) || die "substrate.json staging failed"
-    if ! jq -n --argjson profiles "$profiles_json" '{
+    if ! jq -n --argjson profiles "$profiles_json" --argjson docs "$docs" --argjson entrypoints "$entrypoints" '{
         version: 1,
         profiles: $profiles,
         inventory: "auto",
@@ -82,7 +89,20 @@ seed_config() {
         report: { max_age_days: 14 },
         checks: { disabled: [], config: {} },
         scopes: {}
-    }' > "$staged" || ! mv "$staged" substrate.json; then
+    } | if $docs then
+        .unscanned -= ["*.md", "**/*.md"]
+        | .docs = {
+            dialect: "gfm-v1",
+            include: [
+                "README.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "docs/**/*.md", "guides/**/*.md",
+                ".claude/agents/**/*.md", ".claude/skills/**/*.md", ".omp/agents/**/*.md", ".omp/skills/**/*.md"
+            ],
+            entrypoints: $entrypoints,
+            exceptions: [
+                {glob: ".substrate/**", checks: ["links", "navigation"], reason: "Vendored profile assets and fixtures"}
+            ]
+        }
+    else . end' > "$staged" || ! mv "$staged" substrate.json; then
         rm -f "$staged"
         die "substrate.json write failed"
     fi

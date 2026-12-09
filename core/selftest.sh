@@ -8,12 +8,13 @@ set -uo pipefail
 SUBSTRATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SUBSTRATE_DIR/.." && pwd)"
 cd "$REPO_ROOT" || exit 2
+source "$SUBSTRATE_DIR/status.sh"
 
 PASS=0
 FAIL=0
-ok()   { printf '\033[0;32m[ok]\033[0m selftest: %s\n' "$*"; PASS=$((PASS + 1)); }
-bad()  { printf '\033[0;31m[XX]\033[0m selftest: %s\n' "$*"; FAIL=$((FAIL + 1)); }
-note() { printf '\033[0;34m[+]\033[0m selftest: %s\n' "$*"; }
+ok()   { success "selftest: $*"; PASS=$((PASS + 1)); }
+bad()  { status_line 31 XX "selftest: $*"; FAIL=$((FAIL + 1)); }
+note() { info "selftest: $*"; }
 
 if [ -d .jj ]; then
     listing_cmd=(jj file list -T 'path ++ "\0"')
@@ -39,6 +40,19 @@ cp -R .substrate "$SANDBOX/.substrate"
 [ -f substrate-baseline.json ] && cp substrate-baseline.json "$SANDBOX/"
 
 cd "$SANDBOX" || exit 2
+sandbox_history='no .git'
+if [ -f .substrate/checks.d/65-python-dependency-lock.sh ] || [ -f .substrate/checks.d/76-typescript-dependency-lock.sh ]; then
+    version=$(<.substrate/VERSION)
+    version=${version%%$'\n'*}
+    major=${version%%.*}
+    if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 1 ]; then
+        git init -q --template= && git -c core.hooksPath=/dev/null add -f -A \
+            && SUBSTRATE_DEPENDENCY_BASE=$(git write-tree) \
+            || { bad "cannot snapshot the sandbox dependency comparison base"; exit 2; }
+        export SUBSTRATE_DEPENDENCY_BASE
+        sandbox_history='synthetic comparison tree only'
+    fi
+fi
 while IFS= read -r -d '' lockfile; do
     dir=$(dirname "$lockfile")
     if command -v bun >/dev/null 2>&1; then
@@ -48,10 +62,9 @@ while IFS= read -r -d '' lockfile; do
 done < <(find . -name 'bun.lock' -print0)
 export SUBSTRATE_FILE_LIST="$LIST"
 
-# The sandbox has no .git, so history scanning is impossible; disable it visibly.
 jq '.checks.disabled += ["50-gitleaks.sh"] | .checks.disabled |= unique' substrate.json > substrate.json.tmp \
     && mv substrate.json.tmp substrate.json
-note "sandbox: 50-gitleaks.sh disabled (no .git)"
+note "sandbox: 50-gitleaks.sh disabled ($sandbox_history)"
 
 GATE="substrate-engine gate"
 
@@ -77,13 +90,18 @@ done
 for pjson in .substrate/profiles/*/profile.json; do
     [ -f "$pjson" ] || continue
     pname=$(jq -r '.name' "$pjson")
+    if ! jq -e '(.claims // {}) | all(.[]; .mode == "ast" or .mode == "line" or .mode == "exempt" or .mode == "owned")' \
+        "$pjson" >/dev/null; then
+        bad "profile $pname has an invalid claim mode"
+        continue
+    fi
+    if ! jq -e '(.claims // {}) | any(.[]; .mode == "ast" or .mode == "line")' "$pjson" >/dev/null; then
+        note "profile $pname claims no scannable files — slop injection n/a"
+        continue
+    fi
     fixtures=$(jq -r '(.slop_fixtures // [])[]' "$pjson")
     if [ -z "$fixtures" ]; then
-        if jq -e '[.claims // {} | to_entries[] | select(.value.mode != "exempt")] | length > 0' "$pjson" >/dev/null; then
-            bad "profile $pname claims scannable files but has no slop_fixtures — cannot prove the comment gate bites"
-        else
-            note "profile $pname claims no scannable files — slop injection n/a"
-        fi
+        bad "profile $pname claims scannable files but has no slop_fixtures — cannot prove the comment gate bites"
         continue
     fi
     while IFS= read -r fixture_rel; do

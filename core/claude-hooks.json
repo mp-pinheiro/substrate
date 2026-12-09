@@ -56,6 +56,17 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\" || exit 0; if grep -Eq '^[0-9]*[1-9][0-9]*[.]' .substrate/VERSION 2>/dev/null || { if [ -d .jj ]; then jj --ignore-working-copy file show -r @- .substrate/VERSION; else git show HEAD:.substrate/VERSION; fi; } 2>/dev/null | grep -Eq '^[0-9]*[1-9][0-9]*[.]'; then exec substrate-engine hook changed-files-scan; fi"
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "*",

@@ -11,7 +11,7 @@ PY="$KIT_ROOT/profiles/python"
 CHECKS=("$TS/checks.d/74-no-as-any.sh" "$TS/checks.d/75-no-inline-sql.sh" "$PY/checks.d/64-constructs.sh")
 
 tree="$T/tree"
-mkdir -p "$tree" "$T/exit2" "$T/exit1" "$T/absent"
+mkdir -p "$tree" "$T/exit2" "$T/exit1" "$T/fatal-json" "$T/absent"
 cp "$TS/fixtures/clean.ts" "$tree/sample.ts"
 cp "$PY/fixtures/clean.py" "$tree/sample.py"
 cp "$TS/fixtures/clean--dash.ts" "$tree/-dash.ts"
@@ -27,8 +27,11 @@ for code in 1 2; do
         chmod +x "$T/exit$code/$tool"
     done
 done
+printf '#!/usr/bin/env bash\nif [[ $1 == --version ]]; then echo "ast-grep 0.45.0"; else echo "[]"; exit 2; fi\n' > "$T/fatal-json/ast-grep"
+chmod +x "$T/fatal-json/ast-grep"
 for tool in bash jq cat rm mktemp basename dirname; do
-    ln -s "$(command -v "$tool")" "$T/absent/$tool" || fail "cannot link $tool"
+    executable=$(type -P "$tool") && [ -x "$executable" ] || fail "missing prerequisite $tool"
+    ln -s "$executable" "$T/absent/$tool" || fail "cannot link $tool"
 done
 
 run_check() {
@@ -41,7 +44,7 @@ run_check() {
 for check in "${CHECKS[@]}"; do
     name=$(basename "$check")
     run_check "$PATH" "$check" || fail "$name rejected a clean tree: $CHECK_OUT"
-    for broken in exit2 exit1; do
+    for broken in exit2 exit1 fatal-json; do
         run_check "$T/$broken:$PATH" "$check"
         rc=$?
         [ "$rc" -eq 3 ] || fail "$name exited $rc with an ast-grep that fails ($broken), want 3: $CHECK_OUT"

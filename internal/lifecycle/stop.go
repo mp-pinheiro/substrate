@@ -102,16 +102,22 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 	if err != nil {
 		return Result{Code: 2}
 	}
+	major := kitver.Major(e.paths.RepoRoot)
+	if _, present := state.Get(redKey); major >= 1 && present {
+		if outcome := e.consumeBlocked(ctx, session); outcome.Code != noBlockedOutcome {
+			return outcome
+		}
+	}
 	current := e.snapshot(ctx)
 	decision := evaluateStop(state, current, stopHookActive(payload), e.foreignClaims(session, current))
 	cfg, _ := config.LoadConfig(e.paths.ConfigPath)
-	if err := policy.ConfigureVerifier(cfg, e.paths.SubstrateDir, kitver.Major(e.paths.RepoRoot)); err != nil {
+	if err := policy.ConfigureVerifier(cfg, e.paths.SubstrateDir, major); err != nil {
 		return stopSystemMessage(fmt.Sprintf("[substrate — hand to user] %v", err))
 	}
 	uncommittable := 0
 	var handoff []string
 	for _, path := range decision.Pending {
-		switch policy.CheckpointDecision(path, cfg).Level {
+		switch policy.CheckpointDecision(path, cfg, major).Level {
 		case policy.LevelAllow, policy.LevelWarn:
 		case policy.LevelAsk:
 			uncommittable++
@@ -155,13 +161,15 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 
 	reason := decision.reasonText(session, autoNote)
 
-	if decision.StopActive || decision.AlreadyBlocked {
+	if decision.StopActive || (major < 1 && decision.AlreadyBlocked) {
 		return stopSystemMessage(reason)
 	}
 
-	state.Set("stopBlocked", true)
-	if err := e.writeLedger(statePath, state); err != nil {
-		return Result{Code: 2}
+	if major < 1 {
+		state.Set("stopBlocked", true)
+		if err := e.writeLedger(statePath, state); err != nil {
+			return Result{Code: 2}
+		}
 	}
 	doc := canonjson.NewObject().Set("decision", "block").Set("reason", reason)
 	body, err := marshalLine(doc)

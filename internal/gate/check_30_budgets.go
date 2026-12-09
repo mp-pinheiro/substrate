@@ -31,11 +31,11 @@ func check30Budgets(ctx context.Context, inv []string, claims []byte, env map[st
 		return 0, nil, "budgets opted out in substrate.json (max_file_lines: 0)", nil
 	}
 	unscanned := loadUnscanned2(configPath)
-	exempt := make(map[string]bool)
+	source := make(map[string]bool)
 	for _, line := range strings.Split(string(claims), "\n") {
 		parts := strings.SplitN(line, "\x1f", 5)
-		if len(parts) >= 4 && parts[3] == "exempt" {
-			exempt[parts[0]] = true
+		if len(parts) >= 4 && (parts[3] == "ast" || parts[3] == "line") {
+			source[parts[0]] = true
 		}
 	}
 
@@ -48,7 +48,7 @@ func check30Budgets(ctx context.Context, inv []string, claims []byte, env map[st
 	over := make([]offender, 0, 8)
 
 	for _, f := range inv {
-		if exempt[f] || isUnscanned2(f, unscanned) || !isClaimed(claims, f) {
+		if !source[f] || isUnscanned2(f, unscanned) {
 			continue
 		}
 		fullPath := filepath.Join(env["REPO_ROOT"], f)

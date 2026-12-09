@@ -38,7 +38,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			continue
 		}
 		entry, ok := lm.EntryFor(path)
-		if !ok || entry.Mode == "exempt" || !s.cfg.ScopeAllows(rel, entry.Profile) {
+		if !ok || !entry.IsSource() || !s.cfg.ScopeAllows(rel, entry.Profile) {
 			continue
 		}
 		data, err := os.ReadFile(path)
@@ -70,24 +70,30 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		if preview {
 			old := scan(false, 0)
 			for _, finding := range base {
-				if !slices.Contains(old, finding) {
+				if !slices.ContainsFunc(old, finding.sameDiagnostic) {
 					result.New = append(result.New, finding)
 				}
 			}
 			continue
 		}
 		var state *lmState
+		var markerLines map[int]string
 		if job.entry.Mode != "ast" {
 			state = newLMState(job.entry)
+		} else {
+			markerLines = astMarkerLines(ast)
 		}
 		for i, line := range lines {
-			comment, _ := extractComment(job.entry.Mode, line, i+1, ast, state, true)
+			comment := markerLines[i+1]
+			if state != nil {
+				comment, _ = state.scan(line)
+			}
 			for _, kind := range markerRe.FindAllString(comment, -1) {
 				m := Marker{Name: name, Line: i + 1, Kind: strings.TrimPrefix(kind, "gate:allow-")}
 				if kind == commentMarker {
 					m.Unused = true
 					for _, finding := range scan(true, i+1) {
-						if !slices.Contains(base, finding) {
+						if !slices.ContainsFunc(base, finding.sameDiagnostic) {
 							m.Unused = false
 							break
 						}
@@ -98,4 +104,22 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		}
 	}
 	return result, nil
+}
+
+func astMarkerLines(ast map[int]string) map[int]string {
+	lines := make(map[int]string)
+	for n, text := range ast {
+		if !strings.Contains(text, "gate:allow-") {
+			continue
+		}
+		for i, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "gate:allow-") {
+				if prior := lines[n+i]; prior != "" {
+					line = prior + " " + line
+				}
+				lines[n+i] = line
+			}
+		}
+	}
+	return lines
 }

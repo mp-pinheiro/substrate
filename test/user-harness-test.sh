@@ -33,8 +33,19 @@ cd "$T/repo" || exit 9
 git init -q .
 git config user.email substrate@localhost
 git config user.name substrate
-env -u CI -u SUBSTRATE_NO_USER_HARNESS "$KIT_ROOT/bin/substrate" init --profile shell >/dev/null 2>&1 \
+mkdir "$T/observe"
+cat > "$T/observe/cp" <<'SH'
+#!/usr/bin/env bash
+if [[ ${2:-} == "$HOME/.omp/agent/extensions/"* && ${1:-} == */substrate-quality/runtime.ts ]]; then
+    jq -er '.userHarness.status' .git/substrate/maintenance-receipt.json > "$PHASE_AT_COPY" || exit 1
+fi
+exec "$REAL_CP" "$@"
+SH
+chmod +x "$T/observe/cp"
+env -u CI -u SUBSTRATE_NO_USER_HARNESS REAL_CP="$(type -P cp)" PHASE_AT_COPY="$T/phase" PATH="$T/observe:$PATH" "$KIT_ROOT/bin/substrate" init --profile shell >/dev/null 2>&1 \
     || fail "init failed"
+[ "$(<"$T/phase")" = pending ] \
+    || fail "repository receipt did not stay pending until the actual user harness copy"
 
 [ -f "$HOME/.omp/agent/extensions/substrate-quality.ts" ] || fail "user-level omp extension not installed"
 jq -e '.userHarness.status == "passed"' .git/substrate/maintenance-receipt.json >/dev/null \
@@ -245,6 +256,8 @@ fi
     || fail "user settings symlink target changed"
 jq -e '.userHarness.status == "failed"' .git/substrate/maintenance-receipt.json >/dev/null \
     || fail "receipt does not record the refused user harness install as failed"
+jq -e '.status == "incomplete"' "$HOME2/.local/state/substrate/harness-receipt.json" >/dev/null \
+    || fail "user installation receipt claimed success before the refused copy"
 
 HOME3="$T/home-repo-only"
 mkdir -p "$HOME3" "$T/repo-only"

@@ -26,12 +26,13 @@ const (
 )
 
 type scanCall struct {
-	session  string
-	tool     string
-	command  string
-	filePath string
-	cwd      string
-	failed   bool
+	session      string
+	tool         string
+	command      string
+	filePath     string
+	cwd          string
+	failed       bool
+	failureEvent bool
 }
 
 func parseScanCall(payload []byte) *scanCall {
@@ -46,7 +47,8 @@ func parseScanCall(payload []byte) *scanCall {
 	}
 	call := &scanCall{tool: strings.ToLower(tool)}
 	failedTool, _ := jqAlt(v, "tool_failed")
-	call.failed = event == "PostToolUseFailure" || failedTool == "true"
+	call.failureEvent = event == "PostToolUseFailure"
+	call.failed = call.failureEvent || failedTool == "true"
 	call.session, _ = jqAlt(v, "session_id")
 	call.command, _ = jqAlt(v, "tool_input.command")
 	call.filePath, _ = jqAlt(v, "tool_input.file_path", "tool_input.notebook_path", "tool_input.path")
@@ -65,7 +67,7 @@ func scanChanges(ctx context.Context, repo *vcs.Repo, root string) ([]vcs.Change
 		}
 		for _, c := range changes {
 			if c.Path == kitVersionPath {
-				if base, ok := repo.BaseContent(ctx, c.Path); ok {
+				if base, ok := repo.BaseContent(ctx, c.Path, ""); ok {
 					major = kitver.ParseMajor(base)
 				}
 				break
@@ -82,10 +84,13 @@ func scanChanges(ctx context.Context, repo *vcs.Repo, root string) ([]vcs.Change
 	return changes, major, nil
 }
 
-func deletedProtected(kind vcs.Kind, cfg *config.Config, changes []vcs.Change) string {
+func deletedProtected(root string, kind vcs.Kind, cfg *config.Config, changes []vcs.Change) string {
 	var report strings.Builder
 	for _, c := range changes {
 		if isDeleteStatus(kind, c.Status) && cfg.Protects(c.Path) {
+			if _, err := os.Lstat(filepath.Join(root, c.Path)); !os.IsNotExist(err) {
+				continue
+			}
 			fmt.Fprintf(&report, "protected path deleted outside the write hook: %s. Restore it.\n", c.Path)
 		}
 	}
@@ -141,6 +146,9 @@ type scanApproval struct {
 }
 
 func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
+	if call.failed {
+		return scanApproval{}
+	}
 	switch call.tool {
 	case "write", "edit", "multiedit", "notebookedit":
 		target := call.filePath
@@ -178,7 +186,7 @@ type scanTarget struct {
 }
 
 func targetFor(path string, cfg *config.Config, regen string) scanTarget {
-	t := scanTarget{level: policy.CheckpointDecision(path, cfg).Level}
+	t := scanTarget{level: policy.CheckpointDecision(path, cfg, 1).Level}
 	if t.level == policy.LevelBlock {
 		return t
 	}
@@ -233,10 +241,7 @@ func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *confi
 		if call.session == "" && !target.contract {
 			continue
 		}
-		current := deletedPathState
-		if !isDeleteStatus(repo.Kind, c.Status) {
-			current = lifecycle.PathState(root, c.Path)
-		}
+		current := lifecycle.PathState(root, c.Path)
 		if state.Accepted[c.Path] == current {
 			continue
 		}

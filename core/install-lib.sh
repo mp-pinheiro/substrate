@@ -82,6 +82,7 @@ merge_hook_groups() {
                 | select((.hooks | length) > 0)];
         .hooks.PreToolUse = (strip_managed((.hooks.PreToolUse // [])) + ($extra.hooks.PreToolUse // []))
         | .hooks.PostToolUse = (strip_managed((.hooks.PostToolUse // [])) + ($extra.hooks.PostToolUse // []))
+        | .hooks.PostToolUseFailure = (strip_managed((.hooks.PostToolUseFailure // [])) + ($extra.hooks.PostToolUseFailure // []))
         | .hooks.SessionStart = (strip_managed((.hooks.SessionStart // [])) + ($extra.hooks.SessionStart // []))
         | .hooks.Stop = (strip_managed((.hooks.Stop // [])) + ($extra.hooks.Stop // []))
         | .hooks.SessionEnd = (strip_managed((.hooks.SessionEnd // [])) + ($extra.hooks.SessionEnd // []))
@@ -256,7 +257,7 @@ install_vcs_hooks() {
         if hooks_dir=$(git rev-parse --git-path hooks 2>/dev/null) \
             && mkdir -p "$hooks_dir"; then
             install_git_hook "$hooks_dir/pre-commit" 'exec substrate-engine hook changed-files-scan' || rc=1
-            install_git_hook "$hooks_dir/pre-push" 'exec bash "$(git rev-parse --show-toplevel)/.substrate/push-gate.sh"' || rc=1
+            install_git_hook "$hooks_dir/pre-push" 'exec bash "$(git rev-parse --show-toplevel)/.substrate/push-gate.sh" "$@"' || rc=1
         else
             warn "effective Git hooks directory is unavailable"
             rc=1

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -98,6 +99,13 @@ func DetectRepo(root string) (*vcs.Repo, error) {
 // ChangedPaths returns the sorted list of pending working-copy paths,
 // reproducing the bash changed_paths() function.
 func ChangedPaths(ctx context.Context, repo *vcs.Repo) ([]string, error) {
+	if kitver.Major(repo.Root) >= 1 {
+		paths, diagnostic, err := repo.ChangedPaths(ctx)
+		if err == nil && diagnostic != "" {
+			err = errors.New(diagnostic)
+		}
+		return paths, err
+	}
 	if repo.Kind == vcs.KindJJ {
 		return changedPathsJJ(ctx, repo)
 	}

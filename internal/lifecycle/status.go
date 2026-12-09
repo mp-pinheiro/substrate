@@ -39,6 +39,14 @@ func (e *Engine) Status(ctx context.Context, session string) Result {
 		Set("observedFingerprint", objString(observed, "fingerprint")).
 		Set("stale", current.Fingerprint != "" && current.Fingerprint != objString(observed, "fingerprint")).
 		Set("error", nullable(current.Error))
+	if red := objObject(state, redKey); red != nil && e.blockedEnabled() {
+		id := objString(red, "id")
+		if validRedID(id) {
+			if _, err := os.Stat(e.blockedPath(id)); err == nil {
+				doc.Set("blockedOutcomePending", true)
+			}
+		}
+	}
 	out, err := marshalLine(doc)
 	if err != nil {
 		return Result{Code: 2}

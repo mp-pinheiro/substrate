@@ -6,9 +6,8 @@ set -uo pipefail
 SCRIPT=$(readlink -f "${BASH_SOURCE[0]}") || { printf 'substrate: cannot resolve executable path\n' >&2; exit 2; }
 KIT_ROOT="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
 
-info()    { printf '\033[0;34m[+]\033[0m %s\n' "$*"; }
-success() { printf '\033[0;32m[ok]\033[0m %s\n' "$*"; }
-warn()    { printf '\033[0;33m[!]\033[0m %s\n' "$*"; }
+source "$KIT_ROOT/core/status.sh"
+source "$KIT_ROOT/core/profile-checks.sh"
 die()     { warn "$*"; exit 2; }
 engine_bin() { printf '%s\n' "${SUBSTRATE_ENGINE_BIN:-substrate-engine}"; }
 
@@ -21,6 +20,7 @@ usage: substrate <command> [args]
   gate [--update-baseline|--tighten|--accept-regression] | gate --deep [--no-cache|--print-key]
   baseline [--update|--accept-regression[=key1,key2] --reason <text>]
   checkpoint --message <message> --path <path>... [--accept-regression=<metric>[,<metric>] --reason <text>]  gate, tighten, commit locally
+  blocked --session <id> --check <check> --receipt <id> --decision <text>  record why a 1.x turn cannot finish
   restructure --op split|describe|squash --revision <rev> --message <m> ...  reshape agent commits
   doctor                                    config, langmap freshness, toolchain
   version                                   print the engine/kit version and channel
@@ -61,34 +61,50 @@ source "$KIT_ROOT/core/maintenance.sh"
 
 build_langmap() {
     local out="$1"; shift
-    local pjsons=() p d
+    local pjsons=() p d major
+    major=$(<"$KIT_ROOT/VERSION")
+    major=${major%%.*}
+    case "$major" in
+        ''|*[!0-9]*) major=0 ;;
+    esac
     for p in "$@"; do
         d=$(profile_dir "$p") || die "unknown profile: $p (kit profiles: $(basename -a "$KIT_ROOT"/profiles/* | tr '\n' ' '))"
         jq -e . "$d/profile.json" >/dev/null 2>&1 || die "corrupt profile.json for $p"
         pjsons+=("$d/profile.json")
     done
-    jq -s 'reduce .[] as $p ({};
-        (reduce ($p.claims | to_entries[]) as $e (.;
-            if has($e.key) then error("duplicate claim \($e.key): profiles \(.[$e.key].profile) and \($p.name)")
-            else .[$e.key] = ($e.value + {profile: $p.name}) end))
-        | .__shebang__ = ((.__shebang__ // []) + [($p.shebang // [])[]
-            | {match: .interpreters, entry: ($p.claims[.as] + {profile: $p.name})}]))' \
+    jq -s --argjson major "$((10#$major))" '
+        def claim($p; $key):
+            . as $entry
+            | if .mode == "owned" and $major < 1 then
+                error("owned claim \($key) in \($p) requires kit 1.x or newer")
+              elif ($entry.mode as $mode | any("ast", "line", "exempt", "owned"; . == $mode) | not) then
+                error("invalid claim mode \($entry.mode) for \($key) in \($p)")
+              else . + {profile: $p}
+              end;
+        reduce .[] as $p ({};
+            (reduce ($p.claims | to_entries[]) as $e (.;
+                if has($e.key) then error("duplicate claim \($e.key): profiles \(.[$e.key].profile) and \($p.name)")
+                else .[$e.key] = ($e.value | claim($p.name; $e.key)) end))
+            | .__shebang__ = ((.__shebang__ // []) + [($p.shebang // [])[]
+                | .as as $key | {match: .interpreters, entry: ($p.claims[$key] | claim($p.name; $key))}]))' \
         "${pjsons[@]}" > "$out" \
-        || die "langmap build failed (duplicate claims or corrupt profile.json)"
+        || die "langmap build failed (invalid or duplicate claims)"
 }
 
 vendor_core() {
-    local profiles=("$@") p d c staging backup=""
+    local profiles=("$@") p d c staging backup="" skipped
     repo_path_safe .substrate ".substrate vendor directory" || die "unsafe .substrate destination"
     [ ! -e .substrate ] || [ -d .substrate ] || die ".substrate exists but is not a directory"
     staging=$(mktemp -d .substrate.new.XXXXXX) || die "vendor staging failed"
     mkdir -p "$staging/checks.d" "$staging/profiles"
     cp "$KIT_ROOT"/core/engine-shim.sh \
-       "$KIT_ROOT"/core/gate-lib.sh \
+       "$KIT_ROOT"/core/gate-lib.sh "$KIT_ROOT"/core/status.sh "$KIT_ROOT"/core/profile-checks.sh \
        "$KIT_ROOT"/core/selftest.sh "$KIT_ROOT"/core/audit.sh \
        "$KIT_ROOT"/core/report.sh "$KIT_ROOT"/core/gated-push.sh \
        "$KIT_ROOT"/core/push-gate.sh \
+       "$KIT_ROOT"/core/jj-author-git.sh "$KIT_ROOT"/core/dependency-lock-base.sh \
        "$KIT_ROOT"/core/maintenance.sh \
+       "$KIT_ROOT"/core/ci-report-tools.sh \
        "$KIT_ROOT"/core/receipt-lib.sh "$KIT_ROOT"/core/import-linter-check.sh \
        "$KIT_ROOT"/core/gitleaks-lib.sh "$KIT_ROOT"/core/gitleaks-deep.sh \
        "$KIT_ROOT"/core/install-gitleaks.sh "$KIT_ROOT"/core/install-jj.sh \
@@ -106,7 +122,9 @@ vendor_core() {
         d=$(profile_dir "$p") || die "unknown profile: $p"
         cp -R "$d" "$staging/profiles/$p" || die "vendor copy failed: profile $p"
         if [ -d "$d/checks.d" ]; then
+            skipped=$(future_profile_checks "$(<"$staging/VERSION")" "$d/profile.json") || die "invalid check versions for $p"
             for c in "$d"/checks.d/*.sh; do
+                [[ $'\n'$skipped$'\n' != *$'\n'"${c##*/}"$'\n'* ]] || continue
                 [ -f "$c" ] && { cp "$c" "$staging/checks.d/" || die "vendor copy failed: $c"; }
             done
         fi
@@ -398,6 +416,15 @@ cmd_engine_pin() {
     fi
 }
 
+if [ "${1:-}" = __maintenance-sync ]; then
+    case "${2:-}" in
+        repo-runtime) sync_repo_runtime ;;
+        user-harness) sync_user_harness ;;
+        *) exit 2 ;;
+    esac
+    exit
+fi
+
 if [ "${1:-}" = __maintenance-render ]; then
     shift
     operation="${1:-}"
@@ -417,6 +444,15 @@ case "${1:-}" in
     gate)     shift; cmd_gate "$@" ;;
     version)  shift; exec "$(engine_bin)" version "$@" ;;
     checkpoint) shift; exec "$(engine_bin)" checkpoint "$@" ;;
+    blocked)
+        shift
+        while [[ ! -f .substrate/VERSION && $PWD != / && ! -e .git && ! -d .jj ]]; do
+            cd .. || exit 2
+        done
+        [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^[1-9][0-9]*\. ]] || die "blocked outcomes require a 1.x kit"
+        [[ ${1:-} == --session && -n ${2:-} ]] || usage
+        session=$2; shift 2
+        exec "$(engine_bin)" hook agent-lifecycle blocked "$session" "$@" ;;
     restructure) shift; exec "$(engine_bin)" restructure "$@" ;;
     baseline)
         shift

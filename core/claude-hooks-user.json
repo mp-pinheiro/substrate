@@ -56,6 +56,17 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/substrate-launch.sh\" changed-files-scan.sh --post-failure"
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "*",

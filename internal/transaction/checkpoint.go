@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
@@ -75,7 +76,15 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 			_, _ = os.Stderr.Write(result.Stderr)
 			return ExitPreflight
 		}
-		ownedPaths = parseVerifyPaths(result.Stdout)
+		var verified verifyOutput
+		if err := json.Unmarshal(result.Stdout, &verified); err != nil {
+			logx.Err().Line("checkpoint blocked: no pending agent-owned changes")
+			return ExitPreflight
+		}
+		ownedPaths = verified.Paths
+		if kitver.Major(repoRoot) >= 1 {
+			opts.red = checkpointRed{engine: le, id: le.BeginCheckpointRed(opts.session, verified.Fingerprint, ownedPaths)}
+		}
 		if len(ownedPaths) == 0 {
 			logx.Err().Line("checkpoint blocked: no pending agent-owned changes")
 			return ExitPreflight
@@ -98,13 +107,14 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
 	}
-	if err := policy.ConfigureVerifier(cfg, filepath.Join(repoRoot, ".substrate"), kitver.Major(repoRoot)); err != nil {
+	major := kitver.Major(repoRoot)
+	if err := policy.ConfigureVerifier(cfg, filepath.Join(repoRoot, ".substrate"), major); err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
 	}
 	var commitPaths, handoff []string
 	for _, p := range normalized {
-		d := policy.CheckpointDecision(p, cfg)
+		d := policy.CheckpointDecision(p, cfg, major)
 		switch classifyCheckpoint(d) {
 		case checkpointCommit:
 			commitPaths = append(commitPaths, p)
@@ -136,6 +146,14 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 			logx.Err().Line("  %s", p)
 		}
 		return ExitPreflight
+	}
+
+	opts.authorPolicy, err = authorpolicy.Load(repoRoot)
+	if err == nil && opts.authorPolicy != nil {
+		opts.authorEmail, err = opts.authorPolicy.CheckpointAuthor(ctx, repo)
+	}
+	if err != nil {
+		return emitCheckpointFailure(opts, checkpointAuthorReport(err), ExitPreflight)
 	}
 
 	leftover := SetDifference(commitPaths, current)
@@ -179,6 +197,15 @@ type checkpointOpts struct {
 	accept  []string
 	reason  string
 	json    bool
+	red     checkpointRed
+
+	authorPolicy *authorpolicy.Policy
+	authorEmail  string
+}
+
+type checkpointRed struct {
+	engine *lifecycle.Engine
+	id     string
 }
 
 func parseCheckpointArgs(args []string) (checkpointOpts, int) {
@@ -278,9 +305,14 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		gateArgs = append(gateArgs, "--accept-regression="+strings.Join(opts.accept, ","))
 		gateArgs = append(gateArgs, "--reason="+opts.reason)
 	}
-	gateOut, err := runGate(ctx, repoRoot, gateArgs...)
+	dependencyEnv, err := checkpointDependencyEnv(ctx, repo, normalized)
 	if err != nil {
-		return emitGateFailure(opts, gateOut, err)
+		logx.Err().Line("checkpoint blocked: %v", err)
+		return ExitPreflight
+	}
+	gateOut, err := runGate(ctx, repoRoot, dependencyEnv, gateArgs...)
+	if err != nil {
+		return emitGateFailure(ctx, opts, gateOut, err)
 	}
 	logx.Out().Line("%s", gateOut)
 
@@ -302,11 +334,14 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		commitPaths = append(commitPaths, "substrate-baseline.json")
 	}
 
-	commit, commitOut, err := commitPathsFn(ctx, repo, repoRoot, opts.message, commitPaths)
+	commit, commitOut, err := commitWithAuthorPolicy(ctx, repo, opts, baseRevision, commitPaths)
 	if err != nil {
 		var rollback func()
 		if baselineChanged {
 			rollback = func() { restoreBaseline(baselinePath, baselineBackup) }
+		}
+		if result, handled := handleCheckpointAuthorFailure(opts, err, rollback); handled {
+			return result
 		}
 		return emitCommitFailure(opts, err, rollback)
 	}
@@ -335,7 +370,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		}, 1)
 	}
 
-	verifyOut, err := runGate(ctx, repoRoot)
+	verifyOut, err := runGate(ctx, repoRoot, nil)
 	if err != nil {
 		logx.Out().Line("%s", verifyOut)
 		details := []string{fmt.Sprintf("commit: %s", commit), "failed phase: post-commit gate verification"}
@@ -393,10 +428,17 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 	gateArgs = append(gateArgs, "--json")
 	gateOut, err := candidate.RunGate(ctx, gateArgs...)
 	if err != nil {
-		return emitGateFailure(opts, gateOut, err)
+		return emitGateFailure(ctx, opts, gateOut, err)
 	}
 	logx.Out().Line("%s", gateOut)
 
+	var baselineBackup []byte
+	if opts.authorPolicy != nil {
+		baselineBackup, err = os.ReadFile(baselinePath)
+		if err != nil {
+			return emitCheckpointFailure(opts, checkpointAuthorReport(err), ExitPreflight)
+		}
+	}
 	baselineChanged, err := candidate.CopyBaseline(repoRoot)
 	if err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
@@ -408,8 +450,15 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 	if baselineChanged {
 		commitPaths = append(commitPaths, "substrate-baseline.json")
 	}
-	commit, commitOut, err := commitPathsFn(ctx, repo, repoRoot, opts.message, commitPaths)
+	commit, commitOut, err := commitWithAuthorPolicy(ctx, repo, opts, base, commitPaths)
 	if err != nil {
+		var rollback func()
+		if baselineChanged {
+			rollback = func() { restoreBaseline(baselinePath, baselineBackup) }
+		}
+		if result, handled := handleCheckpointAuthorFailure(opts, err, rollback); handled {
+			return result
+		}
 		return emitCommitFailure(opts, err, nil)
 	}
 	if result := finalizeCheckpointBookmark(opts, publicationBookmark, commit, ctx, repo); result != 0 {
@@ -492,6 +541,7 @@ func finishCheckpoint(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir
 		}
 	}
 
+	receiptJSON = reportCheckpointScope(ctx, repo, commit, receiptJSON, opts.json)
 	if opts.json {
 		logx.Out().Line("%s", receiptJSON)
 	} else {
@@ -506,14 +556,14 @@ func finalizeCheckpointBookmark(opts checkpointOpts, publicationBookmark, commit
 	}
 	return 0
 }
-func runGate(ctx context.Context, repoRoot string, args ...string) (string, error) {
+func runGate(ctx context.Context, repoRoot string, env []string, args ...string) (string, error) {
 	bin, err := xshell.EngineBin()
 	if err != nil {
 		return "", fmt.Errorf("gate: %w", err)
 	}
 	gateArgs := append([]string{"gate"}, args...)
 	gateArgs = append(gateArgs, "--json")
-	res, err := xshell.RunIn(ctx, repoRoot, bin, gateArgs...)
+	res, err := xshell.RunInEnv(ctx, repoRoot, env, bin, gateArgs...)
 	output := string(res.Stdout) + string(res.Stderr)
 	if err != nil {
 		return output, fmt.Errorf("gate: %w", err)
@@ -643,15 +693,8 @@ func restoreBaseline(path string, backup []byte) {
 }
 
 type verifyOutput struct {
-	Paths []string `json:"paths"`
-}
-
-func parseVerifyPaths(raw []byte) []string {
-	var out verifyOutput
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	return out.Paths
+	Paths       []string `json:"paths"`
+	Fingerprint string   `json:"fingerprint"`
 }
 
 func stringSlicesEqual(a, b []string) bool {
@@ -677,7 +720,7 @@ func emitCheckpointFailure(opts checkpointOpts, report recovery.Report, codes ..
 	return 1
 }
 
-func emitGateFailure(opts checkpointOpts, output string, cause error) int {
+func emitGateFailure(ctx context.Context, opts checkpointOpts, output string, cause error) int {
 	report, ok := parseRecoveryReport(output)
 	if !ok {
 		report = recovery.Report{
@@ -689,6 +732,11 @@ func emitGateFailure(opts checkpointOpts, output string, cause error) int {
 			Details: []string{strings.TrimSpace(output), cause.Error()},
 			Next:    "preserve the pending work and hand the gate output to the user",
 		}
+	}
+	if opts.red.engine != nil && opts.red.engine.FinishCheckpointRed(ctx, opts.session, opts.red.id, report) {
+		report.RedReceipt = opts.red.id
+		report.Next += fmt.Sprintf("; when a check needs the user's decision, record the blocked outcome using red receipt %s and one of these exact checks: %s",
+			report.RedReceipt, strings.Join(report.FailedChecks, ", "))
 	}
 	return emitCheckpointFailure(checkpointOpts{json: opts.json}, report, 1)
 }

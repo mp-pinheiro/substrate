@@ -57,6 +57,16 @@ mkdir -p "$T/git-repo"
     git commit -qm 'fix: drop orphan' || fail "git: fix commit blocked"
     out=$(.substrate/push-gate.sh 2>&1) || fail "git: receipt seed failed: $out"
     grep -q 'green receipt recorded' <<< "$out" || fail "git: receipt seed was not recorded: $out"
+    [[ $out != *$'\033['* ]] || fail "redirected push output contained color escapes"
+    tty_out=$(env -u NO_COLOR script -qec '.substrate/push-gate.sh' /dev/null) || fail "interactive push guard failed"
+    [[ $tty_out == *$'\033[0;32m[ok]\033[0m push gate: exact-state receipt accepted'* ]] || fail "interactive push receipt did not use the green status prefix"
+    tty_out=$(NO_COLOR=1 script -qec '.substrate/push-gate.sh' /dev/null) || fail "NO_COLOR push guard failed"
+    [[ $tty_out != *$'\033['* && $tty_out == *'[ok] push gate:'* ]] || fail "push guard ignored NO_COLOR"
+    engine_cmd='substrate-engine gate --accept-regression=invalid'
+    tty_out=$(env -u NO_COLOR script -qec "$engine_cmd" /dev/null)
+    [[ $? == 12 && $tty_out == *$'\033[0;33m[!]\033[0m accepting a regression requires'* ]] || fail "interactive engine warning lost its color or exit code"
+    tty_out=$(NO_COLOR=1 script -qec "$engine_cmd" /dev/null)
+    [[ $? == 12 && $tty_out != *$'\033['* && $tty_out == *'[!] accepting a regression requires'* ]] || fail "engine ignored NO_COLOR"
     out=$(git push origin main 2>&1) || fail "git: push blocked despite green gate: $out"
     grep -q 'exact-state receipt accepted' <<< "$out" || fail "git: push did not reuse its exact receipt: $out"
     grep -q main < <(git ls-remote --heads "$T/git-origin.git") || fail "git: green push produced no remote ref"

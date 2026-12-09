@@ -1,9 +1,13 @@
 package lifecycle
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
+)
 
 func PathState(repoRoot, path string) string {
-	return classifyPath(repoRoot, path)
+	return classifyPath(repoRoot, path, kitver.Major(repoRoot) >= 1)
 }
 
 func InitialEntries(metadataDir, repoRoot, session string) map[string]string {

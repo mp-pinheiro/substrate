@@ -46,6 +46,18 @@ for name in "${profiles[@]}"; do
         git config user.email substrate@localhost
         git config user.name substrate
 
+        kit="$KIT_ROOT"
+        kit_version=$(<"$kit/VERSION")
+        kit_major=${kit_version%%.*}
+        if [ "$name" = docs ] && [ "$kit_major" -lt 1 ]; then
+            source "$KIT_ROOT/test/lib/docs-kit.sh"
+            kit=$(mktemp -d) || exit 9
+            trap 'rm -rf -- "$kit"' EXIT
+            docs_kit_copy "$KIT_ROOT" "$kit" "${SUBSTRATE_DOCS_ENGINE_BIN:-}" || exit 9
+            export SUBSTRATE_ENGINE_BIN="$kit/build/substrate-engine"
+            export PATH="$kit/build:$PATH"
+            kit_major=1
+        fi
         printf '# substrate matrix scratch repo\n' > README.md
         for s in "$pdir"/fixtures/clean.* "$pdir"/fixtures/clean-*; do
             [ -f "$s" ] || continue
@@ -56,6 +68,9 @@ for name in "${profiles[@]}"; do
                 *) continue ;;
             esac
             dest="${dest%.txt}"
+            if [ "$name" = docs ] && [ "$dest" = sample.md ]; then
+                dest=docs/sample.md
+            fi
             mkdir -p "$(dirname "./$dest")"
             cp "$s" "./$dest"
         done
@@ -63,12 +78,16 @@ for name in "${profiles[@]}"; do
         git add -A
         git commit -qm seed
 
-        if ! init_out=$("$KIT_ROOT/bin/substrate" init --profile "$name" 2>&1); then
+        if ! init_out=$("$kit/bin/substrate" init --profile "$name" 2>&1); then
             printf '%s\n' "$init_out"
             case "$init_out" in
                 *"infrastructure failure"*) echo "init blocked by a broken profile toolchain"; exit 3 ;;
                 *) echo "init failed"; exit 9 ;;
             esac
+        fi
+        if [ "$name" = docs ]; then
+            jq -e '.".md" | .mode == "owned" and .profile == "docs" and .owner == "docs"' \
+                .substrate/langmap.json >/dev/null || { echo "docs activation lost its claim owner"; exit 9; }
         fi
         git add -A && git commit -qm init
 
@@ -93,8 +112,9 @@ for name in "${profiles[@]}"; do
             command -v "$bin" >/dev/null 2>&1 || tool_ok=0
         done < <(jq -r '(.toolchain // [])[].bin' "$pdir/profile.json")
 
-        while IFS=$'\t' read -r bad_rel fails_check bad_dest; do
+        while IFS=$'\x1f' read -r bad_rel fails_check bad_dest min_major extra_config; do
             [ -n "$bad_rel" ] || continue
+            [ "$kit_major" -ge "$min_major" ] || continue
             if [ "$tool_ok" -eq 0 ]; then
                 if [ -n "${CI:-}" ]; then
                     echo "own-check oracle CANNOT RUN: toolchain missing in CI for $fails_check — install steps are broken"
@@ -113,10 +133,15 @@ for name in "${profiles[@]}"; do
             else
                 cp "$src" "./$bad_dest"
             fi
+            if [ "$extra_config" != '{}' ]; then
+                jq --argjson patch "$extra_config" '. * $patch' substrate.json > substrate.json.tmp \
+                    && mv substrate.json.tmp substrate.json || exit 9
+            fi
             git add -A && git commit -qm bad-fixture
-            out=$(substrate-engine gate 2>&1)
+            out=$(SUBSTRATE_DEPENDENCY_BASE=HEAD^ substrate-engine gate 2>&1)
             rc=$?
-            if [ "$rc" -ne 0 ] && grep -qF "$fails_check" <<< "$out"; then
+            if [ "$rc" -ne 0 ] && grep -qF "$fails_check" <<< "$out" \
+                && { [ "$name" != docs ] || grep -qF "FAIL $fails_check" <<< "$out"; }; then
                 echo "own-check oracle: $fails_check rejected $(basename "$bad_rel")"
             else
                 printf '%s\n' "$out"
@@ -127,9 +152,12 @@ for name in "${profiles[@]}"; do
                 git reset -q --hard HEAD^
             else
                 rm -rf "./${bad_dest:?}"
+                if [ "$extra_config" != '{}' ]; then
+                    git show HEAD^:substrate.json > substrate.json || exit 9
+                fi
                 git add -A && git commit -qm bad-fixture-removed
             fi
-        done < <(jq -r '(.check_fixtures // [])[] | "\(.file)\t\(.fails)\t\(.dest // "")"' "$pdir/profile.json")
+        done < <(jq -r '(.check_fixtures // [])[] | [.file, .fails, (.dest // ""), (.min_kit_major // 0 | tostring), (.config // {} | tojson)] | join("\u001f")' "$pdir/profile.json")
 
         while IFS=$'\t' read -r blind_tools blind_fails; do
             [ -n "$blind_tools" ] || continue

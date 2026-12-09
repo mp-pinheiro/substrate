@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 type langmapEntry struct {
@@ -34,29 +37,39 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 		return "", fmt.Errorf("claims: %w", err)
 	}
 
-	extMap := make(map[string]langmapEntry)
-	for ext, raw := range langmap.Raw {
+	version, _ := os.ReadFile(filepath.Join(filepath.Dir(langmapPath), "VERSION"))
+	major := kitver.ParseMajor(string(version))
+	parseEntry := func(raw json.RawMessage) (langmapEntry, error) {
 		var e langmapEntry
 		if err := json.Unmarshal(raw, &e); err != nil {
-			continue
+			return e, fmt.Errorf("decode claim: %w", err)
+		}
+		if err := config.ValidateClaimMode(e.Mode, major); err != nil {
+			return e, fmt.Errorf("validate claim: %w", err)
 		}
 		e.Raw = compactJSON(raw)
+		return e, nil
+	}
+	extMap := make(map[string]langmapEntry, len(langmap.Raw))
+	for ext, raw := range langmap.Raw {
+		e, err := parseEntry(raw)
+		if err != nil {
+			return "", fmt.Errorf("claims: langmap entry %s: %w", ext, err)
+		}
 		extMap[ext] = e
 	}
 
-	var shebangRows []struct {
-		Interps []string
-		Entry   json.RawMessage
+	type resolvedShebang struct {
+		interps []string
+		entry   langmapEntry
 	}
+	shebangRows := make([]resolvedShebang, 0, len(langmap.Shebang))
 	for _, sb := range langmap.Shebang {
-		var e langmapEntry
-		if err := json.Unmarshal(sb.Entry, &e); err != nil {
-			continue
+		e, err := parseEntry(sb.Entry)
+		if err != nil {
+			return "", fmt.Errorf("claims: langmap shebang %v: %w", sb.Match, err)
 		}
-		shebangRows = append(shebangRows, struct {
-			Interps []string
-			Entry   json.RawMessage
-		}{Interps: sb.Match, Entry: sb.Entry})
+		shebangRows = append(shebangRows, resolvedShebang{interps: sb.Match, entry: e})
 	}
 
 	scopesActive := scopesActive(configPath)
@@ -89,10 +102,9 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 				interp := shebangInterp(filepath.Join(repoRoot, path))
 				if interp != "" {
 					for _, sb := range shebangRows {
-						for _, m := range sb.Interps {
+						for _, m := range sb.interps {
 							if m == interp {
-								json.Unmarshal(sb.Entry, &entry)
-								entry.Raw = compactJSON(sb.Entry)
+								entry = sb.entry
 								ok = true
 								break
 							}
@@ -196,7 +208,9 @@ func loadLangmap(path string) (*langmapFile, error) {
 	}
 	lf := &langmapFile{Raw: raw}
 	if shebangRaw, ok := raw["__shebang__"]; ok {
-		json.Unmarshal(shebangRaw, &lf.Shebang)
+		if err := json.Unmarshal(shebangRaw, &lf.Shebang); err != nil {
+			return nil, fmt.Errorf("parse langmap shebang table: %w", err)
+		}
 		delete(lf.Raw, "__shebang__")
 	}
 	return lf, nil

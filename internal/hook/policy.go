@@ -136,7 +136,7 @@ func dispatchCheckHard(e env, stdin io.Reader) int {
 	if err != nil {
 		return failVerifierPolicy(err)
 	}
-	d := policy.CheckpointDecision(in.FilePath, cfg)
+	d := policy.CheckpointDecision(in.FilePath, cfg, kitver.Major(e.paths().RepoRoot))
 	switch d.Level {
 	case policy.LevelAllow, policy.LevelWarn:
 		return 0

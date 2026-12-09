@@ -12,7 +12,6 @@ mapfile -t tsx_files < <(profile_files typescript tsx)
 protect_dash_paths ts_files
 protect_dash_paths tsx_files
 
-SG=()
 resolve_sg
 
 asserts_any='constraints:
@@ -38,22 +37,15 @@ rule:
   pattern: $X as $T
 '"$asserts_any"
 
-scan_any() {
-    local rule="$1"; shift
-    SCAN_OUT=$("${SG[@]}" scan --inline-rules "$rule" --json=compact "$@")
-    jq -e 'type == "array"' <<< "$SCAN_OUT" >/dev/null \
-        || die_infra "ast-grep produced no JSON for the any-assertion rule — cannot scan blind"
-}
-
 ts_out='[]'
 if [ ${#ts_files[@]} -gt 0 ]; then
-    scan_any "$ts_rule" "${ts_files[@]}"
-    ts_out=$SCAN_OUT
+    sg_json scan --inline-rules "$ts_rule" --json=compact "${ts_files[@]}"
+    ts_out=$SG_JSON
 fi
 tsx_out='[]'
 if [ ${#tsx_files[@]} -gt 0 ]; then
-    scan_any "$tsx_rule" "${tsx_files[@]}"
-    tsx_out=$SCAN_OUT
+    sg_json scan --inline-rules "$tsx_rule" --json=compact "${tsx_files[@]}"
+    tsx_out=$SG_JSON
 fi
 
 FOUND=0

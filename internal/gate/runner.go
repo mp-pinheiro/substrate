@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/recovery"
 )
 
@@ -226,7 +228,15 @@ func Run(ctx context.Context, args []string, version string) int {
 	took := FormatDuration(int(time.Since(gateStart).Milliseconds()))
 	if ctxRun.Failures > 0 {
 		warn("gate: %d check(s) failed (%s)", ctxRun.Failures, took)
-		return emitFailure(flags, gateFailure(flags, ctxRun.Results, ratchetResult), 1)
+		report := gateFailure(flags, ctxRun.Results, ratchetResult)
+		if kitver.Major(repoRoot) >= 1 {
+			for _, check := range ctxRun.Results {
+				if check.RC != 0 {
+					report.FailedChecks = append(report.FailedChecks, check.Name)
+				}
+			}
+		}
+		return emitFailure(flags, report, 1)
 	}
 	successMsg("gate: all checks passed (%s)", took)
 	return 0
@@ -257,13 +267,13 @@ func containsJSON(args []string) bool {
 }
 
 func warn(format string, args ...interface{}) {
-	fmt.Fprintf(os.Stderr, "\033[0;33m[!]\033[0m "+format+"\n", args...)
+	logx.Err().Warnf(format, args...)
 }
 
 func info(format string, args ...interface{}) {
-	fmt.Fprintf(os.Stderr, "\033[0;34m[+]\033[0m "+format+"\n", args...)
+	logx.Err().Infof(format, args...)
 }
 
 func successMsg(format string, args ...interface{}) {
-	fmt.Fprintf(os.Stderr, "\033[0;32m[ok]\033[0m "+format+"\n", args...)
+	logx.Err().Successf(format, args...)
 }

@@ -15,6 +15,15 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	statePath := e.statePath(session)
 	defer lockLedger(statePath)()
 	current := e.snapshot(ctx)
+	if e.blockedEnabled() {
+		fingerprint := current.Fingerprint
+		if current.Error != "" {
+			fingerprint = ""
+		}
+		if _, err := e.syncBlockedEpoch(fingerprint, false); err != nil {
+			return Result{Stderr: []byte(err.Error() + "\n"), Code: 2}
+		}
+	}
 
 	if _, err := os.Stat(statePath); err != nil {
 		state := newLedger(session, e.paths.RepoRoot, current, "SessionStart ownership state missing")
@@ -35,6 +44,10 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	changed := computeChanged(objObject(observed, "entries"), current.Entries)
 	beforeRevision := objString(observed, "revision")
 	currentRevision := current.Revision
+	if _, present := state.Get(redKey); present &&
+		(current.Fingerprint != objString(observed, "fingerprint") || current.Error != "") {
+		state.Delete(redKey)
+	}
 
 	if beforeRevision != currentRevision && e.maintenanceReconcileApplies(ctx, beforeRevision, currentRevision) {
 		next := reconcileLedger(state, current, changed)

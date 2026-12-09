@@ -3,6 +3,10 @@ package lifecycle
 import "os"
 
 func (e *Engine) End(session string) Result {
-	_ = os.Remove(e.statePath(session))
+	path := e.statePath(session)
+	if e.blockedEnabled() {
+		defer lockLedger(path)()
+	}
+	_ = os.Remove(path)
 	return Result{Code: 0}
 }

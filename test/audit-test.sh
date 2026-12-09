@@ -107,3 +107,73 @@ plan_case '- [x] local thing :: exit 69' && fail "a 1.x kit accepted exit 69 wit
 rm "$T/.substrate/VERSION" "$T/.pi/plans/case.md"
 
 printf 'audit-test: 13 cases green\n'
+
+export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
+unset GITHUB_RUN_ID
+mkdir -p "$HOME" "$T/repo/.pi/plans"
+cp -r "$T/.substrate" "$T/repo/" || fail "copy audit script into fixture"
+cd "$T/repo" || fail "enter evidence fixture"
+git init -q --template= || fail "init evidence fixture"
+git config user.name substrate
+git config user.email substrate@localhost
+printf '1.0.0\n' > .substrate/VERSION
+cat > .pi/plans/evidence.md <<'EOF'
+state: active
+
+## Acceptance
+- [ ] vacuous :: true
+- [ ] detects :: if [ ! -f expected ]; then touch parent-wrote "$HOME/parent-wrote"; git config audit.parent touched; fi; test -f expected
+- [ ] missing verifier :: bash verifier.sh
+- [ ] missing interpreter :: bash -c 'exec ./needs-interpreter'
+- [ ] remote :: remote: printf '%s\n' run >> "$AUDIT_RUNS"
+- [x] already checked :: test -z "$(git status --porcelain -- expected)"
+- [ ] working copy only :: test -z "$(git status --porcelain -- expected)"
+- [ ] checked but regressed :: test ! -f dirty
+EOF
+printf '#!/interpreter/that/does/not/exist\n' > needs-interpreter
+chmod +x needs-interpreter
+git add .pi .substrate needs-interpreter
+git commit -qm parent || fail "commit evidence parent"
+parent=$(git rev-parse HEAD)
+out=$(.substrate/audit.sh 2>&1) || fail "root revision audit: $out"
+rm -f "$HOME/parent-wrote"
+grep -Fq 'parent comparison absent; no trials run' <<< "$out" || fail "root revision mislabeled: $out"
+
+sed -i '/^- \[ \] working copy only/!s/^- \[ \]/- [x]/' .pi/plans/evidence.md
+printf 'exit 0\n' > verifier.sh
+printf '#!/usr/bin/env bash\nexit 0\n' > needs-interpreter
+touch expected
+git add .pi expected verifier.sh needs-interpreter
+git commit -qm head || fail "commit evidence HEAD"
+sed -i 's/^- \[ \] working copy only/- [x] working copy only/' .pi/plans/evidence.md
+: > "$AUDIT_RUNS"
+before=$(git status --porcelain)
+out=$(.substrate/audit.sh 2>&1) || fail "advisory comparison changed normal verdict: $out"
+grep -Fq 'parent pass (0); HEAD pass (0) — not shown to detect the change' <<< "$out" || fail "vacuous oracle: $out"
+grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' <<< "$out" || fail "firing oracle: $out"
+grep -Fq 'parent unavailable (127); HEAD pass (0) — comparison unavailable' <<< "$out" || fail "missing verifier: $out"
+grep -Eq 'parent unavailable \((126|127)\); HEAD pass \(0\) — comparison unavailable' <<< "$out" || fail "missing interpreter: $out"
+grep -Fq 'parent and HEAD not run (remote oracle)' <<< "$out" || fail "remote trial was not explicitly skipped: $out"
+[ "$(grep -c 'oracle evidence:' <<< "$out")" -eq 6 ] || fail "compared a claim that did not newly become checked: $out"
+[ "$(wc -l < "$AUDIT_RUNS")" -eq 1 ] || fail "ran remote oracle again for evidence"
+[ ! -e parent-wrote ] && [ ! -e "$HOME/parent-wrote" ] || fail "parent oracle escaped its scratch directory"
+git config --local --get audit.parent >/dev/null && fail "parent touched original Git config"
+[ "$(git status --porcelain)" = "$before" ] || fail "parent run dirtied the working tree"
+
+touch dirty
+out=$(.substrate/audit.sh 2>&1) && fail "passing HEAD evidence masked a regression: $out"
+grep -Fq 'checked but regressed — REGRESSION' <<< "$out" || fail "working-copy regression misplaced: $out"
+rm dirty
+
+git clone -q --depth=1 "file://$T/repo" "$T/shallow" || fail "shallow fixture"
+out=$("$T/shallow/.substrate/audit.sh" 2>&1) || fail "missing parent changed audit status: $out"
+grep -Fq 'parent comparison unavailable; no trials run' <<< "$out" || fail "shallow commit mislabeled: $out"
+[ "$(git rev-parse HEAD^)" = "$parent" ] || fail "audit changed repository history"
+git clone -q --depth=2 "file://$T/repo" "$T/shallow-two" || fail "depth-two fixture"
+out=$("$T/shallow-two/.substrate/audit.sh" 2>&1) || fail "depth-two audit: $out"
+grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' <<< "$out" || fail "failed to run the available shallow parent: $out"
+
+printf '0.4.7\n' > .substrate/VERSION
+out=$(.substrate/audit.sh 2>&1) || fail "0.x audit changed its verdict: $out"
+grep -Fq 'oracle evidence:' <<< "$out" && fail "0.x kit ran comparison evidence: $out"
+printf 'audit-test: parent and HEAD evidence is isolated and advisory\n'

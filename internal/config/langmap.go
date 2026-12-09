@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 type LangEntry struct {
@@ -16,6 +18,25 @@ type LangEntry struct {
 	Block   [][2]string `json:"block"`
 	Heredoc bool        `json:"heredoc"`
 	Profile string      `json:"profile"`
+	Owner   string      `json:"owner"`
+}
+
+func (e LangEntry) IsSource() bool {
+	return e.Mode == "ast" || e.Mode == "line"
+}
+
+func ValidateClaimMode(mode string, major int) error {
+	switch mode {
+	case "ast", "line", "exempt":
+		return nil
+	case "owned":
+		if major >= 1 {
+			return nil
+		}
+		return fmt.Errorf("owned claims require kit 1.x or newer")
+	default:
+		return fmt.Errorf("invalid claim mode %q", mode)
+	}
 }
 
 type shebangRule struct {
@@ -43,6 +64,8 @@ func LoadLangMap(path string) (*LangMap, error) {
 		return nil, fmt.Errorf("config: parse langmap %s: %w", path, err)
 	}
 
+	version, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "VERSION"))
+	major := kitver.ParseMajor(string(version))
 	lm := &LangMap{byExt: make(map[string]LangEntry, len(raw))}
 	if sb, ok := raw["__shebang__"]; ok {
 		var rules []shebangRuleJSON
@@ -51,6 +74,9 @@ func LoadLangMap(path string) (*LangMap, error) {
 		}
 		lm.shebang = make([]shebangRule, 0, len(rules))
 		for _, r := range rules {
+			if err := ValidateClaimMode(r.Entry.Mode, major); err != nil {
+				return nil, fmt.Errorf("config: langmap shebang %v in %s: %w", r.Match, path, err)
+			}
 			lm.shebang = append(lm.shebang, shebangRule{match: r.Match, entry: r.Entry})
 		}
 		delete(raw, "__shebang__")
@@ -59,6 +85,9 @@ func LoadLangMap(path string) (*LangMap, error) {
 		var entry LangEntry
 		if err := json.Unmarshal(val, &entry); err != nil {
 			return nil, fmt.Errorf("config: parse langmap entry %s in %s: %w", ext, path, err)
+		}
+		if err := ValidateClaimMode(entry.Mode, major); err != nil {
+			return nil, fmt.Errorf("config: langmap entry %s in %s: %w", ext, path, err)
 		}
 		lm.byExt[ext] = entry
 	}
@@ -96,6 +125,17 @@ func (m *LangMap) EntryFor(path string) (LangEntry, bool) {
 	return m.EntryForInterpreter(interp)
 }
 
+func (m *LangMap) EntryForSource(path, firstLine string) (LangEntry, bool) {
+	if e, ok := m.byExt[extOf(path)]; ok {
+		return e, true
+	}
+	interp, ok := parseShebang(firstLine)
+	if !ok {
+		return LangEntry{}, false
+	}
+	return m.EntryForInterpreter(interp)
+}
+
 func extOf(path string) string {
 	idx := strings.LastIndexByte(path, '.')
 	if idx < 0 {
@@ -112,7 +152,10 @@ func shebangInterp(path string) (string, bool) {
 	defer func() { _ = f.Close() }()
 
 	line, _ := bufio.NewReader(f).ReadString('\n')
-	line = strings.TrimSuffix(line, "\n")
+	return parseShebang(line)
+}
+
+func parseShebang(line string) (string, bool) {
 	if !strings.HasPrefix(line, "#!") {
 		return "", false
 	}

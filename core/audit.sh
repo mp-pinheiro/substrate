@@ -63,6 +63,145 @@ launch() {
     fi
 }
 
+audit_git() (
+    local -a git_vars
+    mapfile -t git_vars < <(git rev-parse --local-env-vars)
+    unset "${git_vars[@]}"
+    GIT_NO_LAZY_FETCH=1 git -C "$REPO_ROOT" "$@"
+)
+
+audit_trial() (
+    local revision="$1" cmd="$2" scratch rc
+    scratch=$(mktemp -d /tmp/substrate-audit.XXXXXXXXXX) || { printf 'unavailable (scratch setup)'; exit; }
+    trap 'rm -rf "$scratch"' EXIT
+    local -a trial_env=(env -i "PATH=$PATH" "HOME=$scratch/home" "TMPDIR=$scratch/tmp"
+        GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 SUBSTRATE_NO_USER_HARNESS=1)
+    if ! {
+        mkdir "$scratch/home" "$scratch/tmp" &&
+        cd "$scratch" &&
+        "${trial_env[@]}" git init -q --template= work &&
+        cd work &&
+        "${trial_env[@]}" git fetch -q --no-tags --depth=1 --update-shallow "$REPO_ROOT" "$revision" &&
+        "${trial_env[@]}" git checkout -q --detach FETCH_HEAD
+    } >/dev/null 2>&1; then
+        printf 'unavailable (checkout failed)'
+        exit
+    fi
+    if ! "${trial_env[@]}" bash -n -c "$cmd" >/dev/null 2>&1; then
+        printf 'unavailable (invalid shell command)'
+        exit
+    fi
+    "${trial_env[@]}" bash -c "$cmd" >/dev/null 2>&1
+    rc=$?
+    case "$rc" in
+        0) printf 'pass (0)' ;;
+        3 | 69 | 126 | 127) printf 'unavailable (%s)' "$rc" ;;
+        *) if [ "$rc" -ge 128 ]; then
+               printf 'unavailable (%s)' "$rc"
+           else
+               printf 'fail (%s)' "$rc"
+           fi ;;
+    esac
+)
+
+acceptance_items() {
+    local line in_acceptance=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            '## Acceptance'*) in_acceptance=1 ;;
+            '## '*) in_acceptance=0 ;;
+            '- [ ] '*" :: "* | '- [x] '*" :: "*)
+                [ "$in_acceptance" -eq 0 ] || printf '%s\n' "$line"
+                ;;
+        esac
+    done
+}
+
+load_comparison_plan() {
+    local path head_text parent_text parent_entry item claim
+    head_items=()
+    have_head_items=0
+    parent_pending=()
+    parent_checked=()
+    parent_plan_status="$parent_status"
+    [ -n "$audit_head" ] || return
+    path=$(realpath --relative-to="$REPO_ROOT" -- "$1") || return
+    [[ "$path" != ../* ]] || return
+    head_text=$(audit_git show "$audit_head:$path" 2>/dev/null) || return
+    while IFS= read -r item; do
+        if [[ "$item" == '- [x] '* ]]; then
+            head_items["$item"]=1
+            have_head_items=1
+        fi
+    done < <(acceptance_items <<< "$head_text")
+    [ "$have_head_items" -eq 1 ] && [ "$parent_status" = available ] || return
+    if ! parent_entry=$(audit_git ls-tree "$audit_parent" -- ":(literal)$path" 2>/dev/null); then
+        parent_plan_status=unavailable
+        return
+    fi
+    if [ -z "$parent_entry" ]; then
+        parent_plan_status=absent
+        return
+    fi
+    if ! parent_text=$(audit_git show "$audit_parent:$path" 2>/dev/null); then
+        parent_plan_status=unavailable
+        return
+    fi
+    while IFS= read -r item; do
+        claim=${item:6}
+        claim=${claim%% :: *}
+        [ -n "$claim" ] || continue
+        if [[ "$item" == '- [x] '* ]]; then
+            parent_checked["$claim"]=1
+        else
+            parent_pending["$claim"]=1
+        fi
+    done < <(acceptance_items <<< "$parent_text")
+}
+
+report_comparison() {
+    local line="$1" claim="$2" cmd="$3" remote="$4" slot="$5"
+    local parent_result head_result verdict
+    [ -n "$claim" ] && [ -n "${head_items[$line]+set}" ] || return
+    [ -z "${parent_checked[$claim]+set}" ] || return
+    if [ -n "${parent_pending[$claim]+set}" ]; then
+        if [ "$remote" -eq 1 ]; then
+            printf '       oracle evidence: parent and HEAD not run (remote oracle)\n'
+            return
+        fi
+        if [ -z "${trial_parent[$slot]+set}" ]; then
+            trial_parent[$slot]=$(audit_trial "$audit_parent" "$cmd")
+            trial_head[$slot]=$(audit_trial "$audit_head" "$cmd")
+        fi
+        parent_result=${trial_parent[$slot]}
+        head_result=${trial_head[$slot]}
+        case "$parent_result:$head_result" in
+            'fail ('*':pass (0)') verdict='shown to detect the change' ;;
+            *unavailable*) verdict='comparison unavailable' ;;
+            *) verdict='not shown to detect the change' ;;
+        esac
+        printf '       oracle evidence: parent %s; HEAD %s — %s\n' "$parent_result" "$head_result" "$verdict"
+    fi
+}
+
+declare -A head_items parent_pending parent_checked trial_parent trial_head
+audit_head=
+audit_parent=
+parent_status=unavailable
+if [ "$kit_major" -ge 1 ] && audit_prefix=$(audit_git rev-parse --show-prefix 2>/dev/null) && [ -z "$audit_prefix" ]; then
+    audit_head=$(audit_git rev-parse --verify HEAD 2>/dev/null)
+    if [ -n "$audit_head" ]; then
+        if commit=$(audit_git cat-file commit "$audit_head" 2>/dev/null); then
+            audit_parent=$(awk 'NF == 0 { exit } /^parent / { print $2; exit }' <<< "$commit")
+            if [ -z "$audit_parent" ]; then
+                parent_status=absent
+            elif audit_git cat-file -e "$audit_parent^{commit}" 2>/dev/null; then
+                parent_status=available
+            fi
+        fi
+    fi
+fi
+
 overall_rc=0
 for plan in "${plans[@]}"; do
     [ -f "$plan" ] || { printf 'audit: %s: no such plan\n' "$plan" >&2; overall_rc=1; continue; }
@@ -82,6 +221,10 @@ for plan in "${plans[@]}"; do
 
     printf '=== %s (%s)\n' "$plan" "$state"
     pass=0 pending=0 regressed=0 unverifiable=0 delegated=0 in_acceptance=0
+    [ "$kit_major" -lt 1 ] || load_comparison_plan "$plan"
+    if [ "$kit_major" -ge 1 ] && [ "$have_head_items" -eq 1 ] && [ "$parent_plan_status" != available ]; then
+        printf '  oracle evidence: parent comparison %s; no trials run\n' "$parent_plan_status"
+    fi
     active=()
     while IFS= read -r line; do
         case "$line" in
@@ -130,6 +273,9 @@ for plan in "${plans[@]}"; do
             printf '  [--] %s — UNVERIFIABLE (no credentials/offline)\n' "$claim"
             unverifiable=$((unverifiable + 1))
             [ "$cmd_rc" -ne 3 ] || printf '       ^ kit 1.0 fails a checked claim that exits 3: mark the item "remote:" and exit %s when the forge is out of reach\n' "$REMOTE_UNAVAILABLE"
+            if [ "$kit_major" -ge 1 ] && [ -n "$out" ]; then
+                tail -5 <<< "$out" | while IFS= read -r ol; do printf '       > %s\n' "$ol"; done
+            fi
         else
             if [ "$box" = "x" ] || [ "$state" = "committed" ]; then
                 printf '  [XX] %s — REGRESSION (checked claim no longer holds)\n' "$claim"
@@ -140,6 +286,9 @@ for plan in "${plans[@]}"; do
                 printf '  [..] %s — pending\n' "$claim"
                 pending=$((pending + 1))
             fi
+        fi
+        if [ "$kit_major" -ge 1 ] && [ "$box" = x ]; then
+            report_comparison "$line" "$claim" "$cmd" "$remote" "$slot"
         fi
     done
     wait 2>/dev/null

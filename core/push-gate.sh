@@ -7,11 +7,19 @@ REPO_ROOT="$(cd "$SUBSTRATE_DIR/.." && pwd)"
 cd "$REPO_ROOT" || exit 2
 # shellcheck source=./receipt-lib.sh
 source "$SUBSTRATE_DIR/receipt-lib.sh"
+source "$SUBSTRATE_DIR/status.sh"
+
+if [[ $# -gt 0 && -f $SUBSTRATE_DIR/VERSION && $(<"$SUBSTRATE_DIR/VERSION") =~ ^[1-9][0-9]*\. ]]; then
+    author_policy=$(jq -c '.codeowners_authors // false' substrate.json) || exit 2
+    if [[ $author_policy != false ]]; then
+        "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" author-policy push "$@" || exit 2
+    fi
+fi
 
 if gate_receipt_matches \
     || (substrate-engine receipt matches) >/dev/null 2>&1 \
     || (substrate-engine maintenance receipt-matches) >/dev/null 2>&1; then
-    printf '[ok] push gate: exact-state receipt accepted\n'
+    success "push gate: exact-state receipt accepted"
     exit 0
 fi
 if ! substrate-engine gate; then
@@ -22,11 +30,11 @@ vcs=$(current_gate_vcs) || vcs=git
 commit=$(current_gate_revision) || { printf 'push blocked: cannot resolve the checked revision\n' >&2; exit 2; }
 if receipt=$(write_gate_receipt push "$commit" "$vcs"); then
     if [ "$(jq -r '.reusable' <<< "$receipt")" = true ]; then
-        printf '[ok] push gate: green receipt recorded\n'
+        success "push gate: green receipt recorded"
     else
-        printf '[!] push gate: green, but this state is not reusable; this push may proceed\n' >&2
+        warn "push gate: green, but this state is not reusable; this push may proceed" >&2
     fi
 else
-    printf '[!] push gate: green, but receipt recording failed; this push may proceed\n' >&2
+    warn "push gate: green, but receipt recording failed; this push may proceed" >&2
 fi
 exit 0

@@ -347,6 +347,8 @@ func metricProfileOwner(name string) string {
 		return "python"
 	case "dbt_undocumented":
 		return "dbt"
+	case "docs_unreachable_candidates", "docs_rumdl_candidates", "docs_vale_candidates", "docs_knip_candidates":
+		return "docs"
 	default:
 		return ""
 	}

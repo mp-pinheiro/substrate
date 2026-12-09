@@ -180,7 +180,14 @@ func TestCheckpointLeavesEveryPathUnderInvalidRule(t *testing.T) {
 	if corrupt {
 		t.Fatal("config with an invalid rule must still load")
 	}
-	if got := CheckpointDecision("src/main.go", cfg); got.Level != LevelAsk {
+	if got := CheckpointDecision("src/main.go", cfg, 0); got.Level != LevelAsk {
 		t.Fatalf("checkpoint decision under an invalid rule = %d, want ask (%q)", got.Level, got.Message)
+	}
+	writeSubstrateJSON(t, root, `{"ask_paths":[{"pattern":"deploy/*"}]}`)
+	cfg, _, _ = loadCfgForTest(t, root)
+	for major, want := range map[int]Level{0: LevelAllow, 1: LevelAsk} {
+		if got := CheckpointDecision("src/main.go", cfg, major); got.Level != want {
+			t.Errorf("legacy entry on kit %d: got %v, want %v", major, got, want)
+		}
 	}
 }

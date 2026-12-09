@@ -22,7 +22,8 @@
     { "src": "tsconfig.json", "dest": "tsconfig.json" },
     { "src": "dependency-cruiser.cjs", "dest": ".dependency-cruiser.cjs" }
   ],
-  "checks": ["71-tsc.sh", "72-depcruise.sh", "74-no-as-any.sh", "75-no-inline-sql.sh"],
+  "checks": ["71-tsc.sh", "72-depcruise.sh", "74-no-as-any.sh", "75-no-inline-sql.sh", "76-typescript-dependency-lock.sh"],
+  "check_min_kit_major": { "76-typescript-dependency-lock.sh": 1 },
   "slop_fixtures": ["fixtures/slop.ts"],
   "check_fixtures": [
     { "file": "fixtures/bad-tsc.ts", "fails": "71-tsc.sh" },
@@ -30,7 +31,8 @@
     { "file": "fixtures/bad-as-any.ts", "fails": "74-no-as-any.sh" },
     { "file": "fixtures/bad-as-any-array.ts", "fails": "74-no-as-any.sh" },
     { "file": "fixtures/bad-as-any.tsx", "fails": "74-no-as-any.sh" },
-    { "file": "fixtures/bad-inline-sql.ts", "fails": "75-no-inline-sql.sh" }
+    { "file": "fixtures/bad-inline-sql.ts", "fails": "75-no-inline-sql.sh" },
+    { "file": "fixtures/bad-package.json.txt", "fails": "76-typescript-dependency-lock.sh", "dest": "bad-dependency/package.json", "min_kit_major": 1 }
   ],
   "blind_checks": [
     { "tools": ["ast-grep", "bunx"], "fails": ["74-no-as-any.sh", "75-no-inline-sql.sh"] }

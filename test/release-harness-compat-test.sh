@@ -100,8 +100,34 @@ mask_partial_revision() {
     sed -E 's/("observed":\{"revision":")[a-f0-9]+$/\1<PARTIAL-REVISION>/' "$1"
 }
 
+launcher_diagnostics() {
+    local -a source_lines
+    local line n end prefix='<HOME>/.claude/hooks/substrate-launch.sh: line '
+    mapfile -t source_lines < "$1" || return 1
+    while :; do
+        end=0
+        IFS= read -r line || end=1
+        if [[ "$line" == "$prefix"* && ${line#"$prefix"} =~ ^([1-9][0-9]*):\ (warning:.*)$ ]]; then
+            n=${BASH_REMATCH[1]}
+            if (( n <= ${#source_lines[@]} )); then
+                line="<HOME>/.claude/hooks/substrate-launch.sh: ${source_lines[n-1]}: ${BASH_REMATCH[2]}"
+            fi
+        fi
+        printf '%s' "$line"
+        (( end == 0 )) || break
+        printf '\n'
+    done < "$2"
+}
+
 ab_compare() {
     local artifact
+    if [[ $lane == claude ]] && ! cmp -s "$1/stderr.txt" "$2/stderr.txt"; then
+        diff -ru --exclude=stderr.txt "$1" "$2" || return 1
+        launcher_diagnostics "$T/release/home/.claude/hooks/substrate-launch.sh" "$1/stderr.txt" > "$AB_RAW/release-launcher-stderr" || return 1
+        launcher_diagnostics "$HOME/.claude/hooks/substrate-launch.sh" "$2/stderr.txt" > "$AB_RAW/candidate-launcher-stderr" || return 1
+        diff -u "$AB_RAW/release-launcher-stderr" "$AB_RAW/candidate-launcher-stderr"
+        return $?
+    fi
     if [[ $lane != engine || $AB_SCENARIO != lc-stop-ledger-truncated ]]; then
         diff -ru "$1" "$2"
         return $?

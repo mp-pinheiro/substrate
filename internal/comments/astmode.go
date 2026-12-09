@@ -90,7 +90,7 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 			if set[path] == nil {
 				set[path] = map[int]string{}
 			}
-			text, _, _ := strings.Cut(m.Text, "\n")
+			text := m.Text
 			n := m.Range.Start.Line + 1
 			if previous := set[path][n]; previous != "" {
 				text = previous + " " + text

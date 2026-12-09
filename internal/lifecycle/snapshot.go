@@ -46,6 +46,7 @@ func (e *Engine) snapshot(ctx context.Context) *Snapshot {
 	}
 
 	entries := canonjson.NewObject()
+	trackExecutable := len(paths) > 0 && e.blockedEnabled()
 	for _, path := range paths {
 		if path == "" {
 			continue
@@ -54,7 +55,7 @@ func (e *Engine) snapshot(ctx context.Context) *Snapshot {
 			snapErr = "unsafe changed path: " + path
 			break
 		}
-		entries.Set(path, classifyPath(e.paths.RepoRoot, path))
+		entries.Set(path, classifyPath(e.paths.RepoRoot, path, trackExecutable))
 	}
 
 	fp, ferr := fingerprint(revision, entries)
@@ -73,7 +74,7 @@ func unsafeChangedPath(path string) bool {
 		strings.Contains(path, "/../")
 }
 
-func classifyPath(repoRoot, path string) string {
+func classifyPath(repoRoot, path string, trackExecutable bool) string {
 	full := filepath.Join(repoRoot, path)
 	info, err := os.Lstat(full)
 	if err != nil {
@@ -90,6 +91,9 @@ func classifyPath(repoRoot, path string) string {
 		sum, err := xshell.SHA256File(full)
 		if err != nil {
 			sum = ""
+		}
+		if trackExecutable && info.Mode().Perm()&0o100 != 0 {
+			return "file:x:" + sum
 		}
 		return "file:" + sum
 	}

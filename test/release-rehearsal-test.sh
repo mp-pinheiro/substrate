@@ -192,8 +192,11 @@ previous=$(git rev-parse HEAD)
 [ "$(git rev-parse HEAD)" = "$previous" ] || fail 'update committed changes without being asked'
 vendor_is 1.0.0 release
 assert_user_work
-git add -- .substrate
-git -c core.hooksPath=/dev/null commit -qm 'chore: vendor the 1.0.0 release' --only -- .substrate
+"$release/substrate" update --apply --repo-only --checkpoint --accept-baseline
+[ "$(git rev-parse HEAD^)" = "$previous" ] || fail 'upgrade did not make one local checkpoint'
+jq -e '.repository.status == "committed" and .userHarness.status == "skipped"' .git/substrate/maintenance-receipt.json >/dev/null || fail 'upgrade receipt lacks its committed, repo-only outcome'
+git diff --quiet "$previous" HEAD -- . ':(exclude).substrate' ':(exclude)substrate-baseline.json' || fail 'upgrade checkpoint committed unrelated paths'
+assert_user_work
 expect_result 0 '' "$release/substrate-engine" markers
 expect_result 2 'protected path deleted outside the write hook: secrets/sample.txt' scan_deletion
 expect_result 1 '[XX] legacy oracle' audit_oracle

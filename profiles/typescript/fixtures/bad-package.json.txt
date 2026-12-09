@@ -1,0 +1,1 @@
+{"name":"substrate-fixture","dependencies":{"substrate-fixture-dependency":"^1.0.0"}}

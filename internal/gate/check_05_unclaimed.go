@@ -8,9 +8,21 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 )
 
 func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
+	repoRoot := env["REPO_ROOT"]
+	var ownerPath string
+	owners, err := authorpolicy.Load(repoRoot)
+	if err != nil {
+		return 2, nil, "", fmt.Errorf("CODEOWNERS author policy: %w", err)
+	}
+	if owners != nil {
+		ownerPath = owners.Path()
+	}
+
 	configPath := env["CONFIG"]
 	langmapPath := env["LANGMAP"]
 
@@ -33,12 +45,11 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 	json.Unmarshal(langmapData, &langmap)
 
 	shebangInterps := parseShebang2(langmap)
-	repoRoot := env["REPO_ROOT"]
 	var findings []string
 	rc := 0
 
 	for _, f := range inv {
-		if isClaimed(claims, f) {
+		if f == ownerPath || isClaimed(claims, f) {
 			continue
 		}
 		ext := filepath.Ext(f)

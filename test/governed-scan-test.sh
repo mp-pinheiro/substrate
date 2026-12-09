@@ -21,6 +21,15 @@ scan() {
         | substrate-engine hook changed-files-scan 2>&1
 }
 
+claude_failure() {
+    local wiring="$1" project="$2" command payload
+    command=$(jq -er '.hooks.PostToolUseFailure[] | select(.matcher | split("|") | index("Bash")) | .hooks[].command' \
+        "$KIT_ROOT/core/claude-hooks${wiring}.json") || fail "missing Claude failure registration ($wiring)"
+    payload=$(jq -cn --arg cwd "$T" '{hook_event_name:"PostToolUseFailure", session_id:"failure", tool_name:"Bash",
+        cwd:$cwd, tool_input:{command:"false"}, tool_use_id:"failed-tool", error:"Exit code 1"}')
+    HOME="$T/claude-home" CLAUDE_PROJECT_DIR="$project" bash -c "$command" <<< "$payload"
+}
+
 expect_scan() {
     local want="$1" label="$2" needle="$3" rc=0 out
     shift 3
@@ -70,11 +79,15 @@ git add -A
 git commit -qm 'feat: seed' --no-verify || fail "seed commit failed"
 BASELINE_CHANGE="governed path changed outside the Substrate workflow: substrate-baseline.json"
 
+mkdir -p "$T/claude-home/.claude/hooks" "$REPO/subdir"
+cp "$KIT_ROOT/core/substrate-launch.sh" "$T/claude-home/.claude/hooks/substrate-launch.sh"
 kit_version 0.4.7
 start_session zero
 sed -i 's/{/{ /' substrate-baseline.json
 rm secrets/key.txt
 expect_scan 0 "0.x kit ignores a baseline edit and a protected deletion" "" Bash zero "sed -i 's/{/{ /' substrate-baseline.json"
+claude_failure "" "$REPO" || fail '0.x project hook reported a failed tool'
+claude_failure "-user" "$REPO/subdir" || fail '0.x user hook reported a failed tool'
 git checkout -q -- substrate-baseline.json secrets/key.txt
 printf 'manual\n' >> "$catalog"
 rm -- "$part"
@@ -152,6 +165,18 @@ rm secrets/key.txt
 expect_scan 2 "protected file deleted" "protected path deleted outside the write hook: secrets/key.txt" Bash one "rm secrets/key.txt"
 git checkout -q -- secrets/key.txt
 
+rc=0
+rm .substrate/VERSION
+out=$(claude_failure "" "$REPO" 2>&1) || rc=$?
+[[ "$rc" == 2 && "$out" == *'governed path changed outside the Substrate workflow: .substrate/VERSION'* ]] \
+    || fail "project failure hook missed the protected deletion from its checkout: $out"
+rc=0
+out=$(claude_failure "-user" "$REPO/subdir" 2>&1) || rc=$?
+[[ "$rc" == 2 && "$out" == *'governed path changed outside the Substrate workflow: .substrate/VERSION'* ]] \
+    || fail "user failure hook missed the protected deletion from its checkout: $out"
+claude_failure "-user" "$REPO" || fail 'user failure hook duplicated the project registration'
+git checkout -q -- .substrate/VERSION
+
 printf '\n' >> .substrate/gate-lib.sh
 expect_scan 2 "vendored kit edited" "governed path changed outside the Substrate workflow: .substrate/gate-lib.sh" Bash one "ls"
 git checkout -q -- .substrate/gate-lib.sh
@@ -202,6 +227,17 @@ try {
 } finally {
 	writeFileSync(generated, original);
 }
+const versionFile = `${repo}/.substrate/VERSION`;
+const version = readFileSync(versionFile);
+try {
+	const failed = { toolName: "bash", toolCallId: "failed-with-deletion", input: { command: "false" }, content: [], isError: true };
+	const result = await probe.runTool(failed, ctx, () => unlinkSync(versionFile));
+	if (!JSON.stringify(result).includes("governed path changed outside the Substrate workflow: .substrate/VERSION")) {
+		throw new Error("omp lost the checkout that produced a failed tool result");
+	}
+} finally {
+	writeFileSync(versionFile, version);
+}
 const results = [];
 for (const [index, command] of commands.entries()) {
 	const event = { toolName: "bash", toolCallId: `write-${index}`, input: { command }, content: [{ type: "text", text: "done" }], isError: false };
@@ -211,7 +247,7 @@ for (const [index, command] of commands.entries()) {
 console.log(JSON.stringify(results));
 TS
 if command -v bun >/dev/null 2>&1; then
-    omp=$(bun "$T/omp-scan.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" "$REPO" \
+    omp=$(HOME="$T/claude-home" bun "$T/omp-scan.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$KIT_ROOT/test/lib/pi-probe.ts" "$REPO" \
         "sed -i 's/{/{ /' substrate-baseline.json" "$RUNTIME_BUILT") || fail "omp probe failed"
     jq -e --arg needle "$BASELINE_CHANGE" 'length == 2 and all(.[]; any(.content[]?; (.text // "") | contains($needle)))' <<< "$omp" >/dev/null \
         || fail "omp tool results do not carry the baseline report: $omp"

@@ -46,6 +46,17 @@ jobs:
       - &install_gitleaks
         name: Install Gitleaks
         run: .substrate/install-gitleaks.sh
+      - name: Check outgoing commit authors
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        env:
+          AUTHOR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AUTHOR_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+          AUTHOR_REF: ${{ github.ref }}
+        run: |
+          if [ -f .substrate/VERSION ] && [[ $(<.substrate/VERSION) =~ ^[1-9][0-9]*\. ]] \
+              && jq -e '.codeowners_authors != null and .codeowners_authors != false' substrate.json >/dev/null; then
+            substrate-engine author-policy ci "$AUTHOR_BASE" "$AUTHOR_HEAD" "$AUTHOR_REF"
+          fi
       - name: Run gate
         run: substrate-engine gate
       - name: Compute deep-scan cache key
@@ -92,7 +103,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash test/transaction-rollback-test.sh
       - name: Verify repository upgrade rules
-        run: bash test/run.sh --only marker-scope-test,verifier-policy-test,upgrade-preview-test
+        run: bash test/run.sh --only marker-scope-test,verifier-policy-test,upgrade-preview-test,advisory-reports-test,author-policy-test,blocked-outcome-test,checkpoint-scope-test,dependency-lock-test,docs-extras-test,docs-scan-test,governance-asks-test,owned-claim-test
       - name: Rehearse the 1.0 upgrade and rollback against released 0.4.7 harnesses
         run: |
           case "$(cat VERSION):$GITHUB_EVENT_NAME" in
@@ -106,7 +117,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        profile: [airflow, base, cpp, dbt, go, lua, python, shell, sql, svelte, terraform, typescript]
+        profile: [airflow, base, cpp, dbt, docs, go, lua, python, shell, sql, svelte, terraform, typescript]
     steps:
       - &checkout_shallow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,7 +161,10 @@ jobs:
     timeout-minutes: 120
     needs: [gate, profile-matrix, maintenance-parity]
     steps:
-      - *checkout_shallow
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - *install_prereqs
       - *setup_bun
       - *cache_git

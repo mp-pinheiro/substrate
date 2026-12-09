@@ -8,8 +8,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 )
+
+var rawJJPush = regexp.MustCompile(`(?:^|[[:space:];&|(])(?:[^[:space:];&|()]+/)?jj(?:[[:blank:]]+[^;&|()\n]*?)?[[:blank:]]+git[[:blank:]]+push(?:$|[[:space:];&|)])`)
 
 // runMergedPush reproduces bash's `2>&1`: a shared pipe fd preserves real
 // write order, which separate stdout/stderr buffers cannot.
@@ -49,6 +54,17 @@ func dispatchGateBeforePush(ctx context.Context, e env, stdin io.Reader) int {
 	var cmd string
 	if !decodeFailed {
 		cmd, _ = jqAlt(v, "tool_input.command")
+	}
+	if rawJJPush.MatchString(cmd) {
+		enabled, err := authorpolicy.Enabled(e.repoRoot)
+		if err != nil {
+			writeResult(nil, []byte(fmt.Sprintf("push blocked: cannot read author policy: %v\n", err)))
+			return 2
+		}
+		if enabled {
+			writeResult(nil, []byte("push blocked: use the managed 'jj push' alias to check the authors of the actual outgoing commits\n"))
+			return 2
+		}
 	}
 	if !strings.Contains(cmd, "jj git push") && !strings.Contains(cmd, "git push") {
 		return 0

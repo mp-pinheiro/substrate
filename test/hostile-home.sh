@@ -16,6 +16,12 @@ EVIL=$(mktemp -d)
 trap 'rm -rf "$EVIL"' EXIT
 
 mkdir -p "$EVIL/.config/ruff" "$EVIL/tmp"
+mkdir -p "$EVIL/bin"
+for tool in rumdl lychee vale knip; do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0" >> "$SUBSTRATE_OPTIONAL_TOOL_SENTINEL"\nexit 97\n' \
+        > "$EVIL/bin/$tool"
+    chmod +x "$EVIL/bin/$tool"
+done
 
 # XDG layer: neuter the exact rules the bad fixtures trip.
 printf '[lint]\nselect = []\n' > "$EVIL/.config/ruff/ruff.toml"
@@ -41,4 +47,11 @@ export XDG_CONFIG_HOME="$EVIL/.config"
 export TMPDIR="$EVIL/tmp"
 export GIT_CONFIG_GLOBAL="$EVIL/gitconfig"
 export CI=1
-"$KIT_ROOT/test/matrix.sh" "${profiles[@]}"
+export PATH="$EVIL/bin:$PATH"
+export SUBSTRATE_OPTIONAL_TOOL_SENTINEL="$EVIL/optional-tool-invoked"
+"$KIT_ROOT/test/matrix.sh" "${profiles[@]}" || exit $?
+if [ -e "$SUBSTRATE_OPTIONAL_TOOL_SENTINEL" ]; then
+    printf '[hostile-home] unconfigured optional adapters were invoked:\n' >&2
+    cat "$SUBSTRATE_OPTIONAL_TOOL_SENTINEL" >&2
+    exit 1
+fi

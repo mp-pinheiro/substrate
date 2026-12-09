@@ -9,13 +9,15 @@ import (
 )
 
 type Report struct {
-	Status  string   `json:"status"`
-	Code    string   `json:"code"`
-	Owner   string   `json:"owner"`
-	Retry   string   `json:"retry"`
-	Summary string   `json:"summary"`
-	Details []string `json:"details"`
-	Next    string   `json:"next"`
+	Status       string   `json:"status"`
+	Code         string   `json:"code"`
+	Owner        string   `json:"owner"`
+	Retry        string   `json:"retry"`
+	Summary      string   `json:"summary"`
+	Details      []string `json:"details"`
+	Next         string   `json:"next"`
+	FailedChecks []string `json:"failedChecks,omitempty"`
+	RedReceipt   string   `json:"redReceipt,omitempty"`
 }
 
 func (r Report) value() canonjson.Value {
@@ -23,7 +25,7 @@ func (r Report) value() canonjson.Value {
 	for i, detail := range r.Details {
 		details[i] = detail
 	}
-	return canonjson.NewObject().
+	doc := canonjson.NewObject().
 		Set("status", r.Status).
 		Set("code", r.Code).
 		Set("owner", r.Owner).
@@ -31,6 +33,17 @@ func (r Report) value() canonjson.Value {
 		Set("summary", r.Summary).
 		Set("details", details).
 		Set("next", r.Next)
+	if len(r.FailedChecks) > 0 {
+		checks := make([]canonjson.Value, len(r.FailedChecks))
+		for i, check := range r.FailedChecks {
+			checks[i] = check
+		}
+		doc.Set("failedChecks", checks)
+	}
+	if r.RedReceipt != "" {
+		doc.Set("redReceipt", r.RedReceipt)
+	}
+	return doc
 }
 
 // JSONLine returns the canonical machine-readable representation with a final

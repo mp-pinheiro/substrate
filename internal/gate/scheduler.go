@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/logx"
 )
 
 type RunContext struct {
@@ -196,12 +197,12 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 		}
 		took := FormatDuration(r.MS)
 		if r.RC == 0 {
-			fmt.Printf("[ok] %s (%s) [%d/%d]\n", r.Name, took, i+1, total)
+			logx.Out().Successf("%s (%s) [%d/%d]", r.Name, took, i+1, total)
 		} else {
 			if r.RC >= 2 {
-				fmt.Printf("[!] FAIL %s: infrastructure failure (rc=%d) — the gate cannot pass blind (%s) [%d/%d]\n", r.Name, r.RC, took, i+1, total)
+				logx.Out().Warnf("FAIL %s: infrastructure failure (rc=%d) — the gate cannot pass blind (%s) [%d/%d]", r.Name, r.RC, took, i+1, total)
 			} else {
-				fmt.Printf("[!] FAIL %s (%s) [%d/%d]\n", r.Name, took, i+1, total)
+				logx.Out().Warnf("FAIL %s (%s) [%d/%d]", r.Name, took, i+1, total)
 			}
 			failures++
 		}

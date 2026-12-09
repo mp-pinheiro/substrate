@@ -51,11 +51,8 @@ func markerExempts(text string, scoped bool) bool {
 	return len(kinds) > 0 && !hasAlnum(markerRe.ReplaceAllString(text, ""))
 }
 
-func isExempt(text string, allowTagsRe *regexp.Regexp, scoped bool) bool {
+func isDirectiveExempt(text string, allowTagsRe *regexp.Regexp) bool {
 	if strings.HasPrefix(text, "#!") {
-		return true
-	}
-	if markerExempts(text, scoped) {
 		return true
 	}
 	if shellcheckRe.MatchString(text) {

@@ -11,6 +11,17 @@ type CheckpointReceipt = {
 	at: string;
 	status: string;
 	publicationBookmark?: string | null;
+	patchScope?: PatchScope;
+};
+
+type PatchLines = { added: number; deleted: number };
+type PatchScope = {
+	source: PatchLines;
+	tests: PatchLines;
+	docs: PatchLines;
+	topLevelDirectories: string[];
+	rootFiles: string[];
+	newFilesOutsideRoots: string[];
 };
 
 type RecoveryReport = {
@@ -93,6 +104,7 @@ function checkpointReceipt(output: string): CheckpointReceipt | null {
 			typeof candidate.status === "string",
 	);
 	if (!value) return null;
+	const patchScope = parsePatchScope(value.patchScope);
 	return {
 		commit: value.commit as string,
 		vcs: value.vcs as string,
@@ -102,7 +114,35 @@ function checkpointReceipt(output: string): CheckpointReceipt | null {
 			typeof value.publicationBookmark === "string" || value.publicationBookmark === null
 				? value.publicationBookmark
 				: null,
+		...(patchScope ? { patchScope } : {}),
 	};
+}
+
+function parsePatchScope(value: unknown): PatchScope | undefined {
+	if (typeof value !== "object" || !value) return undefined;
+	const scope = value as Partial<PatchScope>;
+	for (const counts of [scope.source, scope.tests, scope.docs]) {
+		if (!counts || !Number.isSafeInteger(counts.added) || !Number.isSafeInteger(counts.deleted)) return undefined;
+	}
+	for (const paths of [scope.topLevelDirectories, scope.rootFiles, scope.newFilesOutsideRoots]) {
+		if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string")) return undefined;
+	}
+	return scope as PatchScope;
+}
+
+function renderPatchScope(scope: PatchScope): string {
+	const counts = (label: string, lines: PatchLines) => `${label} +${lines.added}/-${lines.deleted}`;
+	const lines = [
+		`Checkpoint patch scope: ${counts("source", scope.source)}, ${counts("tests", scope.tests)}, ${counts("docs", scope.docs)}`,
+	];
+	for (const [label, paths] of [
+		["Top-level directories", scope.topLevelDirectories],
+		["Root files", scope.rootFiles],
+		["New files outside source roots", scope.newFilesOutsideRoots],
+	] as const) {
+		if (paths.length > 0) lines.push(`${label}: ${paths.map((path) => JSON.stringify(path)).join(", ")}`);
+	}
+	return lines.join("\n");
 }
 
 function reverseJSONObjects(
@@ -385,7 +425,8 @@ async function runCheckpointTransaction(
 		const terminal = protocolInvalid(result.stdout + "\n" + result.summary);
 		return { receipt: null, report: terminal, ok: false, summary: renderRecovery(terminal) };
 	}
-	return { receipt, report: null, ok: true, summary: result.summary };
+	const summary = receipt.patchScope ? `${result.summary}\n${renderPatchScope(receipt.patchScope)}` : result.summary;
+	return { receipt, report: null, ok: true, summary };
 }
 
 async function runRestructureTransaction(

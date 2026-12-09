@@ -86,6 +86,8 @@ func OverlayWorktree(ctx context.Context, candidateDir string, dirtyPaths []stri
 	return nil
 }
 
+const dependencyBaseRef = "refs/substrate/dependency-base"
+
 func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, dirtyPaths, manifest []string, checkpoint bool, profiles []string) error {
 	if err := os.MkdirAll(candidateDir, 0755); err != nil {
 		return fmt.Errorf("prepare candidate: mkdir: %w", err)
@@ -106,6 +108,20 @@ func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, d
 		}
 	}
 
+	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "init", "-q", "--initial-branch=main")); err != nil {
+		return fmt.Errorf("prepare candidate: git init: %w", err)
+	}
+	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "add", "-f", "-A")); err != nil {
+		return fmt.Errorf("prepare candidate: stage dependency comparison tree: %w", err)
+	}
+	tree, err := xshell.RunIn(ctx, candidateDir, "git", "write-tree")
+	if err := xshell.Check(tree, err); err != nil {
+		return fmt.Errorf("prepare candidate: snapshot dependency comparison tree: %w", err)
+	}
+	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "update-ref", dependencyBaseRef, strings.TrimSpace(string(tree.Stdout)))); err != nil {
+		return fmt.Errorf("prepare candidate: retain dependency comparison tree: %w", err)
+	}
+
 	if err := OverlayWorktree(ctx, candidateDir, dirtyPaths, manifest, base, checkpoint, profiles, "kit"); err != nil {
 		return fmt.Errorf("prepare candidate: %w", err)
 	}
@@ -113,7 +129,6 @@ func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, d
 	gitSteps := []struct {
 		args []string
 	}{
-		{[]string{"-C", candidateDir, "init", "-q", "--initial-branch=main"}},
 		{[]string{"-C", candidateDir, "config", "user.name", "substrate-maintenance"}},
 		{[]string{"-C", candidateDir, "config", "user.email", "substrate@localhost"}},
 		{[]string{"-C", candidateDir, "add", "-f", "-A"}},
@@ -224,6 +239,7 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 
 	gateEnv := []string{
 		"HOME=" + callerHome,
+		"SUBSTRATE_DEPENDENCY_BASE=" + dependencyBaseRef,
 	}
 	runGate := func(args ...string) ([]byte, error) {
 		res, err := xshell.RunInEnv(ctx, candidateDir, gateEnv, bin, append([]string{"gate"}, args...)...)

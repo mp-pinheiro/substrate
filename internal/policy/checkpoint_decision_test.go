@@ -25,7 +25,7 @@ func TestCheckpointDecision(t *testing.T) {
 		{"components/omp.sh", cfg, LevelAllow},
 	}
 	for _, c := range cases {
-		if got := CheckpointDecision(c.path, c.cfg); got.Level != c.want {
+		if got := CheckpointDecision(c.path, c.cfg, 0); got.Level != c.want {
 			t.Errorf("%s: level %d, want %d (%q)", c.path, got.Level, c.want, got.Message)
 		}
 	}

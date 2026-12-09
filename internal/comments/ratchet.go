@@ -41,7 +41,12 @@ func Ratchet(ctx context.Context, s *Scanner, lm *config.LangMap, b *config.Base
 		return RatchetResult{}, nil
 	}
 
-	findings, err := s.ScanFiles(ctx, lm, []string{fullPath})
+	var findings []Finding
+	if !s.Scoped {
+		findings, err = s.ScanFiles(ctx, lm, []string{fullPath})
+	} else if entry, ok := lm.EntryFor(fullPath); ok && entry.IsSource() && s.cfg.ScopeAllows(rel, entry.Profile) {
+		findings, err = s.scanJobs(ctx, []scanJob{{path: fullPath, entry: entry}})
+	}
 	if err != nil {
 		return RatchetResult{}, err
 	}

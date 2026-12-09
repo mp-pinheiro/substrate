@@ -53,6 +53,9 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 
 	metadata, err := e.repo.MetadataDir(ctx)
 	if err != nil {
+		if action == "blocked" || action == "blocked-stop" {
+			return blockedRefusal("no repository metadata found")
+		}
 		return Result{Code: 0}
 	}
 	e.SetMetadataDir(metadata)
@@ -90,6 +93,13 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 		return e.Verify(ctx, session)
 	case "status":
 		return e.Status(ctx, session)
+	case "blocked":
+		return e.recordBlocked(ctx, session, args[2:])
+	case "blocked-stop":
+		if !e.blockedEnabled() {
+			return Result{Code: noBlockedOutcome}
+		}
+		return e.consumeBlocked(ctx, session)
 	case "complete":
 		commit := ""
 		if len(args) > 2 {

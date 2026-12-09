@@ -50,6 +50,17 @@ function toolPath(input: object): string {
 	return "";
 }
 
+function pathPolicyPayload(root: string, abs: string, event: { toolName: string; input: object }): string {
+	let major = 0;
+	try {
+		const head = readFileSync(join(root, ".substrate", "VERSION"), "utf8").split(/[.\n]/, 1)[0];
+		if (/^[0-9]+$/.test(head)) major = Number(head);
+	} catch {}
+	const hook_event_name = "PreToolUse";
+	if (major < 1) return JSON.stringify({ hook_event_name, tool_input: { file_path: abs } });
+	return JSON.stringify({ hook_event_name, tool_name: event.toolName, tool_input: { ...event.input, file_path: abs } });
+}
+
 function commandArgv(command: string): string[][] {
 	const segments: string[] = [];
 	let start = 0;
@@ -364,6 +375,7 @@ export {
 	hasPush,
 	findJjRoot,
 	hookDecision,
+	pathPolicyPayload,
 	refreshReport,
 	runCommand,
 	SUBSTRATE_POLICY,

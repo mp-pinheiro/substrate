@@ -103,6 +103,7 @@ type OwnershipStatus = {
 	dirtyPaths: string[];
 	pendingOwned: string[];
 	contestedPaths?: string[];
+	blockedOutcomePending?: boolean;
 	trackingError: string | null;
 	driftNotice: string | null;
 	revision: string;

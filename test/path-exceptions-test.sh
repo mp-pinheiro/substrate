@@ -77,4 +77,16 @@ report=$(scan_report) || rc=$?
 [ "$rc" -eq 2 ] || fail "scan under an invalid entry: exit $rc, want 2: $report"
 grep -qF 'protected_paths and ask_paths entries' <<< "$report" || fail "scan did not name the invalid entry: $report"
 
+set_lists '.protected_paths = [{"pattern":"notes.txt"}]'
+printf '0.4.7\n' > .substrate/VERSION
+git add -A && git commit -qm 'test: seed legacy list' --no-verify || fail 'commit legacy config'
+rm notes.txt
+expect 0 '0.x deletion with a previously accepted legacy entry' scan_report
+printf '1.0.0\n' > .substrate/VERSION
+git add .substrate/VERSION && git commit -qm 'test: upgrade fixture kit' --no-verify || fail 'commit 1.x kit'
+rc=0
+report=$(scan_report) || rc=$?
+[ "$rc" -eq 2 ] && [[ "$report" == *'protected_paths and ask_paths entries'* ]] \
+    || fail "1.x deletion-only scan did not reject legacy entry: exit $rc: $report"
+
 printf 'path-exceptions-test: write hook, shell guard and scan agree on 5 paths; symlink and invalid entry fail closed\n'

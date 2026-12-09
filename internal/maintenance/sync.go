@@ -3,55 +3,54 @@ package maintenance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
-
-	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 func SyncExternalUnits(ctx context.Context, txReceiptPath, stablePath string, repoOnly bool) error {
-	testing := os.Getenv("SUBSTRATE_MAINTENANCE_TESTING") == "1"
-	failPhase := os.Getenv("SUBSTRATE_MAINTENANCE_FAIL_PHASE")
-
-	runtimeStatus := PhasePassed
-	harnessStatus := PhaseSkipped
-
-	if testing && failPhase == "runtime" {
-		runtimeStatus = PhaseFailed
-	} else if err := syncRepoRuntime(ctx); err != nil {
-		runtimeStatus = PhaseFailed
-	}
-	_ = updatePhaseStatus(txReceiptPath, stablePath, ".repoRuntime.status", runtimeStatus)
-
-	if !repoOnly && os.Getenv("SUBSTRATE_NO_USER_HARNESS") != "1" {
-		harnessStatus = PhasePassed
-		if testing && failPhase == "harness" {
-			harnessStatus = PhaseFailed
-		} else if err := SyncUserLocked(ctx); err != nil {
-			harnessStatus = PhaseFailed
+	skipHarness := repoOnly || os.Getenv("SUBSTRATE_NO_USER_HARNESS") == "1"
+	if skipHarness {
+		if err := updatePhaseStatus(txReceiptPath, stablePath, ".userHarness.status", PhaseSkipped); err != nil {
+			return err
 		}
 	}
-	_ = updatePhaseStatus(txReceiptPath, stablePath, ".userHarness.status", harnessStatus)
-
-	if runtimeStatus != PhasePassed {
-		return fmt.Errorf("sync_external: repo runtime failed")
+	run := func(phase, key string, action func(context.Context) error) error {
+		var err error
+		if os.Getenv("SUBSTRATE_MAINTENANCE_TESTING") == "1" && os.Getenv("SUBSTRATE_MAINTENANCE_FAIL_PHASE") == phase {
+			err = fmt.Errorf("maintenance: %s sync failed", phase)
+		} else {
+			err = action(ctx)
+		}
+		status := PhasePassed
+		if err != nil {
+			status = PhaseFailed
+		}
+		return errors.Join(err, updatePhaseStatus(txReceiptPath, stablePath, key, status))
 	}
-	if harnessStatus == PhaseFailed {
-		return fmt.Errorf("sync_external: user harness failed")
+	err := run("runtime", ".repoRuntime.status", syncRepoRuntime)
+	if err != nil || skipHarness {
+		return err
 	}
-	return nil
+	return run("harness", ".userHarness.status", SyncUserLocked)
 }
 
 func syncRepoRuntime(ctx context.Context) error {
-	script := filepath.Join(".substrate", "install-substrate.sh")
-	if _, err := os.Stat(script); os.IsNotExist(err) {
-		return nil
-	}
-	_, err := xshell.Run(ctx, script)
+	return syncInstallerPhase(ctx, "repo-runtime")
+}
+
+func syncInstallerPhase(ctx context.Context, phase string) error {
+	root, err := resolveKitRoot()
 	if err != nil {
-		return fmt.Errorf("sync_repo_runtime: %w", err)
+		return err
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "bin", "substrate"), "__maintenance-sync", phase)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("install %s: %w", phase, err)
 	}
 	return nil
 }
@@ -82,6 +81,9 @@ func updatePhaseStatus(txReceiptPath, stablePath, key, status string) error {
 	nextStr := string(next)
 	if err := WriteJSON(txReceiptPath, nextStr); err != nil {
 		return err
+	}
+	if txReceiptPath == stablePath {
+		return nil
 	}
 	return WriteJSON(stablePath, nextStr)
 }
@@ -118,37 +120,25 @@ func SyncUserLocked(ctx context.Context) error {
 	}
 	defer func() { _ = os.Remove(lockPath) }()
 
-	rc := 0
-	if err := syncUserHarness(ctx); err != nil {
-		rc = 1
-	}
-
 	receiptPath := filepath.Join(stateRoot, "harness-receipt.json")
-	status := PhasePassed
-	if rc != 0 {
-		status = "incomplete"
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	receiptJSON := fmt.Sprintf(`{"status":"%s","engineVersion":"unknown","at":"%s"}`, status, now)
-	if err := WriteJSON(receiptPath, receiptJSON); err != nil {
-		return fmt.Errorf("sync_user_locked: write receipt: %w", err)
-	}
-	if rc != 0 {
-		return fmt.Errorf("sync_user_locked: harness sync failed")
-	}
-	return nil
-}
-
-func syncUserHarness(ctx context.Context) error {
-	script := filepath.Join(".substrate", "install-user-harness.sh")
-	if _, err := os.Stat(script); os.IsNotExist(err) {
-		return nil
-	}
-	_, err := xshell.Run(ctx, script)
+	version, err := readKitVersion()
 	if err != nil {
-		return fmt.Errorf("sync_user_harness: %w", err)
+		return err
 	}
-	return nil
+	record := func(status string) error {
+		body, err := json.Marshal(map[string]string{"status": status, "engineVersion": version, "at": time.Now().UTC().Format(time.RFC3339)})
+		if err != nil {
+			return fmt.Errorf("encode harness receipt: %w", err)
+		}
+		return WriteJSON(receiptPath, string(body))
+	}
+	if err := record("incomplete"); err != nil {
+		return err
+	}
+	if err := syncInstallerPhase(ctx, "user-harness"); err != nil {
+		return err
+	}
+	return record(PhasePassed)
 }
 
 func FinishOutput(ctx context.Context) error {

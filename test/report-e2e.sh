@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Firing oracle for the scheduled maintenance report: dispatch the workflow,
-# wait for the queue issue to update, assert its contents. Skip-local/fatal-in-CI
-# when no token; needs actions:write on the caller (the gate workflow has it).
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
-n=$(.substrate/forge.sh open-issue substrate-report)
+poll_limit=36
+poll_delay=5
+case "${1:-}" in
+    '') ;;
+    --single-poll) poll_limit=1; poll_delay=0 ;;
+    *) printf 'usage: report-e2e.sh [--single-poll]\n' >&2; exit 2 ;;
+esac
+
+forge() { bash core/forge.sh "$@"; }
+forge open-issue substrate-report >/dev/null
 rc=$?
 if [ "$rc" -eq 3 ]; then
     # CI alone does not prove a forge runner — agent harnesses also export
@@ -21,48 +27,43 @@ elif [ "$rc" -ne 0 ]; then
     printf 'report-e2e: open-issue lookup failed\n' >&2
     exit 1
 fi
-before=""
-[ -n "$n" ] && before=$(.substrate/forge.sh issue-json "$n" | jq -r '.updated_at')
-since=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
+IFS= read -r audit_id < /proc/sys/kernel/random/uuid || exit 1
+forge report-dispatch "${GITHUB_REF_NAME:-main}" "$audit_id" || exit 1
+printf 'report-e2e: dispatched report audit %s\n' "$audit_id"
 
-api=${GITHUB_API_URL:-https://api.github.com}
-if [ "$api" = "https://api.github.com" ]; then
-    gh workflow run substrate-report >/dev/null 2>&1 || {
-        printf 'report-e2e: dispatch failed (needs actions:write)\n' >&2
-        exit 1
-    }
-else
-    token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
-    curl -sSf -X POST -H "Authorization: token $token" -H "Content-Type: application/json" \
-        "$api/repos/$GITHUB_REPOSITORY/actions/workflows/substrate-report.yml/dispatches" \
-        -d '{"ref":"main"}' >/dev/null || {
-        printf 'report-e2e: dispatch failed (needs actions:write)\n' >&2
-        exit 1
-    }
-fi
-
+marker="<!-- substrate-report-audit: $audit_id -->"
 issue_json=""
-for _ in $(seq 1 36); do
-    sleep 5
-    m=$(.substrate/forge.sh open-issue substrate-report) || continue
-    [ -n "$m" ] || continue
-    candidate=$(.substrate/forge.sh issue-json "$m") || continue
-    updated=$(jq -r '.updated_at' <<< "$candidate")
-    if [ -z "$before" ] || [ "$updated" != "$before" ]; then
+state=unknown
+id=-
+status=-
+url=-
+for ((poll = 0; poll < poll_limit; poll++)); do
+    sleep "$poll_delay"
+    if ! run=$(forge report-run "$audit_id"); then
+        state=unknown
+        continue
+    fi
+    IFS=$'\t' read -r state id status url <<< "$run"
+    [ "$state" != failed ] || break
+    [ "$state" = success ] || continue
+    n=$(forge open-issue substrate-report) || continue
+    [ -n "$n" ] || continue
+    candidate=$(forge issue-json "$n") || continue
+    body=$(jq -er '.body | strings' <<< "$candidate") || continue
+    if grep -Fqx -- "$marker" <<< "$body"; then
         issue_json=$candidate
         break
     fi
 done
-if [ -z "$issue_json" ]; then
-    state=$(.substrate/forge.sh run-state substrate-report.yml "$since") || state=unknown
-    printf 'report-e2e: dispatched report run is %s\n' "$state" >&2
-    if [ "$state" = waiting ]; then
-        printf 'report-e2e: unverifiable, the dispatched run has not started\n' >&2
-        exit 69
-    fi
-    printf 'report-e2e: queue issue never updated after dispatch\n' >&2
+printf 'report-e2e: audit %s run %s %s (%s) %s\n' "$audit_id" "$id" "$state" "$status" "$url"
+[ "$state" != waiting ] || {
+    printf 'report-e2e: unverifiable — the correlated run has not started\n' >&2
+    exit 69
+}
+[ -n "$issue_json" ] || {
+    printf 'report-e2e: no queue issue update attributable to the dispatched report\n' >&2
     exit 1
-fi
+}
 
 title=$(jq -r '.title' <<< "$issue_json")
 body=$(jq -r '.body' <<< "$issue_json")
@@ -85,4 +86,4 @@ if [ -n "${CI:-}" ]; then
         exit 1
     fi
 fi
-printf 'report-e2e: queue issue present after successful dispatch\n'
+printf 'report-e2e: queue issue verified for report run %s\n' "$id"

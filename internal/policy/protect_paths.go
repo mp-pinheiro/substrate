@@ -23,7 +23,8 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 	if cfg.Present && !cfg.ContractsValid() {
 		return block("blocked: substrate.json contracts entries need name/regen/paths — fix the config\n")
 	}
-	if cfg.Present && !cfg.PathRulesValid(kitver.Major(repoRoot)) {
+	major := kitver.Major(repoRoot)
+	if cfg.Present && !cfg.PathRulesValid(major) {
 		return block("blocked: %s: fix the config\n", config.PathRulesHint)
 	}
 
@@ -94,18 +95,27 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 		}
 	}
 	for _, candidate := range [2]string{rel, real} {
-		if d, hit := askRule(candidate, cfg); hit {
+		if d, hit := governanceAskRule(candidate); hit {
+			if major >= 1 && in.HookEvent == "PreToolUse" {
+				d.Message = escapeGovernanceText(d.Message) + governanceEditNotes(abs, in.Raw)
+			}
+			return d
+		}
+		if d, hit := configuredAskRule(candidate, cfg, major); hit {
 			return d
 		}
 	}
 	return allow()
 }
 
-func CheckpointDecision(name string, cfg *config.Config) Decision {
+func CheckpointDecision(name string, cfg *config.Config, major int) Decision {
 	if d, hit := hardRule(name); hit {
 		return d
 	}
-	if d, hit := askRule(name, cfg); hit {
+	if d, hit := governanceAskRule(name); hit {
+		return d
+	}
+	if d, hit := configuredAskRule(name, cfg, major); hit {
 		return d
 	}
 	return allow()
@@ -125,7 +135,7 @@ func hardRule(name string) (Decision, bool) {
 
 var agentInstructionFiles = [...]string{"CLAUDE.md", "AGENTS.md"}
 
-func askRule(name string, cfg *config.Config) (Decision, bool) {
+func governanceAskRule(name string) (Decision, bool) {
 	for _, base := range agentInstructionFiles {
 		if bashglob.Match(base, name) || bashglob.Match("*/"+base, name) {
 			return ask("%s holds agent instructions. Approve only after reviewing the change; the checkpoint leaves it for you to commit.", name), true
@@ -134,10 +144,14 @@ func askRule(name string, cfg *config.Config) (Decision, bool) {
 	if bashglob.Match("substrate.json", name) {
 		return ask("substrate.json holds this repo's Substrate policy, and the hooks read the edited file as soon as it is saved. Approve only after reviewing the change; the checkpoint leaves it for you to commit."), true
 	}
+	return allow(), false
+}
+
+func configuredAskRule(name string, cfg *config.Config, major int) (Decision, bool) {
 	if cfg == nil || !cfg.Present {
 		return allow(), false
 	}
-	if !cfg.PathRulesValid(0) {
+	if !cfg.PathRulesValid(major) {
 		return ask("%s: fix the config. Until then the checkpoint leaves every path for you to commit.", config.PathRulesHint), true
 	}
 	if cfg.Asks(name) {

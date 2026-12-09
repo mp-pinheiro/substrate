@@ -9,6 +9,9 @@ import (
 
 func (e *Engine) Complete(ctx context.Context, session, commit string, handoff []string) Result {
 	statePath := e.statePath(session)
+	if e.blockedEnabled() {
+		defer lockLedger(statePath)()
+	}
 	state, present, err := e.loadLedgerOrBail(statePath)
 	if !present {
 		return Result{Code: 0}
@@ -32,6 +35,7 @@ func (e *Engine) Complete(ctx context.Context, session, commit string, handoff [
 	next.Set("initial", current.Doc())
 	next.Set("ownedPaths", []canonjson.Value{})
 	next.Delete("claimedPaths")
+	next.Delete(redKey)
 	next.Set("trackingError", nil)
 	next.Set("driftNotice", nil)
 	next.Set("stopBlocked", false)

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -13,8 +15,9 @@ import (
 // Candidate builds an isolated tree from a base revision plus owned path
 // overlays, seeds a git repo in it, and runs the gate inside it.
 type Candidate struct {
-	Dir     string
-	Archive string
+	Dir            string
+	Archive        string
+	dependencyBase string
 }
 
 // NewCandidate creates a candidate tree from the base revision with the given
@@ -50,13 +53,26 @@ func (c *Candidate) buildFromRevision(ctx context.Context, repo *vcs.Repo, base 
 		return fmt.Errorf("candidate: tar extract: %w", err)
 	}
 
+	if err := xshell.Check(xshell.RunIn(ctx, c.Dir, "git", "init", "-q", "--initial-branch=main")); err != nil {
+		return fmt.Errorf("candidate: git init: %w", err)
+	}
+	if kitver.Major(c.Dir) >= 1 {
+		if err := c.stage(ctx); err != nil {
+			return err
+		}
+		res, err := xshell.RunIn(ctx, c.Dir, "git", "write-tree")
+		if err := xshell.Check(res, err); err != nil {
+			return fmt.Errorf("candidate: snapshot dependency comparison tree: %w", err)
+		}
+		c.dependencyBase = strings.TrimSpace(string(res.Stdout))
+	}
+
 	// Overlay owned files from worktree into candidate.
 	if err := c.overlayOwnedPaths(repo.Root, ownedPaths); err != nil {
 		return err
 	}
 
-	// Seed git repo in candidate.
-	if err := c.seedGitRepo(ctx); err != nil {
+	if err := c.stage(ctx); err != nil {
 		return err
 	}
 
@@ -108,38 +124,74 @@ func (c *Candidate) overlayOwnedPaths(worktreeRoot string, paths []string) error
 	return nil
 }
 
-func (c *Candidate) seedGitRepo(ctx context.Context) error {
-	steps := []struct {
-		name string
-		args []string
-	}{
-		{"git", []string{"-C", c.Dir, "init", "-q", "--initial-branch=main"}},
-		{"git", []string{"-C", c.Dir, "add", "-f", "-A"}},
-	}
-	for _, s := range steps {
-		if err := xshell.Check(xshell.Run(ctx, s.name, s.args...)); err != nil {
-			return fmt.Errorf("candidate: %s %s: %w", s.name, s.args[2], err)
-		}
+func (c *Candidate) stage(ctx context.Context) error {
+	if err := xshell.Check(xshell.RunIn(ctx, c.Dir, "git", "add", "-f", "-A")); err != nil {
+		return fmt.Errorf("candidate: git add: %w", err)
 	}
 	return nil
 }
 
-// RunGate runs the gate in the candidate tree with the given flags.
-func (c *Candidate) RunGate(ctx context.Context, args ...string) (string, error) {
-	saved, hadSaved := os.LookupEnv("SUBSTRATE_FILE_LIST")
-	_ = os.Unsetenv("SUBSTRATE_FILE_LIST")
+func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string) (_ []string, resultErr error) {
+	if repo.Kind != vcs.KindGit || kitver.Major(repo.Root) < 1 {
+		return nil, nil
+	}
+	var paths []string
+	hasManifest := false
+	for _, path := range owned {
+		switch filepath.Base(path) {
+		case "package.json", "pyproject.toml":
+			hasManifest = true
+			paths = append(paths, path)
+		case "bun.lock", "package-lock.json", "npm-shrinkwrap.json", "uv.lock":
+			paths = append(paths, path)
+		}
+	}
+	if !hasManifest {
+		return nil, nil
+	}
+	base, err := xshell.RunIn(ctx, repo.Root, "git", "rev-parse", "--verify", "HEAD")
+	if err := xshell.Check(base, err); err != nil {
+		return nil, fmt.Errorf("resolve dependency comparison base: %w", err)
+	}
+	baseID := strings.TrimSpace(string(base.Stdout))
+
+	temp, err := os.MkdirTemp("", "substrate-dependency-index-*")
+	if err != nil {
+		return nil, fmt.Errorf("create private dependency index directory: %w", err)
+	}
 	defer func() {
-		if hadSaved {
-			_ = os.Setenv("SUBSTRATE_FILE_LIST", saved)
-		} else {
-			_ = os.Unsetenv("SUBSTRATE_FILE_LIST")
+		if err := os.RemoveAll(temp); err != nil && resultErr == nil {
+			resultErr = fmt.Errorf("remove private dependency index: %w", err)
 		}
 	}()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(temp, "index")}
+	gitIndex := func(args ...string) (xshell.Result, error) {
+		return xshell.RunInEnv(ctx, repo.Root, env, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--literal-pathspecs"}, args...)...)
+	}
+	if err := xshell.Check(gitIndex("read-tree", baseID)); err != nil {
+		return nil, fmt.Errorf("seed private dependency index: %w", err)
+	}
+	if err := xshell.Check(gitIndex(append([]string{"add", "--"}, paths...)...)); err != nil {
+		return nil, fmt.Errorf("project owned manifests and lockfiles: %w", err)
+	}
+	tree, err := gitIndex("write-tree")
+	if err := xshell.Check(tree, err); err != nil {
+		return nil, fmt.Errorf("write dependency comparison tree: %w", err)
+	}
+	return []string{"SUBSTRATE_DEPENDENCY_BASE=" + baseID, "SUBSTRATE_DEPENDENCY_TREE=" + strings.TrimSpace(string(tree.Stdout))}, nil
+}
+
+// RunGate runs the gate in the candidate tree with the given flags.
+func (c *Candidate) RunGate(ctx context.Context, args ...string) (string, error) {
+	env := []string{"SUBSTRATE_FILE_LIST="}
+	if c.dependencyBase != "" {
+		env = append(env, "SUBSTRATE_DEPENDENCY_BASE="+c.dependencyBase)
+	}
 	bin, err := xshell.EngineBin()
 	if err != nil {
 		return "", fmt.Errorf("candidate gate: %w", err)
 	}
-	res, err := xshell.RunIn(ctx, c.Dir, bin, append([]string{"gate"}, args...)...)
+	res, err := xshell.RunInEnv(ctx, c.Dir, env, bin, append([]string{"gate"}, args...)...)
 	if err != nil {
 		return string(res.Stdout) + string(res.Stderr), fmt.Errorf("candidate gate: %w", err)
 	}

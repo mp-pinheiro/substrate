@@ -8,11 +8,6 @@ cd "$KIT_ROOT" || exit 2
 # suites vendor from the checkout under test, by definition
 export SUBSTRATE_VENDOR_FROM_WORKTREE=1
 export SUBSTRATE_NO_USER_HARNESS=1
-if [ ! -x "$KIT_ROOT/build/substrate-engine" ]; then
-    (cd "$KIT_ROOT" && go build -trimpath -buildvcs=false -ldflags "-X main.version=$(cat VERSION)" -o build/substrate-engine ./cmd/substrate-engine) || exit 2
-fi
-export PATH="$KIT_ROOT/build:$PATH"
-export SUBSTRATE_ENGINE_BIN="$KIT_ROOT/build/substrate-engine"
 
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(
@@ -28,6 +23,8 @@ SUITES=(
     release-lane-test
     upgrade-preview-test verifier-policy-test
     release-notes-test release-wait-gate-test restructure-test toolchain-parity-test transaction-ab-test vcs-hooks-test vendor-drift-test
+    advisory-reports-test author-policy-test blocked-outcome-test checkpoint-scope-test dependency-lock-test
+    docs-extras-test docs-scan-test governance-asks-test owned-claim-test user-harness-test
     vendor-source-test
 )
 
@@ -60,6 +57,15 @@ fi
 
 run_dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$run_dir"' EXIT
+mkdir -p "$run_dir/bin" || exit 2
+if [ -n "${SUBSTRATE_ENGINE_BIN:-}" ]; then
+    candidate=$(realpath -e -- "$SUBSTRATE_ENGINE_BIN") && [ -x "$candidate" ] || exit 2
+    ln -s -- "$candidate" "$run_dir/bin/substrate-engine" || exit 2
+else
+    go build -trimpath -buildvcs=false -ldflags "-X main.version=$(cat VERSION)" -o "$run_dir/bin/substrate-engine" ./cmd/substrate-engine || exit 2
+fi
+export SUBSTRATE_ENGINE_BIN="$run_dir/bin/substrate-engine"
+export PATH="$run_dir/bin:$PATH"
 
 shim="$run_dir/stub-bin"
 mkdir -p "$shim" || exit 2

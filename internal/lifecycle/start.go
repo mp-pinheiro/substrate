@@ -15,8 +15,11 @@ func (e *Engine) Start(ctx context.Context, payload []byte) Result {
 	statePath := e.statePath(session)
 
 	warning := e.reportRefreshWarning(ctx)
+	blockedEnabled := e.blockedEnabled()
+	if blockedEnabled {
+		defer lockLedger(statePath)()
+	}
 	current := e.snapshot(ctx)
-
 	state := newLedger(session, e.paths.RepoRoot, current, nullable(current.Error))
 
 	if err := e.writeLedger(statePath, state); err != nil {
@@ -27,6 +30,9 @@ func (e *Engine) Start(ctx context.Context, payload []byte) Result {
 		"Substrate lifecycle active. After direct verification, checkpoint with: "+
 			"substrate checkpoint --session %s --message 'type(scope): subject'. Never commit or push directly.",
 		session)
+	if blockedEnabled {
+		msg += fmt.Sprintf(" If an exact failing check needs the user's decision, use the red receipt from a session checkpoint: substrate blocked --session %s --check '<check>' --receipt '<red-id>' --decision '<decision needed from the user>'. Leave the work uncommitted.", session)
+	}
 	if warning != "" {
 		msg += " " + warning
 	}

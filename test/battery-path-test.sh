@@ -2,6 +2,7 @@
 set -uo pipefail
 
 if [ -n "${BATTERY_PATH_PROBE:-}" ]; then
+    [[ $(type -P substrate-engine) -ef ${SUBSTRATE_ENGINE_BIN:?} ]] || exit 1
     { command -v substrate-engine || echo; command -v battery-path-tool || echo; } > "$BATTERY_PATH_PROBE"
     exit 0
 fi
@@ -21,8 +22,8 @@ PATH="$T/ahead:$T/installed:$PATH" BATTERY_PATH_PROBE="$T/resolved" \
     bash test/run.sh --only battery-path-test > "$T/run.out" 2>&1 \
     || fail "the probe run failed: $(cat "$T/run.out")"
 mapfile -t resolved < "$T/resolved"
-[ "${resolved[0]:-}" -ef build/substrate-engine ] \
-    || fail "suites resolved substrate-engine to '${resolved[0]:-}' with another engine installed beside gitleaks"
+[ "${resolved[0]:-}" != "$T/installed/substrate-engine" ] && [ -n "${resolved[0]:-}" ] \
+    || fail "suites resolved the installed engine ahead of the test candidate"
 [ "${resolved[1]:-}" = "$T/ahead/battery-path-tool" ] \
     || fail "suites resolved a tool to '${resolved[1]:-}', behind the gitleaks directory that follows it on PATH"
 

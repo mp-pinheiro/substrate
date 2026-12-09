@@ -33,12 +33,15 @@ for chk in "$SUBSTRATE_DIR"/checks.d/*.sh; do
     fi
 done
 
+source "$SUBSTRATE_DIR/profile-checks.sh"
+future=$(future_profile_checks "$(<"$SUBSTRATE_DIR/VERSION")" "$SUBSTRATE_DIR"/profiles/*/profile.json) || die_infra "invalid profile check versions"
 declare -A native=()
 read -ra native_list <<< "${SUBSTRATE_NATIVE_CHECKS:-}"
 for n in ${native_list[@]+"${native_list[@]}"}; do native["$n"]=1; done
 
 for name in "${!expected[@]}"; do
     [ -f "$SUBSTRATE_DIR/checks.d/$name" ] && continue
+    [[ $'\n'$future$'\n' != *$'\n'"$name"$'\n'* ]] || continue
     # A native check has no bash body by design and the runner dispatches it
     # from the embedded registry, so a stale entry drops no coverage.
     if [ -n "${native[$name]:-}" ]; then

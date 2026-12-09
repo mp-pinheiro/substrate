@@ -1,0 +1,4 @@
+[project]
+name = "substrate-fixture"
+version = "0.1.0"
+dependencies = ["substrate-fixture-dependency>=1"]
