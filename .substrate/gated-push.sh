@@ -10,7 +10,7 @@ source "$SUBSTRATE_DIR/receipt-lib.sh"
 
 push_jj() {
     local wrapper
-    if [ -f "$SUBSTRATE_DIR/VERSION" ] && [[ $(<"$SUBSTRATE_DIR/VERSION") =~ ^[1-9][0-9]*\. ]] \
+    if substrate_kit_major_at_least_one \
         && jq -e '.codeowners_authors != null and .codeowners_authors != false' substrate.json >/dev/null; then
         SUBSTRATE_JJ_AUTHOR_GIT=$(jj config get git.executable-path) || exit 2
         SUBSTRATE_JJ_AUTHOR_ROOT=$REPO_ROOT
@@ -35,6 +35,14 @@ bookmark=$(jq -r '.publicationBookmark // empty' "$receipt_path" 2>/dev/null) ||
 if [ -z "$commit" ]; then
     printf 'push blocked: receipt has no checkpoint commit\n' >&2
     exit 2
+fi
+if [ -z "$bookmark" ] && substrate_secondary_checkout; then
+    state_dir=$(substrate_checkout_state_dir) || state_dir=""
+    bookmark=$(jq -r '.bookmark // empty' "$state_dir/checkout.json" 2>/dev/null) || bookmark=""
+    if [ -z "$bookmark" ]; then
+        printf 'push blocked: this checkout has no recorded publication bookmark; run: substrate workspace bookmark <bookmark>\n' >&2
+        exit 2
+    fi
 fi
 if [ -n "$bookmark" ]; then
     actual=$(jj log -r "$bookmark" --no-graph -T commit_id 2>/dev/null) || actual=""

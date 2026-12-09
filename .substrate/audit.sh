@@ -8,8 +8,10 @@ set -uo pipefail
 
 # vendored at <repo>/.substrate/audit.sh — parent dir is the repo root, so a
 # subdirectory invocation cannot silently green-audit an empty plans dir
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+audit_dir="$(dirname "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$audit_dir/.." && pwd)"
 PLANS_DIR="$REPO_ROOT/.pi/plans"
+source "$audit_dir/status.sh" || exit 2
 
 plans=("$@")
 if [ ${#plans[@]} -eq 0 ]; then
@@ -26,7 +28,7 @@ unset SUBSTRATE_VENDOR_FROM_WORKTREE
 results=$(mktemp -d) || exit 2
 trap 'rm -rf "$results"' EXIT
 
-{ IFS= read -r kit_version < "$(dirname "${BASH_SOURCE[0]}")/VERSION"; } 2>/dev/null || kit_version=""
+{ IFS= read -r kit_version < "$audit_dir/VERSION"; } 2>/dev/null || kit_version=""
 kit_major="${kit_version%%.*}"
 case "$kit_major" in
     '' | *[!0-9]*) kit_major=0 ;;
@@ -226,7 +228,7 @@ for plan in "${plans[@]}"; do
         printf '  oracle evidence: parent comparison %s; no trials run\n' "$parent_plan_status"
     fi
     active=()
-    while IFS= read -r line; do
+    while IFS= read -r line || { [ "$kit_major" -ge 1 ] && [ -n "$line" ]; }; do
         case "$line" in
             '## Acceptance'*) in_acceptance=1; continue ;;
             '## '*) in_acceptance=0; continue ;;
@@ -266,7 +268,8 @@ for plan in "${plans[@]}"; do
         cmd_rc=$(cat "$results/$slot.rc")
         out=$(cat "$results/$slot.out")
         if [ "$cmd_rc" -eq 0 ]; then
-            printf '  [ok] %s\n' "$claim"
+            printf '  '
+            success "$claim"
             pass=$((pass + 1))
             [ "$box" = " " ] && printf '       ^ passing but unchecked — check the box\n'
         elif unverifiable_exit "$cmd_rc" "$remote"; then

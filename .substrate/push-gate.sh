@@ -9,7 +9,7 @@ cd "$REPO_ROOT" || exit 2
 source "$SUBSTRATE_DIR/receipt-lib.sh"
 source "$SUBSTRATE_DIR/status.sh"
 
-if [[ $# -gt 0 && -f $SUBSTRATE_DIR/VERSION && $(<"$SUBSTRATE_DIR/VERSION") =~ ^[1-9][0-9]*\. ]]; then
+if [ "$#" -gt 0 ] && substrate_kit_major_at_least_one; then
     author_policy=$(jq -c '.codeowners_authors // false' substrate.json) || exit 2
     if [[ $author_policy != false ]]; then
         "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" author-policy push "$@" || exit 2
@@ -18,7 +18,7 @@ fi
 
 if gate_receipt_matches \
     || (substrate-engine receipt matches) >/dev/null 2>&1 \
-    || (substrate-engine maintenance receipt-matches) >/dev/null 2>&1; then
+    || { ! substrate_secondary_checkout && (substrate-engine maintenance receipt-matches) >/dev/null 2>&1; }; then
     success "push gate: exact-state receipt accepted"
     exit 0
 fi
