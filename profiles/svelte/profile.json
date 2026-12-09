@@ -1,5 +1,8 @@
 {
   "name": "svelte",
+  "verifier": {
+    "ask_paths": ["vitest.config.*", "*/vitest.config.*", "vitest.workspace.*", "*/vitest.workspace.*", "playwright.config.*", "*/playwright.config.*", "cypress.config.*", "*/cypress.config.*"]
+  },
   "claims": {
     ".svelte": { "mode": "exempt" }
   },

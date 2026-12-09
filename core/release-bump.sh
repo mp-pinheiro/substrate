@@ -25,6 +25,18 @@ fi
 next_major=${BASH_REMATCH[1]}
 next_minor=${BASH_REMATCH[2]}
 next_patch=${BASH_REMATCH[3]}
+adopt=()
+case "${2:-}" in
+    '') ;;
+    --accept-baseline)
+        if (( major != 0 || next_major != 1 )); then
+            printf 'release-bump: --accept-baseline is only for the initial 1.x verifier baseline\n' >&2
+            exit 2
+        fi
+        adopt=(--accept-baseline)
+        ;;
+    *) printf 'release-bump: unknown option %s\n' "$2" >&2; exit 2 ;;
+esac
 if (( next_major < major ||
       (next_major == major && next_minor < minor) ||
       (next_major == major && next_minor == minor && next_patch <= patch) )); then
@@ -62,6 +74,9 @@ trap 'rm -rf "$work"' EXIT
 cp "$root/VERSION" "$work/VERSION.old"
 cp "$root/engine.json" "$work/engine.json.old"
 cp -a "$root/.substrate" "$work/substrate.old"
+if [ "${#adopt[@]}" -gt 0 ] && [ -f "$root/substrate-baseline.json" ]; then
+    cp "$root/substrate-baseline.json" "$work/baseline.old"
+fi
 printf '%s\n' "$next" > "$work/VERSION"
 (
     cd "$root"
@@ -72,11 +87,18 @@ printf '%s\n' "$next" > "$work/VERSION"
 mv "$work/VERSION" "$root/VERSION"
 mv "$work/engine.json" "$root/engine.json"
 if ! PATH="$work:$PATH" SUBSTRATE_ENGINE_BIN="$work/substrate-engine" SUBSTRATE_NO_USER_HARNESS=1 \
-    "$root/bin/substrate" update --apply --from-worktree; then
+    "$root/bin/substrate" update --apply --from-worktree --repo-only "${adopt[@]}"; then
     mv "$work/VERSION.old" "$root/VERSION"
     mv "$work/engine.json.old" "$root/engine.json"
     rm -rf "$root/.substrate"
     mv "$work/substrate.old" "$root/.substrate"
+    if [ "${#adopt[@]}" -gt 0 ]; then
+        if [ -f "$work/baseline.old" ]; then
+            mv "$work/baseline.old" "$root/substrate-baseline.json"
+        else
+            rm -f "$root/substrate-baseline.json"
+        fi
+    fi
     exit 1
 fi
 mkdir -p "$root/build"

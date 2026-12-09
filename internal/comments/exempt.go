@@ -24,11 +24,38 @@ func buildAllowTagsRegex(cfg *config.Config) *regexp.Regexp {
 	return re
 }
 
-func isExempt(text string, allowTagsRe *regexp.Regexp) bool {
+const commentMarker = "gate:allow-comment"
+
+var markerRe = regexp.MustCompile(`\bgate:allow-[\w-]+`)
+
+func removeCommentMarker(kind string) string {
+	if kind == commentMarker {
+		return ""
+	}
+	return kind
+}
+
+func markerExempts(text string, scoped bool) bool {
+	if !strings.Contains(text, "gate:allow-") {
+		return false
+	}
+	if !scoped {
+		return true
+	}
+	kinds := markerRe.FindAllString(text, -1)
+	for _, kind := range kinds {
+		if kind == commentMarker {
+			return true
+		}
+	}
+	return len(kinds) > 0 && !hasAlnum(markerRe.ReplaceAllString(text, ""))
+}
+
+func isExempt(text string, allowTagsRe *regexp.Regexp, scoped bool) bool {
 	if strings.HasPrefix(text, "#!") {
 		return true
 	}
-	if strings.Contains(text, "gate:allow-") {
+	if markerExempts(text, scoped) {
 		return true
 	}
 	if shellcheckRe.MatchString(text) {

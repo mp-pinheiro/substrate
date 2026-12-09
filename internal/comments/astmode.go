@@ -14,6 +14,7 @@ import (
 
 type sgMatch struct {
 	File  string `json:"file"`
+	Text  string `json:"text"`
 	Range struct {
 		Start struct {
 			Line int `json:"line"`
@@ -44,7 +45,7 @@ func canonicalExt(lang string) string {
 	}
 }
 
-func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]map[int]bool, error) {
+func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]map[int]string, error) {
 	byLang := map[string][]string{}
 	for _, j := range jobs {
 		if j.entry.Mode != "ast" {
@@ -68,7 +69,7 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 	}
 	defer func() { _ = os.RemoveAll(tmpdir) }()
 
-	set := map[string]map[int]bool{}
+	set := map[string]map[int]string{}
 	for lang, files := range byLang {
 		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, lang, files)
 		if stageErr != nil {
@@ -87,9 +88,14 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 				path = orig
 			}
 			if set[path] == nil {
-				set[path] = map[int]bool{}
+				set[path] = map[int]string{}
 			}
-			set[path][m.Range.Start.Line+1] = true
+			text, _, _ := strings.Cut(m.Text, "\n")
+			n := m.Range.Start.Line + 1
+			if previous := set[path][n]; previous != "" {
+				text = previous + " " + text
+			}
+			set[path][n] = text
 		}
 	}
 	return set, nil

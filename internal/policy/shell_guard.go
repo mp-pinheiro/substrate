@@ -72,6 +72,8 @@ func guardWholeCommand(in Input, cfg *config.Config) Decision {
 		return askInstructionFile(asked.path)
 	case asked.label == "policy":
 		return askPolicyFile()
+	case asked.label == "verifier configuration":
+		return ask("Bash command can change %s (verifier configuration declared by a Substrate profile). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", asked.path)
 	}
 	return askListedPath(asked.path)
 }

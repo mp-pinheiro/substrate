@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightFlags, acceptedNow, tolerated []string) int {
@@ -47,13 +49,14 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 			}
 		}
 
-		kept := make(map[string]bool)
+		_, ranVerifier := flags.nativeSkipMetrics[skippedTestsAdopted]
+		keepVerifier := (!ranVerifier || os.Getenv("SUBSTRATE_FILE_LIST") != "") && kitver.Major(filepath.Dir(baselinePath)) >= 1
 		for k, ov := range oldMetrics {
 			_, inCurrent := currentMetrics[k]
-			if !inCurrent && oldDir[k] == "hi" {
-				kept[k] = true
+			verifierKey := keepVerifier && strings.HasPrefix(k, skippedTestsPrefix)
+			if !inCurrent && (oldDir[k] == "hi" || verifierKey) {
 				currentMetrics[k] = ov
-				currentDir[k] = "hi"
+				currentDir[k] = oldDir[k]
 			}
 		}
 

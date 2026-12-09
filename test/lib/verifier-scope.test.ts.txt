@@ -1,0 +1,8 @@
+it.only("reviewed", () => {}); // gate:allow-skip
+describe.only("unreviewed", () => {});
+it.skip("unreviewed", () => {}); // gate:allow-skip-other
+// it.skip("sample", () => {});
+const sample = "describe.only()";
+const regex = /it.skip\(/;
+const multiline = `describe.only("not code")`;
+/* describe.only("comment", () => {}); */

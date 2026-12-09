@@ -1,0 +1,7 @@
+import pytest
+
+@pytest.mark.skip  # gate:allow-skip
+def test_disabled(): pass
+
+def test_ready():  # gate:allow-skip
+    assert True

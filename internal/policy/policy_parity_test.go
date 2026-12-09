@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 var policyEnginePath string
@@ -66,6 +67,9 @@ func loadCfgForTest(t *testing.T, repoRoot string) (cfg *config.Config, present,
 	c, err := config.LoadConfig(filepath.Join(repoRoot, "substrate.json"))
 	if err != nil {
 		return nil, true, true
+	}
+	if err := ConfigureVerifier(c, filepath.Join(repoRoot, ".substrate"), kitver.Major(repoRoot)); err != nil {
+		t.Fatalf("load fixture verifier: %v", err)
 	}
 	return c, c.Present, false
 }

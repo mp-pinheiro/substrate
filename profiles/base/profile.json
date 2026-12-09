@@ -1,5 +1,6 @@
 {
   "name": "base",
+  "verifier": { "ask_paths": [".github/workflows", ".github/workflows/*", ".forgejo/workflows", ".forgejo/workflows/*"] },
   "claims": {
     ".yml": { "mode": "line", "markers": ["#"] },
     ".yaml": { "mode": "line", "markers": ["#"] },

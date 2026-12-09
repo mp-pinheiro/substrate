@@ -1,5 +1,6 @@
 {
   "name": "cpp",
+  "verifier": { "ask_paths": ["CTestCustom.cmake", "*/CTestCustom.cmake", "CTestConfig.cmake", "*/CTestConfig.cmake"] },
   "claims": {
     ".cpp": { "mode": "ast", "ast_lang": "cpp", "markers": ["//"], "block": [["/*", "*/"]] },
     ".cc": { "mode": "ast", "ast_lang": "cpp", "markers": ["//"], "block": [["/*", "*/"]] },

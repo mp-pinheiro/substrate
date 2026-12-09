@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+printf 'start\n'
+# gate:allow-direct-install
+printf 'ready\n'
+# fetch the user record gate:allow-comment
+printf 'open\n'
+# Port 8443 belongs to the resolver gate:allow-comment
+printf 'done\n'

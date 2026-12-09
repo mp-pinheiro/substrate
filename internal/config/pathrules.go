@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 )
@@ -98,8 +100,8 @@ func hasMatchKey(entry []byte) bool {
 
 func decodePathRule(raw []byte) (PathRule, bool) {
 	var entry struct {
-		Match  *string   `json:"match"`
-		Except *[]string `json:"except"`
+		Match  *string         `json:"match"`
+		Except json.RawMessage `json:"except"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -107,13 +109,47 @@ func decodePathRule(raw []byte) (PathRule, bool) {
 		return PathRule{}, false
 	}
 	rule := PathRule{Match: *entry.Match}
-	if entry.Except != nil {
-		for _, g := range *entry.Except {
+	if len(entry.Except) != 0 {
+		if entry.Except[0] != '[' || json.Unmarshal(entry.Except, &rule.Except) != nil {
+			return PathRule{}, false
+		}
+		for _, g := range rule.Except {
 			if g == "" {
 				return PathRule{}, false
 			}
-			rule.Except = append(rule.Except, g)
 		}
 	}
 	return rule, true
+}
+
+func InvalidPathEntries(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read path lists: %w", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parse path lists: %w", err)
+	}
+	var problems []string
+	for _, key := range []string{"protected_paths", "ask_paths"} {
+		value := raw[key]
+		if value == nil {
+			continue
+		}
+		var entries []json.RawMessage
+		if json.Unmarshal(value, &entries) != nil {
+			problems = append(problems, key+" must be a list")
+			continue
+		}
+		for i, entry := range entries {
+			if entry[0] == '"' {
+				continue
+			}
+			if _, ok := decodePathRule(entry); !ok {
+				problems = append(problems, fmt.Sprintf("%s[%d] needs a glob or an object with match and optional except", key, i))
+			}
+		}
+	}
+	return problems, nil
 }

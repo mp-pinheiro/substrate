@@ -1,0 +1,5 @@
+key: one # fetch the user record gate:allow-direct-install
+other: two # gate:allow-direct-install
+third: three # fetch the user record gate:allow-comment
+fourth: four # holds the port gate:allow-comment
+fifth: five # fetch the user record

@@ -292,8 +292,20 @@ cmd_update_direct() {
         local staging
         staging=$(mktemp -d)
         mkdir -p "$staging/repo"
+        local input
+        for input in substrate-profiles checks.d; do
+            if [ -d "$input" ]; then
+                ln -s "$PWD/$input" "$staging/repo/$input" || { rm -rf "$staging"; die "cannot stage $input"; }
+            fi
+        done
         (cd "$staging/repo" && vendor_core "${profiles[@]}") || { rm -rf "$staging"; die "staging vendor failed"; }
         report_vendor_staleness
+        case "$kit_v:$(<.substrate/VERSION)" in
+            [1-9]*:0.*)
+                "$(engine_bin)" maintenance upgrade-preview "$staging/repo/.substrate" \
+                    || { rm -rf "$staging"; die "upgrade preview failed; the repository was not changed"; }
+                ;;
+        esac
         info "diff vendored .substrate vs kit $kit_v (apply with: substrate update --apply):"
         diff -r -x vendor.json .substrate "$staging/repo/.substrate" || true
         rm -rf "$staging"

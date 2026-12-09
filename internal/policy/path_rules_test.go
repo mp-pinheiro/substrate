@@ -124,6 +124,12 @@ func TestPathRuleExceptionsAskPaths(t *testing.T) {
 func kitVersion(version string) func(t *testing.T, root string) {
 	return func(t *testing.T, root string) {
 		writeRepoFile(t, root, ".substrate/VERSION", version+"\n")
+		profile := filepath.Join("profiles", "base", "profile.json")
+		contents, err := os.ReadFile(filepath.Join("..", "..", profile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRepoFile(t, root, filepath.Join(".substrate", profile), string(contents))
 	}
 }
 
@@ -135,13 +141,14 @@ func expectOnBothGuards(t *testing.T, name, cfg string, want Level, files func(t
 
 func TestInvalidPathRuleFailsClosed(t *testing.T) {
 	invalid := map[string]string{
-		"unknown key":        `{"protected_paths":[{"match":".env*","excpet":[".env.example"]}]}`,
-		"empty match":        `{"protected_paths":[{"match":""}]}`,
-		"match is not text":  `{"protected_paths":[{"match":5}]}`,
-		"except is not list": `{"protected_paths":[{"match":".env*","except":".env.example"}]}`,
-		"empty exception":    `{"protected_paths":[{"match":".env*","except":[""]}]}`,
-		"invalid ask entry":  `{"ask_paths":[{"match":"ci/*","unless":["ci/README.md"]}]}`,
-		"valid next to bad":  `{"protected_paths":["secrets/*",{"match":".env*"},{"match":null}]}`,
+		"unknown key":         `{"protected_paths":[{"match":".env*","excpet":[".env.example"]}]}`,
+		"empty match":         `{"protected_paths":[{"match":""}]}`,
+		"match is not text":   `{"protected_paths":[{"match":5}]}`,
+		"except is not list":  `{"protected_paths":[{"match":".env*","except":".env.example"}]}`,
+		"null exception list": `{"ask_paths":[{"match":"ci/*","except":null}]}`,
+		"empty exception":     `{"protected_paths":[{"match":".env*","except":[""]}]}`,
+		"invalid ask entry":   `{"ask_paths":[{"match":"ci/*","unless":["ci/README.md"]}]}`,
+		"valid next to bad":   `{"protected_paths":["secrets/*",{"match":".env*"},{"match":null}]}`,
 	}
 	for name, cfg := range invalid {
 		expectOnBothGuards(t, name, cfg, LevelBlock, nil)

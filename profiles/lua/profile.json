@@ -1,5 +1,6 @@
 {
   "name": "lua",
+  "verifier": { "ask_paths": [".busted", "*/.busted"] },
   "claims": {
     ".lua": { "mode": "ast", "ast_lang": "lua", "markers": ["--"] },
     ".luacheckrc": { "mode": "line", "markers": ["--"] }

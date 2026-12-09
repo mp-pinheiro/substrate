@@ -75,6 +75,8 @@ done
 out=$("$T/.substrate/audit.sh" 2>&1) || fail "shared oracle failed the audit: $out"
 [ "$(grep -c '\[ok\] shared claim' <<< "$out")" -eq 2 ] || fail "shared oracle not reported for both plans: $out"
 [ "$(wc -l < "$AUDIT_RUNS")" -eq 1 ] || fail "an oracle listed by two plans must run once per audit"
+
+printf 'audit-test: 6 cases green\n'
 rm "$T/.pi/plans/shared-a.md" "$T/.pi/plans/shared-b.md"
 
 plan_case() {

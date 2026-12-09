@@ -1,5 +1,10 @@
 {
   "name": "typescript",
+  "verifier": {
+    "ask_paths": ["jest.config.*", "*/jest.config.*", "vitest.config.*", "*/vitest.config.*", "vitest.workspace.*", "*/vitest.workspace.*", "playwright.config.*", "*/playwright.config.*", "cypress.config.*", "*/cypress.config.*"],
+    "runner": "javascript",
+    "test_files": ["*.test.[jt]s", "*.test.[jt]sx", "*.test.[cm][jt]s", "*.spec.[jt]s", "*.spec.[jt]sx", "*.spec.[cm][jt]s", "__tests__/*.[jt]s", "*/__tests__/*.[jt]s", "__tests__/*.[jt]sx", "*/__tests__/*.[jt]sx"]
+  },
   "claims": {
     ".ts": { "mode": "ast", "ast_lang": "typescript", "markers": ["//"], "block": [["/*", "*/"]] },
     ".tsx": { "mode": "ast", "ast_lang": "tsx", "markers": ["//"], "block": [["/*", "*/"]] },

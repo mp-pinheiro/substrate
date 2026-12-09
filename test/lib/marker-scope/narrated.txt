@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+printf 'ready\n'
+# fetch the user record gate:allow-direct-install
+printf '%s\n' 'gate:allow-comment' # fetch the user record

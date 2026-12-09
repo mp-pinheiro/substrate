@@ -18,12 +18,13 @@ type Preflight struct {
 }
 
 type PreflightFlags struct {
-	UpdateBaseline   bool
-	TightenBaseline  bool
-	AcceptRegression bool
-	AcceptKeys       string
-	AcceptReason     string
-	JSON             bool
+	UpdateBaseline    bool
+	TightenBaseline   bool
+	AcceptRegression  bool
+	AcceptKeys        string
+	AcceptReason      string
+	JSON              bool
+	nativeSkipMetrics map[string]MetricRecord
 }
 
 func ResolveRoots() (subDir, repoRoot string, err error) {

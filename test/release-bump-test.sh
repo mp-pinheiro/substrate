@@ -48,6 +48,9 @@ SH
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cp "$root/VERSION" "$root/.substrate/VERSION"
 cp "$root/engine.json" "$root/.substrate/engine.json"
+if [[ " $* " == *' --accept-baseline '* ]]; then
+    printf '{"metrics":{"skipped-tests:adopted":1}}\n' > "$root/substrate-baseline.json"
+fi
 [ "${FAIL_UPDATE:-0}" = 0 ] || exit 1
 SH
     chmod +x "$root/bin/substrate"
@@ -91,6 +94,20 @@ new_repo "$repo" 0.3.0 jj
 PATH="$repo/fake-bin:$PATH" PIN_VERSION=0.3.1 "$repo/core/release-bump.sh" patch > "$WORK/jj.out" 2>&1 || fail "jj bump failed: $(cat "$WORK/jj.out")"
 assert_released "$repo" 0.3.1
 [ "$(jj -R "$repo" log -r @ --no-graph -T empty)" = true ] || fail "jj bump left the working copy dirty"
+
+repo="$WORK/adopt"
+new_repo "$repo" 0.4.7
+PATH="$repo/fake-bin:$PATH" PIN_VERSION=1.0.0 FAIL_UPDATE=1 "$repo/core/release-bump.sh" major --accept-baseline > "$WORK/adopt.out" 2>&1 && fail "failed verifier adoption published a version"
+[ ! -e "$repo/substrate-baseline.json" ] || fail "failed adoption left a new baseline"
+printf '{"metrics":{"kept":2}}\n' > "$repo/substrate-baseline.json"
+git -C "$repo" add substrate-baseline.json
+git -C "$repo" commit -qm 'test: existing baseline'
+PATH="$repo/fake-bin:$PATH" PIN_VERSION=1.0.0 FAIL_UPDATE=1 "$repo/core/release-bump.sh" major --accept-baseline > "$WORK/adopt.out" 2>&1 && fail "failed adoption with an existing baseline published a version"
+jq -e '.metrics.kept == 2' "$repo/substrate-baseline.json" >/dev/null || fail "failed adoption replaced the old baseline"
+PATH="$repo/fake-bin:$PATH" PIN_VERSION=1.0.0 "$repo/core/release-bump.sh" major --accept-baseline > "$WORK/adopt.out" 2>&1 || fail "explicit adoption failed: $(cat "$WORK/adopt.out")"
+assert_released "$repo" 1.0.0
+jq -e '.metrics["skipped-tests:adopted"] == 1' "$repo/substrate-baseline.json" >/dev/null || fail 'major bump omitted explicit adoption'
+PATH="$repo/fake-bin:$PATH" "$repo/core/release-bump.sh" patch --accept-baseline > "$WORK/adopt.out" 2>&1 && fail 'a patch release accepted the initial verifier adoption flag'
 
 repo="$WORK/dirty"
 new_repo "$repo" 0.5.0

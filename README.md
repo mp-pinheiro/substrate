@@ -57,6 +57,10 @@ Stable releases are tagged `vX.Y.Z`. Nightlies are pre-releases cut at 07:00 UTC
 
 Maintainers cut a stable release with `just bump major|minor|patch` from a clean working copy on `main`. The command updates `VERSION`, rebuilds and repins the engine, re-vendors the kit in one guarded operation, commits the result as `chore(release): vX.Y.Z`, and pushes `main` through the gated push. Landing that version change on Forgejo `main` starts the stable release workflow; publication waits for the gate status on the same revision. The workflow publishes neither from a red gate nor from an unbumped revision.
 
+`just rehearse` builds 1.0.0 in a temporary checkout, gates it, upgrades and rolls back a scratch consumer, and compares the candidate harness with the released 0.4.7 engine. It creates no release. Keep development builds off the `PATH` used by other repositories. If the installed commands point into a checkout, run new builds in a separate checkout with a private `HOME` and `--repo-only`. The [1.0 upgrade notes](docs/upgrading-to-1.0.md) include the read-only preview and rollback commands.
+
+The first major bump can adopt the kit's existing test skips with `just bump major --accept-baseline`. Review the per-file counts from the rehearsal first. This option initializes missing verifier counts once; it cannot raise a reviewed ceiling.
+
 ```sh
 go install github.com/mp-pinheiro/substrate/cmd/substrate@latest                  # newest stable
 go install github.com/mp-pinheiro/substrate/cmd/substrate@v0.2.0-nightly.20260920 # a nightly

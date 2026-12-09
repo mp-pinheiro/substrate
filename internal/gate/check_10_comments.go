@@ -10,6 +10,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 func check10Comments(ctx context.Context, inv []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
@@ -58,6 +59,7 @@ func check10Comments(ctx context.Context, inv []string, claims []byte, env map[s
 	_, statErr := os.Stat(paths.BaselinePath)
 	hasBaseline := statErr == nil
 	scanner := comments.NewScanner(cfg)
+	scanner.Scoped = kitver.Major(repoRoot) >= 1
 
 	var findings []string
 	var metrics []MetricRecord
@@ -86,7 +88,9 @@ func check10Comments(ctx context.Context, inv []string, claims []byte, env map[s
 	if len(findings) > 0 {
 		sort.Strings(findings)
 		findings = append(findings, "comment gate: remove the flagged comments or encode the fact in names/structure.")
-		findings = append(findings, "A rare keeper may stay: append \"gate:allow-comment\" to the line.")
+		if !scanner.Scoped {
+			findings = append(findings, "A rare keeper may stay: append \"gate:allow-comment\" to the line.")
+		}
 		return 1, metrics, strings.Join(findings, "\n"), nil
 	}
 

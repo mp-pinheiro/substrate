@@ -1,5 +1,6 @@
 {
   "name": "go",
+  "verifier": { "runner": "go", "test_files": ["*_test.go"] },
   "claims": {
     ".go": { "mode": "ast", "ast_lang": "go", "markers": ["//"], "block": [["/*", "*/"]] },
     ".mod": { "mode": "line", "markers": ["//"] },

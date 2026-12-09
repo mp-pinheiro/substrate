@@ -15,6 +15,8 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -82,14 +84,16 @@ func appendCacheLines(path string, entries []string) {
 	}
 }
 
-func renderRatchetFindings(rel string, r comments.RatchetResult) string {
+func renderRatchetFindings(rel string, r comments.RatchetResult, scoped bool) string {
 	var b strings.Builder
 	for _, f := range r.Findings {
 		b.WriteString(f.String())
 		b.WriteString("\n")
 	}
 	b.WriteString("\ncomment gate: remove the flagged comments or encode the fact in names/structure.\n")
-	b.WriteString("A rare, genuinely non-obvious fact may stay: append \"gate:allow-comment\" to the line.\n")
+	if !scoped {
+		b.WriteString("A rare, genuinely non-obvious fact may stay: append \"gate:allow-comment\" to the line.\n")
+	}
 	fmt.Fprintf(&b, "comment ratchet: %s has %d finding(s), grandfathered allowance is %d.\n", rel, r.Count, r.Allowance)
 	return b.String()
 }
@@ -161,6 +165,9 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 	major := scanKitMajor(ctx, repo, paths.RepoRoot, changes)
 	governed := ""
 	if major >= 1 && cfg.PathRulesValid(major) {
+		if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
+			return failVerifierPolicy(err)
+		}
 		governed = deletedProtected(repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, parseScanCall(payload), changes)
 	}
 
@@ -197,8 +204,12 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 		baseline = nil
 	}
 	scanner := comments.NewScanner(cfg)
+	scanner.Scoped = major >= 1
 
 	cachePath := scanCachePath(paths.RepoRoot, paths.BaselinePath, paths.ConfigPath)
+	if scanner.Scoped {
+		cachePath += "-scoped"
+	}
 	cacheLines := readCacheLines(cachePath)
 	if len(cacheLines) > 4096 {
 		cacheLines = map[string]bool{}
@@ -239,7 +250,7 @@ func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
 			continue
 		}
 		if result.Blocked {
-			report.WriteString(renderRatchetFindings(path, result))
+			report.WriteString(renderRatchetFindings(path, result, scanner.Scoped))
 			continue
 		}
 		newEntries = append(newEntries, key)
@@ -290,6 +301,7 @@ func dispatchCommentRatchet(ctx context.Context, e env, args []string) int {
 		baseline = nil
 	}
 	scanner := comments.NewScanner(cfg)
+	scanner.Scoped = kitver.Major(e.repoRoot) >= 1
 
 	result, ratchetErr := comments.Ratchet(ctx, scanner, lm, baseline, e.repoRoot, file)
 	if ratchetErr != nil {
@@ -303,7 +315,7 @@ func dispatchCommentRatchet(ctx context.Context, e env, args []string) int {
 		return 1
 	}
 	if result.Blocked {
-		writeResult([]byte(renderRatchetFindings(file, result)), nil)
+		writeResult([]byte(renderRatchetFindings(file, result, scanner.Scoped)), nil)
 		return 1
 	}
 	return 0

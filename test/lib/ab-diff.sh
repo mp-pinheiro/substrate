@@ -213,6 +213,10 @@ ab_fail() {
     return 1
 }
 
+ab_compare() {
+    diff -ru "$1" "$2"
+}
+
 ab_end() {
     local expected="$AB_EXPECTED_ROOT/$AB_SCENARIO" reason="" ab_diverged_ok=0
     declare -F ab_known_divergence_reason >/dev/null 2>&1 \
@@ -226,7 +230,7 @@ ab_end() {
         fi
     elif [ ! -d "$expected" ]; then
         ab_fail "no recording at $expected — capture it: AB_MODE=capture bash test/$AB_SUITE-test.sh"
-    elif diff -ru "$expected" "$AB_LIVE"; then
+    elif ab_compare "$expected" "$AB_LIVE"; then
         if [ -n "$reason" ]; then
             ab_fail "registered as a known divergence but the legs now AGREE — remove it from the registry"
         else

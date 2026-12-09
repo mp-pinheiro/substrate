@@ -1,23 +1,29 @@
 package hook
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 )
 
 const msgNoDecision = "blocked: policy returned no decision level\n"
 
 func buildInput(payload []byte, cmdPaths ...string) (policy.Input, bool) {
-	in := policy.Input{Raw: payload}
 	v, decodeFailed := decodePayload(payload)
 	if decodeFailed {
-		return in, true
+		return policy.Input{Raw: payload}, true
 	}
+	return decodedInput(payload, v, cmdPaths...)
+}
+
+func decodedInput(payload []byte, v canonjson.Value, cmdPaths ...string) (policy.Input, bool) {
+	in := policy.Input{Raw: payload}
 	if len(cmdPaths) > 0 {
 		cmd, failed := jqAlt(v, cmdPaths...)
 		if failed {
@@ -84,28 +90,51 @@ func preToolUseOutput(doc *canonjson.Object) (stdout, stderr []byte, code int) {
 	return append(body, '\n'), nil, 0
 }
 
-func pathInput(e env, stdin io.Reader) (policy.Input, *config.Config) {
+func pathInput(e env, stdin io.Reader) (policy.Input, *config.Config, error) {
 	payload, _ := io.ReadAll(stdin)
-	in, _ := buildInput(payload)
-	if in.FilePath == "" {
-		return in, nil
+	v, failed := decodePayload(payload)
+	if failed {
+		return policy.Input{}, nil, nil
 	}
-	cfg, _ := config.LoadConfig(e.paths().ConfigPath)
-	return in, cfg
+	in, _ := decodedInput(payload, v)
+	tool, _ := jqAlt(v, "tool_name")
+	if tool == "NotebookEdit" && in.FilePath == "" {
+		in.FilePath, _ = jqAlt(v, "tool_input.notebook_path")
+	}
+	if in.FilePath == "" {
+		return in, nil, nil
+	}
+	paths := e.paths()
+	major := kitver.Major(paths.RepoRoot)
+	if major < 1 && (tool == "MultiEdit" || tool == "NotebookEdit") {
+		in.FilePath = ""
+		return in, nil, nil
+	}
+	cfg, _ := config.LoadConfig(paths.ConfigPath)
+	if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
+		return in, cfg, fmt.Errorf("evaluate write policy: %w", err)
+	}
+	return in, cfg, nil
 }
 
 func dispatchProtectPaths(e env, stdin io.Reader) int {
-	in, cfg := pathInput(e, stdin)
+	in, cfg, err := pathInput(e, stdin)
 	if in.FilePath == "" {
 		return 0
+	}
+	if err != nil {
+		return failVerifierPolicy(err)
 	}
 	return render(in, policy.ProtectPaths(in, cfg, e.repoRoot))
 }
 
 func dispatchCheckHard(e env, stdin io.Reader) int {
-	in, cfg := pathInput(e, stdin)
+	in, cfg, err := pathInput(e, stdin)
 	if in.FilePath == "" {
 		return 0
+	}
+	if err != nil {
+		return failVerifierPolicy(err)
 	}
 	d := policy.CheckpointDecision(in.FilePath, cfg)
 	switch d.Level {
@@ -129,20 +158,28 @@ func dispatchProtectCommand(e env, stdin io.Reader) int {
 		return 0
 	}
 	in.RepoRoot = e.repoRoot
-	cfgPath := e.paths().ConfigPath
-	info, statErr := os.Stat(cfgPath)
+	paths := e.paths()
+	info, statErr := os.Stat(paths.ConfigPath)
 	present := statErr == nil && !info.IsDir()
 	var cfg *config.Config
 	corrupt := false
 	if present {
-		loaded, loadErr := config.LoadConfig(cfgPath)
+		loaded, loadErr := config.LoadConfig(paths.ConfigPath)
 		if loadErr != nil {
 			corrupt = true
 		} else {
 			cfg = loaded
+			if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, kitver.Major(e.repoRoot)); err != nil {
+				return failVerifierPolicy(err)
+			}
 		}
 	}
 	return render(in, policy.ProtectCommand(in, cfg, present, corrupt))
+}
+
+func failVerifierPolicy(err error) int {
+	fmt.Fprintf(os.Stderr, "blocked: %v\n", err)
+	return 2
 }
 
 func dispatchEnforceJJ(e env, stdin io.Reader) int {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/policy"
@@ -94,6 +95,10 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 	}
 	cfg, err := config.LoadConfig(filepath.Join(repoRoot, "substrate.json"))
 	if err != nil {
+		logx.Err().Line("checkpoint blocked: %v", err)
+		return ExitPreflight
+	}
+	if err := policy.ConfigureVerifier(cfg, filepath.Join(repoRoot, ".substrate"), kitver.Major(repoRoot)); err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
 	}

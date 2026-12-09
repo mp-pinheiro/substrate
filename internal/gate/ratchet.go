@@ -84,7 +84,7 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 
 	var worse, tolerated []string
 	for name, cur := range currentMetrics {
-		if name == "max_file_lines" {
+		if _, owned := flags.nativeSkipMetrics[name]; name == "max_file_lines" || owned {
 			continue
 		}
 		dir := currentDir[name]
@@ -145,7 +145,7 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 
 	var better int
 	for name := range baseMetrics {
-		if name == "max_file_lines" {
+		if _, owned := flags.nativeSkipMetrics[name]; name == "max_file_lines" || owned {
 			continue
 		}
 		dir := currentDir[name]
@@ -173,6 +173,9 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 
 	var budgetWarn []string
 	for name, cur := range currentMetrics {
+		if _, owned := flags.nativeSkipMetrics[name]; owned {
+			continue
+		}
 		budget, ok := budgets[name]
 		if !ok || budget <= 0 {
 			continue

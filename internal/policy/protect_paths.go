@@ -150,5 +150,8 @@ func askRule(name string, cfg *config.Config) (Decision, bool) {
 	if cfg.Asks(name) {
 		return ask("%s is listed in substrate.json ask_paths. Approve only after reviewing the change; the checkpoint leaves it for you to commit.", name), true
 	}
+	if cfg.VerifierAsks != nil && cfg.VerifierAsks(name) {
+		return ask("%s is verifier configuration declared by a Substrate profile. Approve only after reviewing the change; the checkpoint leaves it for you to commit.", name), true
+	}
 	return allow(), false
 }

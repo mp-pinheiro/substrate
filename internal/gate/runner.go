@@ -153,13 +153,14 @@ func Run(ctx context.Context, args []string, version string) int {
 	fmt.Printf("[+] substrate gate: %s (%d checks)\n", repoRoot, len(specs))
 
 	ctxRun := RunContext{
-		SubDir:    subDir,
-		RepoRoot:  repoRoot,
-		Config:    configPath,
-		Langmap:   langmapPath,
-		Baseline:  baselinePath,
-		Inventory: inventory,
-		Claims:    claims,
+		SubDir:            subDir,
+		RepoRoot:          repoRoot,
+		Config:            configPath,
+		Langmap:           langmapPath,
+		Baseline:          baselinePath,
+		Inventory:         inventory,
+		Claims:            claims,
+		adoptSkippedTests: flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression && os.Getenv("SUBSTRATE_FILE_LIST") == "",
 	}
 
 	claimsData, err := os.ReadFile(claims)
@@ -175,13 +176,25 @@ func Run(ctx context.Context, args []string, version string) int {
 	metricsFile, err := os.CreateTemp("", "substrate-metrics-*")
 	if err == nil {
 		metricsPath := metricsFile.Name()
+		for _, result := range ctxRun.Results {
+			if result.Name == skippedTestsCheck && len(result.Metrics) > 0 {
+				flags.nativeSkipMetrics = make(map[string]MetricRecord, len(result.Metrics))
+				for _, record := range result.Metrics {
+					flags.nativeSkipMetrics[record.Name] = record
+				}
+				break
+			}
+		}
 		allMetrics, _ := CollectAllMetrics(ctxRun.Results, ctxRun.RunDir)
 		for _, m := range allMetrics {
+			if record, owned := flags.nativeSkipMetrics[m.Name]; owned {
+				m = record
+			}
 			dir := m.Dir
 			if dir == "" {
 				dir = "lo"
 			}
-			fmt.Fprintf(metricsFile, `{"name":"%s","value":%s,"dir":"%s"}`+"\n", m.Name, string(m.RawValue), dir)
+			fmt.Fprintf(metricsFile, `{"name":%q,"value":%s,"dir":"%s"}`+"\n", m.Name, string(m.RawValue), dir)
 		}
 		metricsFile.Close()
 
@@ -227,7 +240,7 @@ func listChecks(repoRoot, subDir string) int {
 	}
 	for _, s := range specs {
 		kind := "[bash]"
-		if _, ok := NativeRuns[s.Name]; ok {
+		if s.Path == "" {
 			kind = "[native]"
 		}
 		fmt.Printf("%s %s\n", kind, s.Name)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 )
 
@@ -104,6 +105,9 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 	current := e.snapshot(ctx)
 	decision := evaluateStop(state, current, stopHookActive(payload), e.foreignClaims(session, current))
 	cfg, _ := config.LoadConfig(e.paths.ConfigPath)
+	if err := policy.ConfigureVerifier(cfg, e.paths.SubstrateDir, kitver.Major(e.paths.RepoRoot)); err != nil {
+		return stopSystemMessage(fmt.Sprintf("[substrate — hand to user] %v", err))
+	}
 	uncommittable := 0
 	var handoff []string
 	for _, path := range decision.Pending {

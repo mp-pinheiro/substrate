@@ -13,19 +13,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 type RunContext struct {
-	SubDir    string
-	RepoRoot  string
-	Config    string
-	Langmap   string
-	Baseline  string
-	Inventory string
-	Claims    string
-	RunDir    string
-	Results   []CheckResult
-	Failures  int
+	SubDir            string
+	RepoRoot          string
+	Config            string
+	Langmap           string
+	Baseline          string
+	Inventory         string
+	Claims            string
+	RunDir            string
+	Results           []CheckResult
+	Failures          int
+	adoptSkippedTests bool
 }
 
 type checkSpec struct {
@@ -36,7 +39,11 @@ type checkSpec struct {
 func DiscoverChecks(repoRoot, subDir string) ([]checkSpec, error) {
 	seen := make(map[string]bool)
 	var specs []checkSpec
+	verifierEnabled := kitver.Major(repoRoot) >= 1
 	for name := range NativeRuns {
+		if name == skippedTestsCheck && !verifierEnabled {
+			continue
+		}
 		seen[name] = true
 		specs = append(specs, checkSpec{Name: name})
 	}
@@ -118,9 +125,11 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 	}
 	ctx.RunDir = runDir
 
-	nativeNames := make([]string, 0, len(NativeRuns))
-	for name := range NativeRuns {
-		nativeNames = append(nativeNames, name)
+	nativeNames := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		if spec.Path == "" {
+			nativeNames = append(nativeNames, spec.Name)
+		}
 	}
 	sort.Strings(nativeNames)
 
@@ -206,8 +215,12 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 // runCheck runs one check (native or bash subprocess), returning its result
 // without duration. Each call writes its own output/metrics files.
 func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunContext) CheckResult {
-	if runFn, ok := NativeRuns[spec.Name]; ok {
-		inv, _ := readInventory(ctx.Inventory)
+	if spec.Path == "" {
+		runFn := NativeRuns[spec.Name]
+		inv, err := readInventory(ctx.Inventory)
+		if err != nil && spec.Name == skippedTestsCheck {
+			return CheckResult{Name: spec.Name, RC: 3, Output: err.Error()}
+		}
 		envMap := make(map[string]string)
 		for _, e := range baseEnv {
 			k, v := splitEq(e)
@@ -215,13 +228,21 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 		}
 		envMap["SUBSTRATE_CHECK_NAME"] = spec.Name
 		metricsPath := filepath.Join(ctx.RunDir, spec.Name+".metrics")
-		os.WriteFile(metricsPath, nil, 0644)
-		envMap["METRICS"] = metricsPath
+		if spec.Name != skippedTestsCheck {
+			os.WriteFile(metricsPath, nil, 0644)
+			envMap["METRICS"] = metricsPath
+		}
+		if spec.Name == skippedTestsCheck && ctx.adoptSkippedTests {
+			envMap["SUBSTRATE_ADOPT_SKIPPED_TESTS"] = "1"
+		}
 
 		rc, metrics, out, runErr := runFn(context.Background(), inv, claimsData, envMap)
 		if runErr != nil {
 			rc = 3
 			out = runErr.Error()
+		}
+		if spec.Name == skippedTestsCheck {
+			return CheckResult{Name: spec.Name, RC: rc, Output: out, Metrics: metrics}
 		}
 		var buf strings.Builder
 		for _, m := range metrics {
@@ -298,6 +319,10 @@ func readInventory(path string) ([]string, error) {
 func CollectAllMetrics(results []CheckResult, runDir string) ([]MetricRecord, error) {
 	var all []MetricRecord
 	for _, r := range results {
+		if r.Metrics != nil {
+			all = append(all, r.Metrics...)
+			continue
+		}
 		metricsPath := filepath.Join(runDir, r.Name+".metrics")
 		data, err := os.ReadFile(metricsPath)
 		if err != nil {

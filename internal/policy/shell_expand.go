@@ -349,6 +349,9 @@ func (j *judge) classifyRel(rel string, own, dir bool) *finding {
 			if j.cfg.Asks(probe) {
 				return &finding{level: LevelAsk, path: rel, label: "ask_paths"}
 			}
+			if j.cfg.VerifierAsks != nil && j.cfg.VerifierAsks(probe) {
+				return &finding{level: LevelAsk, path: rel, label: "verifier configuration"}
+			}
 		}
 	}
 	return nil

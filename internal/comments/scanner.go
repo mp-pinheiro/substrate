@@ -14,6 +14,7 @@ import (
 )
 
 type Scanner struct {
+	Scoped      bool
 	cfg         *config.Config
 	sgArgs      []string
 	allowTagsRe *regexp.Regexp
@@ -131,7 +132,7 @@ func bundleFor(cache map[string]*regexBundle, markers []string) (*regexBundle, e
 	return b, nil
 }
 
-func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet map[string]map[int]bool, bundles map[string]*regexBundle) ([]Finding, error) {
+func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet map[string]map[int]string, bundles map[string]*regexBundle) ([]Finding, error) {
 	if entry.Mode == "exempt" {
 		return nil, nil
 	}
@@ -143,20 +144,26 @@ func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet 
 	if err != nil {
 		return nil, fmt.Errorf("comments: read %s: %w", path, err)
 	}
+	return scanLines(name, entry, splitBashLines(content), astSet[path], bundle, s.allowTagsRe, s.Scoped, 0), nil
+}
+
+func scanLines(name string, entry config.LangEntry, lines []string, fileComments map[int]string, bundle *regexBundle, tags *regexp.Regexp, scoped bool, without int) []Finding {
 
 	var lm *lmState
 	if entry.Mode != "ast" {
 		lm = newLMState(entry)
 	}
-	fileComments := astSet[path]
 
 	st := &scanState{}
 	var findings []Finding
-	for i, line := range splitBashLines(content) {
+	for i, line := range lines {
 		lineno := i + 1
-		comment, fromBlock := extractComment(entry.Mode, line, lineno, fileComments, lm)
+		comment, fromBlock := extractComment(entry.Mode, line, lineno, fileComments, lm, scoped)
+		if lineno == without {
+			comment = markerRe.ReplaceAllStringFunc(comment, removeCommentMarker)
+		}
 
-		if comment != "" && isExempt(comment, s.allowTagsRe) {
+		if comment != "" && isExempt(comment, tags, scoped) {
 			st.proseRun = 0
 			st.prevFullline = true
 			continue
@@ -178,12 +185,15 @@ func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet 
 		findings = updateProseRun(st, findings, name, lineno, fullline, comment)
 		st.prevFullline = fullline
 	}
-	return findings, nil
+	return findings
 }
 
-func extractComment(mode, line string, lineno int, fileComments map[int]bool, lm *lmState) (string, bool) {
+func extractComment(mode, line string, lineno int, fileComments map[int]string, lm *lmState, scoped bool) (string, bool) {
 	if mode == "ast" {
-		if fileComments[lineno] {
+		if text, ok := fileComments[lineno]; ok {
+			if scoped && strings.Contains(line, "gate:allow-") {
+				return text, false
+			}
 			return line, false
 		}
 		return "", false

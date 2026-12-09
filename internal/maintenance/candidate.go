@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -249,6 +250,13 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 		} else if c.Checkpoint {
 			fmt.Fprintf(os.Stderr, "maintenance blocked: initial debt requires --accept-baseline\n")
 			return fmt.Errorf("gate candidate: initial debt requires --accept-baseline")
+		}
+	} else if c.AcceptBaseline && kitver.Major(candidateDir) >= 1 {
+		out, err := runGate("--update-baseline")
+		combined = append(combined, out...)
+		if err != nil {
+			_ = os.WriteFile(output, combined, 0644)
+			return fmt.Errorf("gate candidate: adopt verifier baseline: %w", err)
 		}
 	}
 

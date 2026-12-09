@@ -45,6 +45,11 @@ func Run(args []string, version string) int {
 		return hook.Dispatch(context.Background(), args[1], args[2:], os.Stdin)
 	case "gate":
 		return gate.Run(context.Background(), args[1:], version)
+	case "markers":
+		if err := gate.RunMarkers(context.Background(), os.Stdout); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "checkpoint":
 		rc := transaction.RunCheckpoint(context.Background(), args[1:])
 		if rc == transaction.ExitPreflight {
@@ -60,6 +65,14 @@ func Run(args []string, version string) int {
 	case "maintenance":
 		if len(args) > 1 {
 			switch args[1] {
+			case "upgrade-preview":
+				if len(args) != 3 {
+					return fail(fmt.Errorf("usage: substrate-engine maintenance upgrade-preview <candidate kit directory>"))
+				}
+				if err := gate.UpgradePreview(context.Background(), args[2], os.Stdout); err != nil {
+					return fail(err)
+				}
+				return 0
 			case "verify-transition":
 				if len(args) < 5 {
 					fmt.Fprintf(os.Stderr, "usage: substrate-engine maintenance verify-transition <from> <to> <fingerprint>\n")
@@ -100,7 +113,7 @@ func Run(args []string, version string) int {
 		}
 		return rc
 	case "capabilities":
-		caps := []string{"capabilities", "checkpoint", "gate", "gitleaks-deep-key", "hook", "maintenance", "pin", "receipt", "restructure", "version"}
+		caps := []string{"capabilities", "checkpoint", "gate", "gitleaks-deep-key", "hook", "maintenance", "markers", "pin", "receipt", "restructure", "version"}
 		sort.Strings(caps)
 		for _, c := range caps {
 			if _, err := fmt.Fprintf(os.Stdout, "%s\n", c); err != nil {

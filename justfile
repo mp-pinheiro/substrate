@@ -9,8 +9,11 @@ battery *ARGS:
 engine:
     go build -trimpath -buildvcs=false -ldflags "-X main.version=$(cat VERSION)" -o build/substrate-engine ./cmd/substrate-engine
 
-bump level:
-    core/release-bump.sh "{{ level }}"
+bump level adopt='':
+    core/release-bump.sh "{{ level }}" "{{ adopt }}"
+
+rehearse:
+    bash test/release-rehearsal-test.sh
 
 cli:
     go build -trimpath -buildvcs=false -ldflags "-X main.version=$(cat VERSION)" -o build/substrate ./cmd/substrate

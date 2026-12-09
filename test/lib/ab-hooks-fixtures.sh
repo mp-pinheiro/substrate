@@ -1,4 +1,103 @@
 #!/usr/bin/env bash
+STUB_PUSH_GATE='gate red: 60-shellcheck.sh'
+
+# Written here rather than copied — `substrate init` seeds protected_paths
+# and contracts empty, which would make those guard branches vacuous.
+write_fixture_config() {
+    cat > "$1" <<'JSON'
+{
+  "version": 1,
+  "profiles": ["base"],
+  "inventory": "auto",
+  "unscanned": ["*.md", "**/*.md", ".substrate/**", ".omp/**"],
+  "protected_paths": ["secrets/**", "*.pem"],
+  "contracts": [{"name": "api", "regen": "make api", "paths": ["generated/api"]}],
+  "comment": { "allow_tags": ["SAFETY:", "WHY:", "PERF:", "HACK:"] },
+  "budgets": { "max_file_lines": 500 },
+  "duplication": { "min_tokens": 35 },
+  "checks": { "disabled": [] }
+}
+JSON
+}
+
+seed_flavour_template() {
+    local dir="$1" vcs="$2"
+    mkdir -p "$dir" || return 1
+    cp -R "$TEMPLATE/.substrate" "$dir/.substrate" || return 1
+    write_fixture_config "$dir/substrate.json" || return 1
+    printf 'seed\n' > "$dir/README.md" || return 1
+    printf 'printf "owned\\n"\n' > "$dir/owned.sh" || return 1
+    printf '{\n  "metrics": {},\n  "direction": {}\n}\n' > "$dir/substrate-baseline.json" || return 1
+    (
+        cd "$dir" || exit 9
+        git init -q --initial-branch=main || exit 9
+        git config user.email substrate@localhost || exit 9
+        git config user.name substrate || exit 9
+        if [ "$vcs" = jj ]; then
+            jj git init --colocate . || exit 9
+            jj commit -m 'chore: seed hook fixture' || exit 9
+        else
+            git add -A || exit 9
+            git commit -qm 'chore: seed hook fixture' || exit 9
+        fi
+    ) >/dev/null 2>&1
+}
+seed_repo() {
+    local repo="$1" vcs="${2:-jj}" template="$TEMPLATE_JJ"
+    [ "$vcs" = jj ] || template="$TEMPLATE_GIT"
+    cp -R "$template" "$repo"
+}
+
+stub_push_gate() {
+    cat > "$1/.substrate/push-gate.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "$STUB_PUSH_GATE"
+exit "\${AB_PUSH_GATE_EXIT:-1}"
+SH
+    chmod +x "$1/.substrate/push-gate.sh"
+}
+
+stub_checkpoint() {
+    local real="${SUBSTRATE_ENGINE_BIN:-$(command -v substrate-engine)}"
+    local wrapper="$AB_SCENARIO_DIR/engine-wrapper"
+    cat > "$wrapper" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = checkpoint ]; then
+    printf '%s\n' '{"commit":"fedcba9876543210fedcba9876543210fedcba98","status":"passed"}'
+    exit 0
+fi
+exec '$real' "\$@"
+EOF
+    chmod +x "$wrapper"
+    ab_env "SUBSTRATE_ENGINE_BIN=$wrapper"
+}
+
+ab_hook_scenario() {
+    local name="$1" script="$2" payload="$3" vcs="$4" prepare="$5" identity
+    shift 5
+    local repo session=ab-hooks-session
+    ab_begin "$name" || return 1
+    repo="$AB_SCENARIO_DIR/repo"
+    if ! seed_repo "$repo" "$vcs"; then
+        ab_fail "seed failed"
+        ab_end
+        return 1
+    fi
+    if [ -n "$prepare" ] && ! "$prepare" "$repo" "$session"; then
+        ab_fail "prepare $prepare failed"
+        ab_end
+        return 1
+    fi
+    ab_mask "$repo" '<REPO>'
+    ab_mask "$T" '<TMP>'
+    ab_mask "$session" '<SESSION>'
+    ab_watch .git/substrate/agent-sessions
+    payload="${payload//__SESSION__/$session}"
+    identity="${script##*/}"; identity="${identity%.sh}"
+    run_hook "$repo" "$payload" "$identity" "$@"
+    ab_end
+}
+
 prepare_none() { :; }
 
 prepare_corrupt_config() {

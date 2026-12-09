@@ -24,6 +24,7 @@ type Config struct {
 	Unscanned      []string
 	ProtectedPaths []string
 	AskPaths       []string
+	VerifierAsks   func(string) bool
 	ProtectedRules []PathRule
 	AskRules       []PathRule
 	Contracts      []Contract
