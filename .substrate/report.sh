@@ -108,6 +108,33 @@ report_raised_ceilings() {
     printf '\nPaying a raised ceiling back removes its row. Refuse the next raise while it stands.\n'
 }
 
+report_markers() {
+    local rows total unused version major
+    IFS= read -r version < "$REPO_ROOT/.substrate/VERSION" || return 0
+    major=${version%%.*}
+    [[ "$major" =~ ^[0-9]+$ ]] && (( 10#$major >= 1 )) || return 0
+    printf '\n## Suppression markers\n\n'
+    if ! rows=$("${SUBSTRATE_ENGINE_BIN:-substrate-engine}" markers); then
+        printf 'Status: not scanned. The marker detector failed.\n'
+        return 0
+    fi
+    printf 'An unused marker suppresses no finding on its line. Usage can be checked for comment and skip markers. Other rules own their markers.\n\n'
+    if [ -z "$rows" ]; then
+        printf "No \`gate:allow-*\` markers found.\n"
+        return 0
+    fi
+    total=$(awk 'END { print NR }' <<< "$rows")
+    unused=$(awk -F'\t' '$1 == "unused" { n++ } END { print n + 0 }' <<< "$rows")
+    printf 'Summary: %s markers, %s unused.\n\n' "$total" "$unused"
+    printf '| Marker | Count | Unused |\n'
+    printf '| --- | ---: | ---: |\n'
+    awk -F'\t' '{ n[$3]++; if ($1 == "unused") u[$3]++; if ($1 == "other") local_rule[$3]=1 }
+        END { for (k in n) printf "| `%s` | %d | %s |\n", k, n[k], (local_rule[k] ? "not checked" : u[k] + 0) }' <<< "$rows" | sort
+    [ "$unused" -gt 0 ] || return 0
+    printf '\nUnused markers:\n\n'
+    awk -F'\t' '$1 == "unused" { printf "- `%s` `%s`\n", $2, $3 }' <<< "$rows"
+}
+
 run_report() {
     local generated="${1:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     printf '# Substrate maintenance report\n\n'
@@ -118,6 +145,7 @@ run_report() {
     report_dead_code
     report_ratchet
     report_raised_ceilings
+    report_markers
 }
 
 REPORT="$REPO_ROOT/substrate-report.md"

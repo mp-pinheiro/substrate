@@ -1,5 +1,10 @@
 {
   "name": "python",
+  "verifier": {
+    "ask_paths": ["pytest.ini", "*/pytest.ini", ".pytest.ini", "*/.pytest.ini", "conftest.py", "*/conftest.py"],
+    "runner": "pytest",
+    "test_files": ["test_*.py", "*/test_*.py", "*_test.py"]
+  },
   "claims": {
     ".py": { "mode": "ast", "ast_lang": "python", "markers": ["#"] }
   },

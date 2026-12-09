@@ -25,6 +25,7 @@ declare const Bun: {
 };
 
 declare const process: {
+	argv: string[];
 	cwd(): string;
 	env: Record<string, string | undefined>;
 	pid: number;
@@ -32,7 +33,7 @@ declare const process: {
 };
 
 declare module "node:fs" {
-	export function readFileSync(path: string, encoding: string): string;
+	export function readFileSync(path: string | number, encoding: string): string;
 	export function readFileSync(path: string): Uint8Array;
 	export function lstatSync(path: string): { isSymbolicLink(): boolean };
 	export function statSync(path: string): { isDirectory(): boolean };
@@ -40,6 +41,7 @@ declare module "node:fs" {
 	export function existsSync(path: string): boolean;
 	export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined;
 	export function writeFileSync(path: string, data: string, options?: { mode?: number }): void;
+	export function appendFileSync(path: string, data: string): void;
 	export function renameSync(oldPath: string, newPath: string): void;
 }
 
