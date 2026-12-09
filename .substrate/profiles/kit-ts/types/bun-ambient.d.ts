@@ -22,25 +22,58 @@ declare const Bun: {
 		exited: Promise<number>;
 		kill(): void;
 	};
+	spawnSync(cmd: string[], opts: {
+		cwd: string;
+		env?: Record<string, string | undefined>;
+		stdin: "ignore" | ArrayBufferView;
+		stdout: "pipe";
+		stderr: "pipe";
+	}): {
+		stdout: Uint8Array;
+		stderr: Uint8Array;
+		exitCode: number;
+		success: boolean;
+		signalCode?: string | number;
+	};
+	which(bin: string, opts: { PATH: string; cwd: string }): string | null;
+	Glob: new (pattern: string) => { match(path: string): boolean };
+	YAML: { parse(source: string): unknown };
+	JSONC: { parse(source: string): unknown };
 };
 
 declare const process: {
 	argv: string[];
 	cwd(): string;
 	env: Record<string, string | undefined>;
+	exitCode: number | undefined;
+	exit(code?: number): never;
 	pid: number;
 	kill(pid: number, signal?: string): boolean;
 };
 
+interface ImportMeta {
+	readonly main: boolean;
+}
+
 declare module "node:fs" {
 	export function readFileSync(path: string | number, encoding: string): string;
 	export function readFileSync(path: string): Uint8Array;
-	export function lstatSync(path: string): { isSymbolicLink(): boolean };
+	interface Stats {
+		isDirectory(): boolean;
+		isFile(): boolean;
+		isSymbolicLink(): boolean;
+	}
+	export function lstatSync(path: string): Stats;
+	export function lstatSync(path: string, options: { throwIfNoEntry: false }): Stats | undefined;
+	export function readlinkSync(path: string): string;
 	export function statSync(path: string): { isDirectory(): boolean };
 	export function realpathSync(path: string): string;
 	export function existsSync(path: string): boolean;
 	export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined;
 	export function writeFileSync(path: string, data: string, options?: { mode?: number }): void;
+	export function mkdtempSync(prefix: string): string;
+	export function copyFileSync(source: string, destination: string): void;
+	export function rmSync(path: string, options: { recursive: boolean; force: boolean }): void;
 	export function appendFileSync(path: string, data: string): void;
 	export function renameSync(oldPath: string, newPath: string): void;
 }
@@ -52,6 +85,18 @@ declare module "node:path" {
 	export function dirname(path: string): string;
 	export function basename(path: string): string;
 	export function isAbsolute(path: string): boolean;
+	export const posix: {
+		join: typeof join;
+		dirname: typeof dirname;
+		basename: typeof basename;
+		isAbsolute: typeof isAbsolute;
+		normalize(path: string): string;
+		extname(path: string): string;
+	};
+}
+
+declare module "node:os" {
+	export function tmpdir(): string;
 }
 
 declare module "node:crypto" {

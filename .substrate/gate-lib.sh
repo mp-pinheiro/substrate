@@ -2,9 +2,7 @@
 # inventory iteration, metric emission, and fail-closed helpers.
 # Requires: REPO_ROOT, SUBSTRATE_DIR, CONFIG, LANGMAP, INVENTORY, METRICS exported by the runner.
 
-info()    { printf '\033[0;34m[+]\033[0m %s\n' "$*"; }
-success() { printf '\033[0;32m[ok]\033[0m %s\n' "$*"; }
-warn()    { printf '\033[0;33m[!]\033[0m %s\n' "$*"; }
+source "${BASH_SOURCE[0]%/*}/status.sh"
 
 # infra failure: message, then the fail-closed exit the runner treats as "cannot pass blind"
 die_infra() {
@@ -102,24 +100,42 @@ load_claims() {
 }
 
 scan_target() {
-    claimed "$1" && ! unscanned_match "$1"
-}
-
-# style scanners (comments, duplication, budgets) skip exempt-mode claims —
-# exempt means another tool owns the file's style, not that it may not parse
-scan_source() {
+    local mode entry version
     load_claims
     if [ "$_CLAIMS_STATE" = table ]; then
-        [ -n "${_CLAIM_ENTRY[$1]:-}" ] || return 1
-        unscanned_match "$1" && return 1
-        [ "${_CLAIM_MODE[$1]}" != "exempt" ]
-        return $?
+        mode=${_CLAIM_MODE[$1]:-}
+    else
+        entry=$(lang_entry "$1")
+        [ -n "$entry" ] || return 1
+        mode=$(jq -r '.mode' <<< "$entry") || return 1
     fi
-    local e
-    e=$(lang_entry "$1")
-    [ -n "$e" ] || return 1
-    unscanned_match "$1" && return 1
-    [ "$(jq -r '.mode' <<< "$e")" != "exempt" ]
+    case "$mode" in
+        ast|line|exempt) ;;
+        owned)
+            version=$(<"$SUBSTRATE_DIR/VERSION")
+            version=${version%%.*}
+            case "$version" in ''|*[!0-9]*) return 1 ;; esac
+            [ "$((10#$version))" -ge 1 ] || return 1
+            ;;
+        *) return 1 ;;
+    esac
+    ! unscanned_match "$1"
+}
+
+scan_source() {
+    local mode entry
+    load_claims
+    if [ "$_CLAIMS_STATE" = table ]; then
+        mode=${_CLAIM_MODE[$1]:-}
+    else
+        entry=$(lang_entry "$1")
+        [ -n "$entry" ] || return 1
+        mode=$(jq -r '.mode' <<< "$entry") || return 1
+    fi
+    case "$mode" in
+        ast|line) ! unscanned_match "$1" ;;
+        *) return 1 ;;
+    esac
 }
 
 # profile_files <profile> [ast_lang] [predicate=scan_source] — claimed inventory
@@ -268,17 +284,22 @@ resolve_sg() {
     fi
 }
 
+sg_json() {
+    local rc=0
+    SG_JSON=$("${SG[@]}" "$@") || rc=$?
+    (( rc <= 1 )) || die_infra "ast-grep exited $rc: the gate cannot pass blind"
+    jq -se 'length == 1 and (.[0] | type == "array")' <<< "$SG_JSON" >/dev/null \
+        || die_infra "ast-grep did not return a JSON array: the gate cannot pass blind"
+}
+
 sg_scan() {
     local lang="$1" pattern="$2"; shift 2
-    SG=()
     resolve_sg
-    local out sg_paths=("$@")
+    local sg_paths=("$@")
     protect_dash_paths sg_paths
-    out=$("${SG[@]}" run --lang "$lang" --pattern "$pattern" --json=compact "${sg_paths[@]}")
-    jq -e 'type == "array"' <<< "$out" >/dev/null \
-        || die_infra "ast-grep produced no JSON for pattern '$pattern': the gate cannot pass blind"
-    jq -e 'length > 0' <<< "$out" >/dev/null || return 1
-    jq -c '.[]' <<< "$out"
+    sg_json run --lang "$lang" --pattern "$pattern" --json=compact "${sg_paths[@]}"
+    jq -e 'length > 0' <<< "$SG_JSON" >/dev/null || return 1
+    jq -c '.[]' <<< "$SG_JSON"
 }
 
 cfg_check_json() {

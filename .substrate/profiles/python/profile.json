@@ -28,14 +28,16 @@
     { "src": "ruff.toml", "dest": "ruff.toml" },
     { "src": "importlinter", "dest": ".importlinter" }
   ],
-  "checks": ["60-ruff.sh", "61-py-syntax.sh", "62-import-linter.sh", "63-vulture.sh", "64-constructs.sh"],
+  "checks": ["60-ruff.sh", "61-py-syntax.sh", "62-import-linter.sh", "63-vulture.sh", "64-constructs.sh", "65-python-dependency-lock.sh"],
+  "check_min_kit_major": { "65-python-dependency-lock.sh": 1 },
   "slop_fixtures": ["fixtures/slop.py", "fixtures/slop-py-noext"],
   "check_fixtures": [
     { "file": "fixtures/bad-ruff.py", "fails": "60-ruff.sh" },
     { "file": "fixtures/bad-syntax.py", "fails": "61-py-syntax.sh" },
     { "file": "fixtures/bad-vulture.py", "fails": "63-vulture.sh" },
     { "file": "fixtures/bad-constructs.py", "fails": "64-constructs.sh" },
-    { "file": "fixtures/bad-imports", "fails": "62-import-linter.sh", "dest": "." }
+    { "file": "fixtures/bad-imports", "fails": "62-import-linter.sh", "dest": "." },
+    { "file": "fixtures/bad-pyproject.toml.txt", "fails": "65-python-dependency-lock.sh", "dest": "bad-dependency/pyproject.toml", "min_kit_major": 1 }
   ],
   "blind_checks": [
     { "tools": ["ast-grep", "bunx"], "fails": ["64-constructs.sh"] }

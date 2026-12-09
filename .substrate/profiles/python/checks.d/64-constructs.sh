@@ -11,23 +11,17 @@ mapfile -t files < <(profile_files_ext python .py)
 [ ${#files[@]} -gt 0 ] || exit 0
 protect_dash_paths files
 
-SG=()
 resolve_sg
 
-# ast-grep run exits 1 on zero matches, so rc is meaningless — a parseable gate:allow-comment
-# JSON array on stdout is the only reliable success signal.
-sql1=$("${SG[@]}" run --pattern 'cursor.execute($SQL)' --lang python --json=compact "${files[@]}")
-jq -e 'type == "array"' <<< "$sql1" >/dev/null \
-    || die_infra "ast-grep produced no JSON for the 1-arg execute pattern — cannot scan constructs blind"
-sql2=$("${SG[@]}" run --pattern 'cursor.execute($SQL, $$$REST)' --lang python --json=compact "${files[@]}")
-jq -e 'type == "array"' <<< "$sql2" >/dev/null \
-    || die_infra "ast-grep produced no JSON for the n-arg execute pattern — cannot scan constructs blind"
-swallow=$("${SG[@]}" run --pattern 'try:
+sg_json run --pattern 'cursor.execute($SQL)' --lang python --json=compact "${files[@]}"
+sql1=$SG_JSON
+sg_json run --pattern 'cursor.execute($SQL, $$$REST)' --lang python --json=compact "${files[@]}"
+sql2=$SG_JSON
+sg_json run --pattern 'try:
     $$$BODY
 except Exception:
-    pass' --lang python --json=compact "${files[@]}")
-jq -e 'type == "array"' <<< "$swallow" >/dev/null \
-    || die_infra "ast-grep produced no JSON for the except-pass pattern — cannot scan constructs blind"
+    pass' --lang python --json=compact "${files[@]}"
+swallow=$SG_JSON
 
 report=""
 sql_re="^[bBrRuUfF]*[\"']{1,3}[[:space:]]*(SELECT|INSERT|UPDATE|DELETE)([^A-Za-z0-9_]|\$)"

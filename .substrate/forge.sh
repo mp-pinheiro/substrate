@@ -179,6 +179,44 @@ forgejo_run_state() {
         || die "forgejo workflow runs lookup failed" 1
 }
 
+report_dispatch() {
+    local payload
+    payload=$(jq -cn --arg ref "$1" --arg id "$2" '{ref:$ref, inputs:{audit_id:$id}}') || return
+    if [ "$is_github" -eq 1 ]; then
+        gh api --method POST "repos/$slug/actions/workflows/substrate-report.yml/dispatches" --input - <<< "$payload" >/dev/null
+    else
+        forgejo_curl -X POST "$api/repos/$slug/actions/workflows/substrate-report.yml/dispatches" -d "$payload" >/dev/null
+    fi
+}
+
+report_run() {
+    local runs
+    if [ "$is_github" -eq 1 ]; then
+        runs=$(gh api "repos/$slug/actions/workflows/substrate-report.yml/runs?event=workflow_dispatch&per_page=50") || return
+    else
+        runs=$(forgejo_curl "$api/repos/$slug/actions/runs?workflow_id=substrate-report.yml&page=1&limit=50") || return
+    fi
+    jq -er --arg id "$1" --argjson github "$is_github" '
+        [.workflow_runs[] | select(
+            if $github == 1 then .event == "workflow_dispatch" and .display_title == $id
+            else .workflow_id == "substrate-report.yml" and .trigger_event == "workflow_dispatch" and .title == $id
+            end)]
+        | if length == 0 then ["none", "-", "-", "-"]
+          elif length != 1 then error("multiple report runs match the dispatch ID")
+          else .[0]
+            | if (.id | type) != "number" then error("report run has no numeric ID") else . end
+            | (.status // "unknown") as $status
+            | (.conclusion // $status) as $conclusion
+            | [(
+                if $status == "queued" or $status == "waiting" or $status == "requested" or $status == "pending" then "waiting"
+                elif $status == "running" or $status == "in_progress" then "running"
+                elif $conclusion == "success" then "success"
+                elif $status == "completed" or $status == "failure" or $status == "cancelled" or $status == "skipped" then "failed"
+                else "unknown" end
+              ), .id, $conclusion, (.html_url // "-")]
+          end | @tsv' <<< "$runs"
+}
+
 dry_run() {
     [ -n "${SUBSTRATE_FORGE_DRYRUN:-}" ]
 }
@@ -298,7 +336,7 @@ prune_prereleases() {
 }
 
 cmd=${1:-}
-[ -n "$cmd" ] || die "usage: forge.sh <upsert-issue|open-issue|issue-json|ref-status|green-run|run-state|create-release|upload-asset|prune-prereleases> ..." 2
+[ -n "$cmd" ] || die "usage: forge.sh <upsert-issue|open-issue|issue-json|ref-status|green-run|run-state|report-dispatch|report-run|create-release|upload-asset|prune-prereleases> ..." 2
 shift
 
 resolve_host
@@ -332,6 +370,14 @@ case "$cmd" in
     run-state)
         [ $# -eq 2 ] || die "usage: forge.sh run-state <workflow-file> <created-since-utc>" 2
         if [ "$is_github" -eq 1 ]; then github_run_state "$1" "$2"; else forgejo_run_state "$1" "$2"; fi
+        ;;
+    report-dispatch)
+        [ $# -eq 2 ] && [[ "$2" =~ ^[0-9a-f-]{36}$ ]] || die "usage: forge.sh report-dispatch <ref> <audit-uuid>" 2
+        report_dispatch "$1" "$2" || die "report dispatch failed (needs actions:write)" 1
+        ;;
+    report-run)
+        [ $# -eq 1 ] && [[ "$1" =~ ^[0-9a-f-]{36}$ ]] || die "usage: forge.sh report-run <audit-uuid>" 2
+        report_run "$1" || die "correlated report run lookup failed" 1
         ;;
     create-release)
         [ $# -eq 5 ] || die "usage: forge.sh create-release <tag> <name> <prerelease> <notes-file> <target-commitish>" 2

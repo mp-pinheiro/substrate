@@ -6,6 +6,16 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 0
+report_v1=false
+if [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^[1-9][0-9]*\. ]]; then
+    report_v1=true
+fi
+
+report_advisory() {
+    "$report_v1" || return 0
+    "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" advisory "$@" \
+        || printf 'Status: %s report unavailable.\n' "$1"
+}
 
 report_duplication() {
     printf '## Duplicate code\n\n'
@@ -13,19 +23,21 @@ report_duplication() {
     local JSCPD=()
     if command -v jscpd >/dev/null 2>&1; then
         JSCPD=(jscpd)
-    elif command -v bunx >/dev/null 2>&1; then
+    elif ! "$report_v1" && command -v bunx >/dev/null 2>&1; then
         JSCPD=(bunx --yes jscpd@5.0.14)
     else
         printf "Status: not scanned. Install \`jscpd\` with \`bun install -g jscpd@5.0.14\`.\n"
+        report_advisory near-miss
         return 0
     fi
     local dir percentage clones shown
     dir=$(mktemp -d)
     "${JSCPD[@]}" --min-tokens 35 --reporters json --output "$dir" --silent \
         --ignore "**/.git/**,**/.jj/**,**/.substrate/**,**/.omp/**,**/.claude/**,**/.github/**,**/node_modules/**,**/fixtures/**,**/templates/**,**/*.md" . >/dev/null 2>&1
-    if ! jq -e . "$dir/jscpd-report.json" >/dev/null 2>&1; then
+    if ! jq -e '(.statistics.total.percentage | type == "number") and (.duplicates | type == "array")' "$dir/jscpd-report.json" >/dev/null 2>&1; then
         printf "Status: not scanned because \`jscpd\` produced no report.\n"
         rm -rf "$dir"
+        report_advisory near-miss
         return 0
     fi
     percentage=$(jq -r '(((.statistics.total.percentage // 0) * 100 | round) / 100)' "$dir/jscpd-report.json")
@@ -41,6 +53,7 @@ report_duplication() {
     else
         printf 'No duplicate clusters found.\n'
     fi
+    report_advisory near-miss --jscpd "$dir/jscpd-report.json"
     rm -rf "$dir"
 }
 
@@ -53,7 +66,7 @@ report_dead_code() {
     done < <(git ls-files '*.py' ':!**/fixtures/**' ':!.substrate/**' 2>/dev/null)
     if command -v vulture >/dev/null 2>&1; then
         vulture_cmd=(vulture)
-    elif [ -n "${CI:-}" ] && command -v pipx >/dev/null 2>&1; then
+    elif ! "$report_v1" && [ -n "${CI:-}" ] && command -v pipx >/dev/null 2>&1; then
         vulture_cmd=(pipx run --quiet vulture)
     fi
     if [ ${#pyfiles[@]} -eq 0 ]; then
@@ -109,10 +122,8 @@ report_raised_ceilings() {
 }
 
 report_markers() {
-    local rows total unused version major
-    IFS= read -r version < "$REPO_ROOT/.substrate/VERSION" || return 0
-    major=${version%%.*}
-    [[ "$major" =~ ^[0-9]+$ ]] && (( 10#$major >= 1 )) || return 0
+    local rows total unused
+    "$report_v1" || return 0
     printf '\n## Suppression markers\n\n'
     if ! rows=$("${SUBSTRATE_ENGINE_BIN:-substrate-engine}" markers); then
         printf 'Status: not scanned. The marker detector failed.\n'
@@ -146,6 +157,10 @@ run_report() {
     report_ratchet
     report_raised_ceilings
     report_markers
+    report_advisory complexity
+    if "$report_v1" && jq -e '.profiles | index("docs") != null' substrate.json >/dev/null; then
+        report_advisory docs
+    fi
 }
 
 REPORT="$REPO_ROOT/substrate-report.md"
