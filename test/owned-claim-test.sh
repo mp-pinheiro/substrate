@@ -62,11 +62,30 @@ for version in 0.4.7 1.0.0; do
     (
         cd "$T/bad-$version"
         git init -q -b main --template=
-        printf '%s\n' '{"name":"probe","claims":{".untouched":{"mode":"ownd"}}}' > substrate-profiles/probe/profile.json
-        if out=$(render probe 2>&1) || ! grep -qF 'invalid claim mode ownd' <<< "$out"; then
-            fail "$version installer did not reject invalid unused claim: $out"
+        printf '%s\n' '{"name":"probe","claims":{".untouched":{"mode":"ownd"},".note":{"mode":"owned"}},"shebang":[{"interpreters":["custom"],"as":".untouched"}]}' > substrate-profiles/probe/profile.json
+        if [ "$version" = 0.4.7 ]; then
+            render probe >/dev/null
+            export SUBSTRATE_DIR="$PWD/.substrate" CONFIG="$PWD/substrate.json" LANGMAP="$PWD/.substrate/langmap.json"
+            jq -e '.[".untouched"].mode == "ownd" and .[".note"].mode == "owned" and any(.__shebang__[]; .match == ["custom"] and .entry.mode == "ownd")' "$LANGMAP" >/dev/null
+            printf '#!/usr/bin/env custom\n' > script
+            for lookup in fallback table; do
+                unset CLAIMS
+                if [ "$lookup" = table ]; then
+                    export CLAIMS="$T/claims"
+                    printf 'script\037probe\037\037ownd\037{}\nfile.note\037probe\037\037owned\037{}\n' > "$CLAIMS"
+                fi
+                source "$SUBSTRATE_DIR/gate-lib.sh"
+                for path in script file.note; do
+                    scan_target "$path" && scan_source "$path" || fail "$lookup lost the 0.x claim for $path"
+                done
+                ! scan_source absent.xyz || fail "$lookup treated an unclaimed file as source"
+            done
+        else
+            if out=$(render probe 2>&1) || ! grep -qF 'invalid claim mode ownd' <<< "$out"; then
+                fail "$version installer did not reject invalid unused claim: $out"
+            fi
+            [ ! -d .substrate ] || fail 'invalid profile published vendor files'
         fi
-        [ ! -d .substrate ] || fail 'invalid profile published vendor files'
     )
 done
 printf 'owned-claim-test: old/new activation and fallback scan modes passed\n'

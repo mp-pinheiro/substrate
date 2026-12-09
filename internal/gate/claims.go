@@ -32,13 +32,13 @@ type shebangRow struct {
 }
 
 func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut string) (string, error) {
-	langmap, err := loadLangmap(langmapPath)
+	version, _ := os.ReadFile(filepath.Join(filepath.Dir(langmapPath), "VERSION"))
+	major := kitver.ParseMajor(string(version))
+	langmap, err := loadLangmap(langmapPath, major)
 	if err != nil {
 		return "", fmt.Errorf("claims: %w", err)
 	}
 
-	version, _ := os.ReadFile(filepath.Join(filepath.Dir(langmapPath), "VERSION"))
-	major := kitver.ParseMajor(string(version))
 	parseEntry := func(raw json.RawMessage) (langmapEntry, error) {
 		var e langmapEntry
 		if err := json.Unmarshal(raw, &e); err != nil {
@@ -54,6 +54,9 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 	for ext, raw := range langmap.Raw {
 		e, err := parseEntry(raw)
 		if err != nil {
+			if major < 1 {
+				continue
+			}
 			return "", fmt.Errorf("claims: langmap entry %s: %w", ext, err)
 		}
 		extMap[ext] = e
@@ -67,6 +70,9 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 	for _, sb := range langmap.Shebang {
 		e, err := parseEntry(sb.Entry)
 		if err != nil {
+			if major < 1 {
+				continue
+			}
 			return "", fmt.Errorf("claims: langmap shebang %v: %w", sb.Match, err)
 		}
 		shebangRows = append(shebangRows, resolvedShebang{interps: sb.Match, entry: e})
@@ -197,7 +203,7 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 	return claimsName, nil
 }
 
-func loadLangmap(path string) (*langmapFile, error) {
+func loadLangmap(path string, major int) (*langmapFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read langmap: %w", err)
@@ -208,7 +214,7 @@ func loadLangmap(path string) (*langmapFile, error) {
 	}
 	lf := &langmapFile{Raw: raw}
 	if shebangRaw, ok := raw["__shebang__"]; ok {
-		if err := json.Unmarshal(shebangRaw, &lf.Shebang); err != nil {
+		if err := json.Unmarshal(shebangRaw, &lf.Shebang); err != nil && major >= 1 {
 			return nil, fmt.Errorf("parse langmap shebang table: %w", err)
 		}
 		delete(lf.Raw, "__shebang__")

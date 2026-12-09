@@ -85,7 +85,7 @@ func (s *Scanner) collectJobs(lm *config.LangMap, paths []string) []scanJob {
 			continue
 		}
 		entry, ok := lm.EntryFor(p)
-		if !ok || !entry.IsSource() || !s.cfg.ScopeAllows(p, entry.Profile) {
+		if !ok || !config.IsSourceMode(entry.Mode, s.Scoped) || !s.cfg.ScopeAllows(p, entry.Profile) {
 			continue
 		}
 		jobs = append(jobs, scanJob{path: p, entry: entry})
@@ -100,7 +100,7 @@ func (s *Scanner) ScanReader(ctx context.Context, lm *config.LangMap, name strin
 	}
 	first, _, _ := bytes.Cut(content, []byte{'\n'})
 	entry, ok := lm.EntryForSource(name, string(first))
-	if !ok || !entry.IsSource() || !s.cfg.ScopeAllows(name, entry.Profile) {
+	if !ok || !config.IsSourceMode(entry.Mode, s.Scoped) || !s.cfg.ScopeAllows(name, entry.Profile) {
 		return nil, nil
 	}
 	bundle, err := buildBundle(entry.Markers)

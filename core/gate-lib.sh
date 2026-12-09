@@ -81,9 +81,14 @@ unscanned_match() {
 # claims cache: the runner resolves every inventory claim once into CLAIMS;
 # standalone check runs (no CLAIMS in the environment) keep per-file resolution.
 _CLAIMS_STATE=""
+_STRICT_CLAIMS=0
 declare -A _CLAIM_PROFILE=() _CLAIM_AST=() _CLAIM_MODE=() _CLAIM_ENTRY=()
 load_claims() {
     [ -z "$_CLAIMS_STATE" ] || return 0
+    local version_file="${SUBSTRATE_DIR:-${BASH_SOURCE[0]%/*}}/VERSION"
+    if [[ -f $version_file && $(<"$version_file") =~ ^0*[1-9][0-9]*([.]|$) ]]; then
+        _STRICT_CLAIMS=1
+    fi
     if [ -z "${CLAIMS:-}" ] || [ ! -f "$CLAIMS" ]; then
         _CLAIMS_STATE=none
         return 0
@@ -100,32 +105,22 @@ load_claims() {
 }
 
 scan_target() {
-    local mode entry version
-    load_claims
-    if [ "$_CLAIMS_STATE" = table ]; then
-        mode=${_CLAIM_MODE[$1]:-}
-    else
-        entry=$(lang_entry "$1")
-        [ -n "$entry" ] || return 1
-        mode=$(jq -r '.mode' <<< "$entry") || return 1
-    fi
-    case "$mode" in
-        ast|line|exempt) ;;
-        owned)
-            version=$(<"$SUBSTRATE_DIR/VERSION")
-            version=${version%%.*}
-            case "$version" in ''|*[!0-9]*) return 1 ;; esac
-            [ "$((10#$version))" -ge 1 ] || return 1
-            ;;
-        *) return 1 ;;
-    esac
-    ! unscanned_match "$1"
+    scan_claim "$1" target
 }
 
 scan_source() {
+    scan_claim "$1" source
+}
+
+scan_claim() {
     local mode entry
     load_claims
+    if [[ $_STRICT_CLAIMS == 0 && $2 == target ]]; then
+        claimed "$1" && ! unscanned_match "$1"
+        return
+    fi
     if [ "$_CLAIMS_STATE" = table ]; then
+        [ -n "${_CLAIM_ENTRY[$1]:-}" ] || return 1
         mode=${_CLAIM_MODE[$1]:-}
     else
         entry=$(lang_entry "$1")
@@ -133,9 +128,12 @@ scan_source() {
         mode=$(jq -r '.mode' <<< "$entry") || return 1
     fi
     case "$mode" in
-        ast|line) ! unscanned_match "$1" ;;
-        *) return 1 ;;
+        ast|line) ;;
+        exempt) [[ $2 == target ]] || return 1 ;;
+        owned) [[ $_STRICT_CLAIMS == 0 || $2 == target ]] || return 1 ;;
+        *) [[ $_STRICT_CLAIMS == 0 ]] || return 1 ;;
     esac
+    ! unscanned_match "$1"
 }
 
 # profile_files <profile> [ast_lang] [predicate=scan_source] — claimed inventory

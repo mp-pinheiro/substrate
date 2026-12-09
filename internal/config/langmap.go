@@ -21,19 +21,20 @@ type LangEntry struct {
 	Owner   string      `json:"owner"`
 }
 
-func (e LangEntry) IsSource() bool {
-	return e.Mode == "ast" || e.Mode == "line"
+func IsSourceMode(mode string, strict bool) bool {
+	if strict {
+		return mode == "ast" || mode == "line"
+	}
+	return mode != "exempt"
 }
 
 func ValidateClaimMode(mode string, major int) error {
-	switch mode {
-	case "ast", "line", "exempt":
+	if major < 1 {
 		return nil
-	case "owned":
-		if major >= 1 {
-			return nil
-		}
-		return fmt.Errorf("owned claims require kit 1.x or newer")
+	}
+	switch mode {
+	case "ast", "line", "exempt", "owned":
+		return nil
 	default:
 		return fmt.Errorf("invalid claim mode %q", mode)
 	}
@@ -49,9 +50,26 @@ type LangMap struct {
 	shebang []shebangRule
 }
 
+type langEntryJSON struct {
+	LangEntry
+	Owner json.RawMessage `json:"owner"`
+}
+
+func (wire *langEntryJSON) entry(major int) (LangEntry, error) {
+	if err := ValidateClaimMode(wire.Mode, major); err != nil {
+		return LangEntry{}, err
+	}
+	if major >= 1 && len(wire.Owner) != 0 {
+		if err := json.Unmarshal(wire.Owner, &wire.LangEntry.Owner); err != nil {
+			return LangEntry{}, fmt.Errorf("decode claim owner: %w", err)
+		}
+	}
+	return wire.LangEntry, nil
+}
+
 type shebangRuleJSON struct {
-	Match []string  `json:"match"`
-	Entry LangEntry `json:"entry"`
+	Match []string      `json:"match"`
+	Entry langEntryJSON `json:"entry"`
 }
 
 func LoadLangMap(path string) (*LangMap, error) {
@@ -74,19 +92,21 @@ func LoadLangMap(path string) (*LangMap, error) {
 		}
 		lm.shebang = make([]shebangRule, 0, len(rules))
 		for _, r := range rules {
-			if err := ValidateClaimMode(r.Entry.Mode, major); err != nil {
+			entry, err := r.Entry.entry(major)
+			if err != nil {
 				return nil, fmt.Errorf("config: langmap shebang %v in %s: %w", r.Match, path, err)
 			}
-			lm.shebang = append(lm.shebang, shebangRule{match: r.Match, entry: r.Entry})
+			lm.shebang = append(lm.shebang, shebangRule{match: r.Match, entry: entry})
 		}
 		delete(raw, "__shebang__")
 	}
 	for ext, val := range raw {
-		var entry LangEntry
-		if err := json.Unmarshal(val, &entry); err != nil {
+		var wire langEntryJSON
+		if err := json.Unmarshal(val, &wire); err != nil {
 			return nil, fmt.Errorf("config: parse langmap entry %s in %s: %w", ext, path, err)
 		}
-		if err := ValidateClaimMode(entry.Mode, major); err != nil {
+		entry, err := wire.entry(major)
+		if err != nil {
 			return nil, fmt.Errorf("config: langmap entry %s in %s: %w", ext, path, err)
 		}
 		lm.byExt[ext] = entry

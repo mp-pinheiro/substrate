@@ -16,6 +16,7 @@ import (
 func check10Comments(ctx context.Context, _ []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
 	subDir := env["SUBSTRATE_DIR"]
 	repoRoot := env["REPO_ROOT"]
+	strict := kitver.Major(repoRoot) >= 1
 
 	var files []string
 	for _, row := range strings.Split(string(claims), "\n") {
@@ -23,8 +24,7 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 		if len(parts) < 4 {
 			continue
 		}
-		switch parts[3] {
-		case "ast", "line", "exempt":
+		if parts[3] == "exempt" || config.IsSourceMode(parts[3], strict) {
 			files = append(files, parts[0])
 		}
 	}
@@ -63,7 +63,7 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 	_, statErr := os.Stat(paths.BaselinePath)
 	hasBaseline := statErr == nil
 	scanner := comments.NewScanner(cfg)
-	scanner.Scoped = kitver.Major(repoRoot) >= 1
+	scanner.Scoped = strict
 
 	var findings []string
 	var metrics []MetricRecord

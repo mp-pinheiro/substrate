@@ -69,15 +69,16 @@ build_langmap() {
     esac
     for p in "$@"; do
         d=$(profile_dir "$p") || die "unknown profile: $p (kit profiles: $(basename -a "$KIT_ROOT"/profiles/* | tr '\n' ' '))"
+        if [[ $d == "$KIT_ROOT/profiles/docs" ]] && (( 10#$major < 1 )); then
+            die "the bundled docs profile requires kit 1.x or newer"
+        fi
         jq -e . "$d/profile.json" >/dev/null 2>&1 || die "corrupt profile.json for $p"
         pjsons+=("$d/profile.json")
     done
     jq -s --argjson major "$((10#$major))" '
         def claim($p; $key):
             . as $entry
-            | if .mode == "owned" and $major < 1 then
-                error("owned claim \($key) in \($p) requires kit 1.x or newer")
-              elif ($entry.mode as $mode | any("ast", "line", "exempt", "owned"; . == $mode) | not) then
+            | if $major >= 1 and ($entry.mode as $mode | any("ast", "line", "exempt", "owned"; . == $mode) | not) then
                 error("invalid claim mode \($entry.mode) for \($key) in \($p)")
               else . + {profile: $p}
               end;

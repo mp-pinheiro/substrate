@@ -82,6 +82,7 @@ TEMPLATE="$T/release/repo"
 [[ $(cat "$TEMPLATE/.substrate/VERSION") == 0.4.7 ]] || fail 'wrong released kit version'
 jq -e --arg rev "$release_rev" '.source == "release" and .version == "0.4.7" and .kitRevision == $rev' \
     "$TEMPLATE/.substrate/vendor.json" >/dev/null || fail 'repo was not vendored from the exact published 0.4.7 release'
+bash "$KIT_ROOT/test/release-claim-compat-test.sh" "$T/release" "$T/candidate" || fail 'claim-mode compatibility'
 TEMPLATE_JJ="$T/template-jj"
 TEMPLATE_GIT="$T/template-git"
 seed_flavour_template "$TEMPLATE_JJ" jj || fail 'could not seed the jj fixture'

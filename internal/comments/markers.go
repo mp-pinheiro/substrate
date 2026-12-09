@@ -38,7 +38,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			continue
 		}
 		entry, ok := lm.EntryFor(path)
-		if !ok || !entry.IsSource() || !s.cfg.ScopeAllows(rel, entry.Profile) {
+		if !ok || !config.IsSourceMode(entry.Mode, true) || !s.cfg.ScopeAllows(rel, entry.Profile) {
 			continue
 		}
 		data, err := os.ReadFile(path)

@@ -65,7 +65,7 @@ The interfaces every component implements. Change these deliberately — everyth
 }
 ```
 
-- `claims` maps extensions to a scanner mode. Use `ast` for an ast-grep grammar, `line` for a marker-based source scanner, and `exempt` when another tool owns the type. A 1.x kit also accepts `owned` with an `owner` (for example `".md": {"mode":"owned","owner":"docs"}`). Owned files are claimed inventory and scan targets; source comments, duplication and budgets skip them. Unknown modes are invalid.
+- `claims` maps extensions to a scanner mode. Use `ast` for an ast-grep grammar, `line` for a marker-based source scanner, and `exempt` when another tool owns the type. A 1.x kit also accepts `owned` with an `owner` (for example `".md": {"mode":"owned","owner":"docs"}`). Owned files are claimed inventory and scan targets; source checks skip them. A 1.x kit rejects unknown modes even on unused entries. A 0.x kit keeps the released behavior: decodable entries with unrecognized mode strings, including `owned`, retain their original claim data and are treated as non-exempt source.
 - `markers`: line-comment markers for the classifier's regex alternation (`#`, `//`, `--`). Block pairs: `"block": [["/*", "*/"]]`; `"heredoc": true` enables `<<TAG` body skipping in line mode.
 - `ci`: shell lines injected into the CI workflow's toolchain step at init.
 - `templates` are copied by `init` only when `dest` is absent — repo edits win forever after.
