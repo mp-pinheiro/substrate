@@ -41,11 +41,12 @@ cp -R .substrate "$SANDBOX/.substrate"
 
 cd "$SANDBOX" || exit 2
 sandbox_history='no .git'
-if [ -f .substrate/checks.d/65-python-dependency-lock.sh ] || [ -f .substrate/checks.d/76-typescript-dependency-lock.sh ]; then
-    version=$(<.substrate/VERSION)
-    version=${version%%$'\n'*}
-    major=${version%%.*}
-    if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 1 ]; then
+strict_claims=false
+if [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*([.]|$) ]]; then
+    strict_claims=true
+fi
+if "$strict_claims"; then
+    if [ -f .substrate/checks.d/65-python-dependency-lock.sh ] || [ -f .substrate/checks.d/76-typescript-dependency-lock.sh ]; then
         git init -q --template= && git -c core.hooksPath=/dev/null add -f -A \
             && SUBSTRATE_DEPENDENCY_BASE=$(git write-tree) \
             || { bad "cannot snapshot the sandbox dependency comparison base"; exit 2; }
@@ -90,18 +91,22 @@ done
 for pjson in .substrate/profiles/*/profile.json; do
     [ -f "$pjson" ] || continue
     pname=$(jq -r '.name' "$pjson")
-    if ! jq -e '(.claims // {}) | all(.[]; .mode == "ast" or .mode == "line" or .mode == "exempt" or .mode == "owned")' \
+    if "$strict_claims" && ! jq -e '(.claims // {}) | all(.[]; .mode == "ast" or .mode == "line" or .mode == "exempt" or .mode == "owned")' \
         "$pjson" >/dev/null; then
         bad "profile $pname has an invalid claim mode"
         continue
     fi
-    if ! jq -e '(.claims // {}) | any(.[]; .mode == "ast" or .mode == "line")' "$pjson" >/dev/null; then
+    if "$strict_claims" && ! jq -e '(.claims // {}) | any(.[]; .mode == "ast" or .mode == "line")' "$pjson" >/dev/null; then
         note "profile $pname claims no scannable files — slop injection n/a"
         continue
     fi
     fixtures=$(jq -r '(.slop_fixtures // [])[]' "$pjson")
     if [ -z "$fixtures" ]; then
-        bad "profile $pname claims scannable files but has no slop_fixtures — cannot prove the comment gate bites"
+        if "$strict_claims" || jq -e '(.claims // {}) | any(.[]; .mode != "exempt")' "$pjson" >/dev/null; then
+            bad "profile $pname claims scannable files but has no slop_fixtures — cannot prove the comment gate bites"
+        else
+            note "profile $pname claims no scannable files — slop injection n/a"
+        fi
         continue
     fi
     while IFS= read -r fixture_rel; do

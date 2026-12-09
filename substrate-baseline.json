@@ -407,6 +407,7 @@
   "comments:test/receipt-cross-engine-test.sh": 0,
   "comments:test/receipt-test.sh": 0,
   "comments:test/release-bump-test.sh": 0,
+  "comments:test/release-claim-compat-test.sh": 0,
   "comments:test/release-harness-compat-test.sh": 0,
   "comments:test/release-lane-test.sh": 0,
   "comments:test/release-notes-test.sh": 0,
@@ -426,7 +427,7 @@
   "comments:test/vendor-source-test.sh": 0,
   "comments:test/verifier-policy-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.2401693889897156,
+  "dup_pct": 1.2203632797027368,
   "oversized_files": 0
 },
   "direction": {
@@ -837,6 +838,7 @@
   "comments:test/receipt-cross-engine-test.sh": "lo",
   "comments:test/receipt-test.sh": "lo",
   "comments:test/release-bump-test.sh": "lo",
+  "comments:test/release-claim-compat-test.sh": "lo",
   "comments:test/release-harness-compat-test.sh": "lo",
   "comments:test/release-lane-test.sh": "lo",
   "comments:test/release-notes-test.sh": "lo",
