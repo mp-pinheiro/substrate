@@ -26,7 +26,7 @@ case "$tag" in
     v0.4.*-*) ;;
     v0.4.*)
         if git cat-file -e "$head_sha:$upgrade" 2>/dev/null; then
-            printf '\nSubstrate 1.0 will change shell-write policy, audit exit codes, comment exemptions and test selection. Your repository keeps its 0.4.x rules until you update it. Read the [upgrade and rollback instructions](https://github.com/mp-pinheiro/substrate/blob/%s/%s) before applying 1.0.\n' "$tag" "$upgrade" >> "$notes"
+            printf '\nSubstrate 1.0 changes which edits and commands the hooks block or ask about, what audit exit codes mean, what the gate checks, and how checkpoints and baseline merges work across jj workspaces and git worktrees. Your repository keeps its 0.4.x rules until you update it. Read the [upgrade and rollback instructions](https://github.com/mp-pinheiro/substrate/blob/%s/%s) for the full list before applying 1.0.\n' "$tag" "$upgrade" >> "$notes"
         fi
         ;;
 esac
