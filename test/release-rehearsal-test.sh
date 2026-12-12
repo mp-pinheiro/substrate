@@ -200,6 +200,7 @@ assert_user_work
 [ "$(git config --local --get merge.substrate-baseline.driver)" = 'substrate-engine baseline merge %O %A %B %P' ] \
     || fail 'upgrade did not install the baseline merge driver'
 grep -Fxq 'substrate-baseline.json merge=substrate-baseline' .git/info/attributes || fail 'upgrade did not route the baseline through its merge driver'
+printf '%s\n' '*.png binary' >> .git/info/attributes
 ! jq -e '.hooks | has("WorktreeCreate") or has("WorktreeRemove")' .claude/settings.json >/dev/null \
     || fail 'update rewrote the project scaffold that only bootstrap owns'
 "$release/substrate" bootstrap --repo-only --checkpoint
@@ -222,11 +223,25 @@ expect_result 0 '' scan_deletion
 expect_result 0 'UNVERIFIABLE' audit_oracle
 assert_user_work
 grep -q 'substrate-engine workspace' .claude/settings.json || fail 'the 0.4.7 installer now removes the workspace hooks; update the rollback notes'
-jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' \
-    .claude/settings.json > "$work/rollback-settings.json" && mv "$work/rollback-settings.json" .claude/settings.json
+settings=.claude/settings.json
+if tmp=$(mktemp "$settings.XXXXXX"); then
+    if jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' "$settings" > "$tmp"; then mv "$tmp" "$settings"; else rm -f "$tmp"; fi
+fi
 git config --local --unset-all merge.substrate-baseline.driver
-grep -Fvx 'substrate-baseline.json merge=substrate-baseline' .git/info/attributes > "$work/rollback-attributes" || true
-mv "$work/rollback-attributes" .git/info/attributes
+drop_baseline_attribute() {
+    local attributes="$1" tmp rc
+    if tmp=$(mktemp "$attributes.XXXXXX"); then
+        rc=0
+        grep -Fvx 'substrate-baseline.json merge=substrate-baseline' "$attributes" > "$tmp" || rc=$?
+        case $rc in 0|1) mv "$tmp" "$attributes" ;; *) rm -f "$tmp" ;; esac
+    fi
+}
+drop_baseline_attribute "$(git rev-parse --git-common-dir)/info/attributes"
+mkdir "$work/unreadable-info"
+drop_baseline_attribute "$work/unreadable-info/attributes"
+[ -z "$(ls -A "$work/unreadable-info")" ] || fail 'documented rollback cleanup wrote attributes it could not read'
+grep -Fxq '*.png binary' .git/info/attributes || fail 'documented rollback cleanup dropped an unrelated attribute'
+[ -z "$(find .claude .git/info -mindepth 1 -maxdepth 1 -name '*.??????')" ] || fail 'documented rollback cleanup left a temporary file'
 jq -e '(.hooks | has("WorktreeCreate") or has("WorktreeRemove") | not) and (.hooks.PreToolUse | length > 0)' .claude/settings.json >/dev/null \
     || fail 'documented rollback cleanup left workspace hooks or dropped other hooks'
 ! git config --local --get merge.substrate-baseline.driver >/dev/null || fail 'documented rollback cleanup left the merge driver'

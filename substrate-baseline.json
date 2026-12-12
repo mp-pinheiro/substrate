@@ -457,7 +457,7 @@
   "comments:test/verifier-policy-test.sh": 0,
   "comments:test/workspace-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 1.11892100451259,
+  "dup_pct": 1.118639519672626,
   "oversized_files": 0
 },
   "direction": {

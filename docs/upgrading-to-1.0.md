@@ -35,8 +35,17 @@ PATH="$old:$PATH" SUBSTRATE_NO_USER_HARNESS=1 "$old/substrate" update --apply --
 The 0.4.7 installer leaves two 1.x additions in place. `.claude/settings.json` keeps the `WorktreeCreate` and `WorktreeRemove` groups whose command starts with `substrate-engine workspace`, which would make `claude --worktree` call a command that 0.4.7 lacks, and local Git config keeps the `substrate-baseline` merge driver. Remove both in the consumer root after the rollback:
 
 ```bash
-jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' .claude/settings.json > settings.json.tmp && mv settings.json.tmp .claude/settings.json
+settings=.claude/settings.json
+if tmp=$(mktemp "$settings.XXXXXX"); then
+    if jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' "$settings" > "$tmp"; then mv "$tmp" "$settings"; else rm -f "$tmp"; fi
+fi
 git config --local --unset-all merge.substrate-baseline.driver
 attributes="$(git rev-parse --git-common-dir)/info/attributes"
-grep -Fvx 'substrate-baseline.json merge=substrate-baseline' "$attributes" > attributes.tmp; mv attributes.tmp "$attributes"
+if tmp=$(mktemp "$attributes.XXXXXX"); then
+    rc=0
+    grep -Fvx 'substrate-baseline.json merge=substrate-baseline' "$attributes" > "$tmp" || rc=$?
+    case $rc in 0|1) mv "$tmp" "$attributes" ;; *) rm -f "$tmp" ;; esac
+fi
 ```
+
+Each file is rewritten through a temporary file beside it and replaced only when its filter succeeds, so a read error leaves the original in place, and every other hook and attribute rule is kept.
