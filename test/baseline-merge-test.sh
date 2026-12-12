@@ -275,4 +275,37 @@ case "$conflicts" in
     ordinary.txt*) ;;
     *) fail "ordinary conflict was lost: $conflicts" ;;
 esac
+cd "$T/git"
+git worktree add -qb branch-only "$T/branch-only" main
+(
+    cd "$T/branch-only"
+    write_baseline 1.25 "$prior"
+    git commit -qam 'test: only the topic moves its baseline' --no-verify
+)
+printf 'later\n' > trunk-later.txt
+git add trunk-later.txt
+git commit -qm 'test: trunk moves without touching its baseline' --no-verify
+(
+    cd "$T/branch-only"
+    expect_code 0 git rebase main
+    jq -e --arg reason "$prior" '.metrics.dup_pct == 1.25 and .accepted.dup_pct.reason == $reason' substrate-baseline.json >/dev/null \
+        || fail 'a clean rebase dropped a baseline change made only on the branch'
+    cp substrate-baseline.json "$T/branch-only.json"
+    expect_code 0 "$CLI" baseline resolve
+    cmp -s "$T/branch-only.json" substrate-baseline.json || fail 'resolve rewrote a baseline that had no conflict'
+)
+cd "$T/jj"
+jj bookmark track main --remote=origin
+dir=$("$CLI" workspace new branch-sync --from main --json | jq -er .path)
+(
+    cd "$dir"
+    write_baseline 1.25 "$prior"
+    printf '1.23\n' > topic-metric.txt
+    jj new -m 'test: only the branch moves its baseline'
+    expect_code 0 "$CLI" workspace sync --json
+    jq -e '.status == "green"' "$T/last.out" >/dev/null || fail "workspace sync did not gate a branch-only baseline against the branch ceiling: $(cat "$T/last.out")"
+    [ -f trunk-later.txt ] || fail 'workspace sync did not replay the branch onto the moved trunk'
+    jq -e --arg reason "$prior" '.metrics.dup_pct == 1.25 and .accepted.dup_pct.reason == $reason' substrate-baseline.json >/dev/null \
+        || fail 'workspace sync dropped a baseline change made only on the branch'
+)
 printf '%s passed\n' "$SUITE"

@@ -87,7 +87,7 @@ What lands in the repo: `.substrate/` (vendored, pinned core), `substrate.json` 
 
 `substrate init` installs optional agents and skills in the repository. The user-scoped omp extension enforces the target repository's rules, tracks agent-owned paths and scans mutating tool results. A green `substrate_checkpoint` tightens improved ceilings and commits only owned paths. On a 1.x kit, `substrate_blocked` can instead record a current gate failure and the decision it needs, leaving the work uncommitted. Neither operation pushes. `substrate doctor` and `/substrate` show the loaded runtime and its latest status.
 
-On a 1.x kit, `substrate workspace new <name>` gives a parallel task its own jj workspace or git worktree with its own publication bookmark, and agent sessions follow the checkout they edit. The [jj workflow](docs/jj-workflow.md#parallel-work-in-workspaces) describes workspaces and trunk-authoritative baseline merges.
+On a 1.x kit, `substrate workspace new <name>` gives a parallel task its own jj workspace or git worktree with its own publication bookmark, and agent sessions follow the checkout they edit. The [jj workflow](docs/jj-workflow.md#parallel-work-in-workspaces) describes workspaces and how conflicting baseline edits resolve to the trunk's version.
 
 ## Editor feedback
 
