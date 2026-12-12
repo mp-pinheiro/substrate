@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -151,9 +150,7 @@ func precheckInfra(paths config.Paths) error {
 	return nil
 }
 
-func dispatchChangedFilesScan(ctx context.Context, e env, stdin io.Reader) int {
-	payload, _ := io.ReadAll(stdin)
-
+func dispatchChangedFilesScan(ctx context.Context, e env, payload hookPayload) int {
 	call := parseScanCall(payload)
 	paths := e.paths()
 	_, statErr := os.Stat(paths.ConfigPath)

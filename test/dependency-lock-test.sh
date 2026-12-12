@@ -3,7 +3,7 @@ set -euo pipefail
 KIT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
+export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
 unset REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIST SUBSTRATE_DEPENDENCY_BASE SUBSTRATE_DEPENDENCY_TREE GIT_INDEX_FILE CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 mkdir -p "$HOME" "$T/repo"
@@ -11,6 +11,10 @@ engine=${SUBSTRATE_DEPENDENCY_TEST_ENGINE:-"$T/substrate-engine"}
 if [ -z "${SUBSTRATE_DEPENDENCY_TEST_ENGINE:-}" ]; then
     (cd "$KIT_ROOT" && go build -trimpath -buildvcs=false -ldflags '-X main.version=1.0.0' -o "$engine" ./cmd/substrate-engine)
 fi
+engine="$(realpath "$engine")"
+engine_version=$("$engine" version)
+engine_sha=$(sha256sum "$engine" | cut -d ' ' -f 1)
+export SUBSTRATE_ENGINE_BIN="$engine"
 cd "$T/repo"
 git init -q -b main
 git config user.name substrate
@@ -31,8 +35,8 @@ printf '%s\n' '[ -z "${GIT_INDEX_FILE:-}" ] || exit 3' \
     'printf "%s\n" gate >> "$SUBSTRATE_TEST_DEPENDENCY_GATE_CALLS"' > .substrate/checks.d/90-checkpoint-gate-calls.sh
 printf '%s\n' '{}' > unrelated.json
 printf '%s\n' 1.0.0 > .substrate/VERSION
-printf '%s\n' '{"source":"worktree","version":"1.0.0"}' > .substrate/vendor.json
-printf '{"version":"1.0.0","binary_sha256":"%064d"}\n' 0 > .substrate/engine.json
+jq -n --arg v "$engine_version" '{source:"worktree",version:$v}' > .substrate/vendor.json
+jq -n --arg v "$engine_version" --arg sha "$engine_sha" '{version:$v,binary_sha256:$sha}' > .substrate/engine.json
 printf '%s\n' '{".json":{"profile":"base","mode":"exempt"}}' > .substrate/langmap.json
 printf '%s\n' '{"profiles":["base","python","typescript"],"unscanned":[".substrate/**","*.toml","*.lock"]}' > substrate.json
 printf '%s\n' '{"metrics":{},"direction":{}}' > substrate-baseline.json
@@ -83,7 +87,7 @@ expect_findings() {
 
 checkpoint() {
     : > "$SUBSTRATE_TEST_DEPENDENCY_GATE_CALLS"
-    SUBSTRATE_ENGINE_BIN="$engine" "$engine" checkpoint --message 'fix: check dependency transaction' "$@" > "$T/checkpoint.log" 2>&1
+    "$engine" checkpoint --message 'fix: check dependency transaction' "$@" > "$T/checkpoint.log" 2>&1
 }
 
 checkpoint_rejects() {
@@ -222,9 +226,17 @@ expect_findings 'tools/bun/package.json: new devDependencies entry sibling (file
 git commit -qm 'seed Bun project with missing resolution'
 git update-ref refs/remotes/origin/main HEAD
 jj git init --colocate > "$T/jj.log" 2>&1 || { cat "$T/jj.log" >&2; exit 1; }
-printf '%s\n' '{"name":"tool","packageManager":"bun@1.3.14","devDependencies":{"new-dep":"file:../../apps/sibling","sibling":"file:../../apps/sibling"}}' > tools/bun/package.json
-expect_findings 'tools/bun/package.json: new devDependencies entry new-dep'
-printf '%s\n' '{"lockfileVersion":1,"workspaces":{"":{"name":"tool","devDependencies":{"new-dep":"file:../../apps/sibling"}}},"packages":{"new-dep":["sibling@file:../../apps/sibling",{}]}}' > tools/bun/bun.lock
-expect_green
+jj --config git.colocate=false workspace add -r main "$T/noncolocated" >> "$T/jj.log" 2>&1 || { cat "$T/jj.log" >&2; exit 1; }
+if [ -e "$T/noncolocated/.git" ]; then
+    printf '%s\n' 'expected a non-colocated Jujutsu workspace' >&2
+    exit 1
+fi
+for checkout in "$T/repo" "$T/noncolocated"; do
+    cd "$checkout"
+    printf '%s\n' '{"name":"tool","packageManager":"bun@1.3.14","devDependencies":{"new-dep":"file:../../apps/sibling","sibling":"file:../../apps/sibling"}}' > tools/bun/package.json
+    expect_findings 'tools/bun/package.json: new devDependencies entry new-dep'
+    printf '%s\n' '{"lockfileVersion":1,"workspaces":{"":{"name":"tool","devDependencies":{"new-dep":"file:../../apps/sibling"}}},"packages":{"new-dep":["sibling@file:../../apps/sibling",{}]}}' > tools/bun/bun.lock
+    expect_green
+done
 
-printf '%s\n' 'dependency-lock: offline, stale and wrong workspace checks passed for npm, Bun and uv; CI and 0.x covered'
+printf '%s\n' 'dependency-lock: offline, stale and wrong workspace checks passed for npm, Bun and uv; Git, jj, CI and 0.x covered'

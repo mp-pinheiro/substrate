@@ -24,7 +24,7 @@ cmd_doctor() {
             [ -n "$command" ] || continue
             if ! jq -e --arg event "$event" --arg matcher "$matcher" --arg command "$command" '
                 [.hooks[$event][]?
-                    | select(.matcher == $matcher)
+                    | select(.matcher == $matcher or (($event == "WorktreeCreate" or $event == "WorktreeRemove") and .matcher == null and $matcher == "*"))
                     | .hooks[]?
                     | select((.type == "command") and (.command == $command))]
                 | length > 0
@@ -32,11 +32,11 @@ cmd_doctor() {
                 warn "$event hook registration missing or malformed: $command"
                 hooks_missing=1
             fi
-        done < <(jq -r '
+        done < <(project_hook_template | jq -r '
             .hooks | to_entries[] | .key as $event | .value[]
-            | .matcher as $matcher | .hooks[]
+            | (.matcher // "*") as $matcher | .hooks[]
             | [$event, $matcher, .command] | @tsv
-        ' "$KIT_ROOT/core/claude-hooks.json")
+        ')
         [ "$hooks_missing" -eq 0 ] && success "claude hooks wired"
     else
         warn ".claude/settings.json absent or invalid — write-time hooks unarmed (run init)"

@@ -301,7 +301,7 @@ function resolveLink(source: string, raw: string, allowDirectories: boolean, tre
   return { target, fragment };
 }
 
-function analyze(tree: TrackedTree, configured: Policy) {
+function analyze(tree: TrackedTree, configured: Policy, scope?: ReadonlySet<string>) {
   const findings: Diagnostic[] = [];
   const coverage: Diagnostic[] = [];
   const graph = new Map<string, Set<string>>();
@@ -320,7 +320,7 @@ function analyze(tree: TrackedTree, configured: Policy) {
     return doc;
   }
   for (const [file, classification] of configured.docs) {
-    if (classification.except.has("links")) continue;
+    if ((scope && !scope.has(file)) || classification.except.has("links")) continue;
     const actual = tree.inspect(file);
     if ("error" in actual) {
       findings.push({ path: file, line: 0, message: actual.error });
@@ -441,7 +441,7 @@ function diagnostics(items: Diagnostic[], prefix = ""): void {
   }
 }
 
-function readInput(name: "CONFIG" | "INVENTORY"): string {
+function readInput(name: "CONFIG" | "INVENTORY" | "SUBSTRATE_FULL_INVENTORY"): string {
   const location = process.env[name];
   if (!location) throw new Infra(`docs scanner requires ${name}`);
   try {
@@ -449,6 +449,11 @@ function readInput(name: "CONFIG" | "INVENTORY"): string {
   } catch {
     throw new Infra(`docs scanner cannot read ${name}`);
   }
+}
+
+function readInventory(name: "INVENTORY" | "SUBSTRATE_FULL_INVENTORY"): string[] {
+  const text = readInput(name).replace(/\n$/, "");
+  return text ? text.split("\n") : [];
 }
 
 function main(): number {
@@ -467,40 +472,49 @@ function main(): number {
     invalid("invalid JSON");
   }
   if (!isObject(config)) invalid("expected a JSON object");
-  const inventory = readInput("INVENTORY").replace(/\n$/, "");
-  const tree = trackedTree(root, inventory ? inventory.split("\n") : []);
+  const full = gate && process.env.SUBSTRATE_FULL_INVENTORY;
+  const inventory = readInventory(full ? "SUBSTRATE_FULL_INVENTORY" : "INVENTORY");
+  const scope = full && full !== process.env.INVENTORY ? new Set(readInventory("INVENTORY")) : undefined;
+  const tree = trackedTree(root, inventory);
   const configured = policy(config.docs, tree.files);
   for (const file of new Set([...configured.entrypoints, ...configured.standalone.keys()])) {
     const actual = tree.inspect(file);
     if ("error" in actual) invalid(`configured docs path ${file}: ${actual.error}`);
   }
-  const missing = configured.unclassified.map(file => ({ path: file, line: 0, message: "tracked Markdown has no docs policy" }));
+  const missing = [];
+  for (const file of configured.unclassified) {
+    if (!scope || scope.has(file)) missing.push({ path: file, line: 0, message: "tracked Markdown has no docs policy" });
+  }
   if (mode === "inventory") {
     diagnostics(missing);
     return missing.length > 0 ? (gate ? 10 : 1) : 0;
   }
-  const scan = analyze(tree, configured);
+  let { findings, coverage, graph } = analyze(tree, configured, configured.ratcheted ? undefined : scope);
+  if (scope && configured.ratcheted) {
+    findings = findings.filter(item => scope.has(item.path));
+    coverage = coverage.filter(item => scope.has(item.path));
+  }
   if (mode === "report") {
     console.log("## Documentation\n");
     console.log(`Tracked Markdown: ${configured.docs.size + missing.length}; classified: ${configured.docs.size}.`);
-    diagnostics(missing.concat(scan.findings), "[review] ");
-    diagnostics(scan.coverage, "[coverage] ");
-    for (const line of navigation(scan.graph, configured, true).lines) console.log(line);
+    diagnostics(missing.concat(findings), "[review] ");
+    diagnostics(coverage, "[coverage] ");
+    for (const line of navigation(graph, configured, true).lines) console.log(line);
     return 0;
   }
   if (configured.ratcheted) {
     const metrics = process.env.METRICS;
     if (!metrics) throw new Infra("ratcheted docs navigation requires METRICS");
-    const { count } = navigation(scan.graph, configured, false);
+    const { count } = navigation(graph, configured, false);
     try {
       appendFileSync(metrics, `${JSON.stringify({ name: "docs_unreachable_candidates", value: count, dir: "lo" })}\n`);
     } catch {
       throw new Infra("docs scanner cannot emit the navigation metric");
     }
   }
-  diagnostics(scan.findings);
-  diagnostics(scan.coverage, "[coverage] ");
-  return scan.findings.length > 0 ? (gate ? 10 : 1) : 0;
+  diagnostics(findings);
+  diagnostics(coverage, "[coverage] ");
+  return findings.length > 0 ? (gate ? 10 : 1) : 0;
 }
 
 if (import.meta.main) {

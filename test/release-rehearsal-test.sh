@@ -197,6 +197,16 @@ assert_user_work
 jq -e '.repository.status == "committed" and .userHarness.status == "skipped"' .git/substrate/maintenance-receipt.json >/dev/null || fail 'upgrade receipt lacks its committed, repo-only outcome'
 git diff --quiet "$previous" HEAD -- . ':(exclude).substrate' ':(exclude)substrate-baseline.json' || fail 'upgrade checkpoint committed unrelated paths'
 assert_user_work
+[ "$(git config --local --get merge.substrate-baseline.driver)" = 'substrate-engine baseline merge %O %A %B %P' ] \
+    || fail 'upgrade did not install the baseline merge driver'
+grep -Fxq 'substrate-baseline.json merge=substrate-baseline' .git/info/attributes || fail 'upgrade did not route the baseline through its merge driver'
+! jq -e '.hooks | has("WorktreeCreate") or has("WorktreeRemove")' .claude/settings.json >/dev/null \
+    || fail 'update rewrote the project scaffold that only bootstrap owns'
+"$release/substrate" bootstrap --repo-only --checkpoint
+assert_user_work
+jq -e '[.hooks.WorktreeCreate[]?.hooks[]?.command, .hooks.WorktreeRemove[]?.hooks[]?.command] == ["substrate-engine workspace hook-create", "substrate-engine workspace hook-remove"]' \
+    .claude/settings.json >/dev/null || fail 'bootstrap did not register the Claude workspace hooks'
+git diff --quiet HEAD -- .claude/settings.json || fail 'bootstrap left the workspace hooks uncommitted'
 expect_result 0 '' "$release/substrate-engine" markers
 expect_result 2 'protected path deleted outside the write hook: secrets/sample.txt' scan_deletion
 expect_result 1 '[XX] legacy oracle' audit_oracle
@@ -211,6 +221,16 @@ expect_result 2 'unknown command: markers' "$release/substrate-engine" markers
 expect_result 0 '' scan_deletion
 expect_result 0 'UNVERIFIABLE' audit_oracle
 assert_user_work
+grep -q 'substrate-engine workspace' .claude/settings.json || fail 'the 0.4.7 installer now removes the workspace hooks; update the rollback notes'
+jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' \
+    .claude/settings.json > "$work/rollback-settings.json" && mv "$work/rollback-settings.json" .claude/settings.json
+git config --local --unset-all merge.substrate-baseline.driver
+grep -Fvx 'substrate-baseline.json merge=substrate-baseline' .git/info/attributes > "$work/rollback-attributes" || true
+mv "$work/rollback-attributes" .git/info/attributes
+jq -e '(.hooks | has("WorktreeCreate") or has("WorktreeRemove") | not) and (.hooks.PreToolUse | length > 0)' .claude/settings.json >/dev/null \
+    || fail 'documented rollback cleanup left workspace hooks or dropped other hooks'
+! git config --local --get merge.substrate-baseline.driver >/dev/null || fail 'documented rollback cleanup left the merge driver'
+! grep -q 'merge=substrate-baseline' .git/info/attributes || fail 'documented rollback cleanup left the merge attribute'
 no_release_refs
 
 for path in .omp .claude .local/bin; do

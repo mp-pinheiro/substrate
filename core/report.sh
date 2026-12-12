@@ -7,7 +7,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 0
 report_v1=false
-if [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^[1-9][0-9]*\. ]]; then
+if [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*([.]|$) ]]; then
     report_v1=true
 fi
 

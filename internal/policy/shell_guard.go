@@ -22,10 +22,14 @@ func baselineFlagDecision(cmd string) (Decision, bool) {
 	if !matchAnyLine(reBaselineFlags, cmd) {
 		return allow(), false
 	}
+	return baselineMutationDecision(cmd), true
+}
+
+func baselineMutationDecision(cmd string) Decision {
 	if !sanctionedBaselineCommand(cmd) {
-		return block("BLOCKED: only a standalone substrate or substrate-engine command may move the ratchet baseline (--accept-regression, --update-baseline or --tighten); other programs, chains, pipes, redirections and substitutions are blocked so the reviewed command is the whole command\n"), true
+		return block("BLOCKED: only a standalone substrate or substrate-engine command may move the ratchet baseline (--accept-regression, --update-baseline or --tighten); other programs, chains, pipes, redirections and substitutions are blocked so the reviewed command is the whole command\n")
 	}
-	return ask("Bash command moves the ratchet baseline (--accept-regression, --update-baseline or --tighten): it raises a ceiling or grandfathers debt, and the result lands in substrate-baseline.json. Approve only after reviewing the metric and the reason."), true
+	return ask("Bash command moves the ratchet baseline (--accept-regression, --update-baseline or --tighten): it raises a ceiling or grandfathers debt, and the result lands in substrate-baseline.json. Approve only after reviewing the metric and the reason.")
 }
 
 func askInstructionFile(name string) Decision {
@@ -40,9 +44,18 @@ func askListedPath(path string) Decision {
 	return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", path)
 }
 
-func guardWholeCommand(in Input, cfg *config.Config) Decision {
-	findings, parsed := judgeShell(in.Command, cfg, in.RepoRoot, in.Cwd)
-	if !parsed {
+func guardWholeCommand(in Input, cfg *config.Config, vcsGuard func(vcsInvocation) Decision) Decision {
+	analysis := judgeShell(in, cfg, vcsGuard)
+	var findings []*finding
+	if analysis != nil {
+		if analysis.vcsDecision.Level == LevelBlock {
+			return analysis.vcsDecision
+		}
+		findings = analysis.findings
+	} else {
+		if hasDirectCommit(in.Command, in.RepoRoot) {
+			return directCommitDecision()
+		}
 		opaque := (&judge{cfg: cfg, repoRoot: in.RepoRoot}).opaque(in.Command)
 		if opaque != nil && opaque.level == LevelBlock {
 			return block("BLOCKED: Bash command names governed path %s (%s) and its syntax cannot be analyzed\n", opaque.path, opaque.label)
@@ -54,6 +67,10 @@ func guardWholeCommand(in Input, cfg *config.Config) Decision {
 	var asked *finding
 	for _, f := range findings {
 		switch {
+		case f.label == "direct commit":
+			return directCommitDecision()
+		case f.label == "baseline merge driver":
+			return block("BLOCKED: run the baseline merge driver through Git, or use substrate baseline resolve\n")
 		case f.level == LevelBlock && f.redirect:
 			return block("BLOCKED: shell redirection targets governed path %s (%s)\n", f.path, f.label)
 		case f.level == LevelBlock:
@@ -61,6 +78,9 @@ func guardWholeCommand(in Input, cfg *config.Config) Decision {
 		case asked == nil:
 			asked = f
 		}
+	}
+	if analysis != nil && analysis.baselineUpdate {
+		return baselineMutationDecision(in.Command)
 	}
 	if d, hit := baselineFlagDecision(in.Command); hit {
 		return d

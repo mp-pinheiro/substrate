@@ -40,16 +40,14 @@ func run(ctx context.Context, args []string, stdin io.Reader) error {
 		return err
 	}
 	var updates []update
-	var gitDir, remote string
+	var gitDir, remote, pushURL string
 	switch args[0] {
 	case "push":
 		if len(args) != 3 {
 			return fmt.Errorf("expected Git pre-push remote name and URL")
 		}
 		updates, err = readUpdates(stdin)
-		if err == nil && hasNewRef(updates) {
-			remote = trackingRemote(ctx, root, args[1], args[2])
-		}
+		remote, pushURL = args[1], args[2]
 	case "ci":
 		return p.checkCI(ctx, root, args[1:])
 	case "jj-transport":
@@ -60,7 +58,7 @@ func run(ctx context.Context, args []string, stdin io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return p.checkUpdates(ctx, root, gitDir, remote, updates)
+	return p.checkUpdates(ctx, root, gitDir, remote, pushURL, updates)
 }
 
 func (p *Policy) checkCI(ctx context.Context, root string, args []string) error {
@@ -79,34 +77,43 @@ func (p *Policy) checkCI(ctx context.Context, root string, args []string) error 
 	}
 	var known []string
 	if zeroID(base) && len(args) == 3 {
-		known = ciTrackingBases(ctx, root, args[2])
+		if trunk := ciTrunkBase(ctx, root, args[2]); trunk != "" {
+			known = []string{trunk}
+		}
 	}
 	return p.checkRanges(ctx, root, "", []update{{old: base, new: head}}, known)
 }
 
-func ciTrackingBases(ctx context.Context, root, updatedRef string) []string {
-	branch, isBranch := strings.CutPrefix(updatedRef, "refs/heads/")
-	if !isBranch && !strings.HasPrefix(updatedRef, "refs/tags/") {
-		return nil
+func ciTrunkBase(ctx context.Context, root, updatedRef string) string {
+	if updatedRef == "refs/heads/main" || (!strings.HasPrefix(updatedRef, "refs/heads/") && !strings.HasPrefix(updatedRef, "refs/tags/")) {
+		return ""
 	}
 	if _, err := gitOutput(ctx, root, "", "check-ref-format", updatedRef); err != nil {
-		return nil
+		return ""
 	}
 	const tracking = "refs/remotes/origin/"
-	refs, err := gitOutput(ctx, root, "", "for-each-ref", "--format=%(objectname) %(objecttype) %(refname) %(symref)", tracking)
+	refs, err := gitOutput(ctx, root, "", "for-each-ref", "--format=%(objectname) %(objecttype) %(refname) %(symref)", tracking+"main", tracking+"master")
 	if err != nil {
-		return nil
+		return ""
 	}
-	var known []string
+	var master string
 	for refs != "" {
 		line, rest, _ := strings.Cut(refs, "\n")
 		refs = rest
 		fields := strings.Fields(line)
-		if len(fields) == 3 && objectID(fields[0]) && fields[1] == "commit" && fields[2] != tracking+"HEAD" && (!isBranch || fields[2] != tracking+branch) {
-			known = append(known, fields[0])
+		if len(fields) != 3 || !objectID(fields[0]) || fields[1] != "commit" {
+			continue
+		}
+		switch fields[2] {
+		case tracking + "main":
+			return fields[0]
+		case tracking + "master":
+			if updatedRef != "refs/heads/master" {
+				master = fields[0]
+			}
 		}
 	}
-	return known
+	return master
 }
 
 func objectID(s string) bool {
@@ -203,42 +210,79 @@ func remoteName(s string) bool {
 	return s != "" && s[0] != '-' && !strings.ContainsAny(s, "/:\\ \t\r\n")
 }
 
-func trackingRemote(ctx context.Context, root, remote, url string) string {
-	if !remoteName(remote) {
-		return ""
-	}
-	fetch, err := gitOutput(ctx, root, "", "remote", "get-url", "--all", "--", remote)
-	if err != nil || fetch != url {
-		return ""
-	}
-	return remote
+func gitOutput(ctx context.Context, root, gitDir string, args ...string) (string, error) {
+	return gitOutputEnv(ctx, root, gitDir, []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_GRAFT_FILE=/dev/null"}, args...)
 }
 
-func gitOutput(ctx context.Context, root, gitDir string, args ...string) (string, error) {
+func gitOutputEnv(ctx context.Context, root, gitDir string, env []string, args ...string) (string, error) {
 	prefix := []string{"--no-replace-objects", "-c", "core.fsmonitor=false"}
 	if gitDir != "" {
 		prefix = append(prefix, "--git-dir", gitDir)
 	}
-	res, runErr := xshell.RunInEnv(ctx, root, []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_GRAFT_FILE=/dev/null"}, "git", append(prefix, args...)...)
+	res, runErr := xshell.RunInEnv(ctx, root, env, "git", append(prefix, args...)...)
 	if err := xshell.ExitErr(res, runErr); err != nil {
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(res.Stderr)))
 	}
 	return strings.TrimSuffix(string(res.Stdout), "\n"), nil
 }
 
-func (p *Policy) checkUpdates(ctx context.Context, root, gitDir, remote string, updates []update) error {
+func (p *Policy) checkUpdates(ctx context.Context, root, gitDir, remote, pushURL string, updates []update) error {
 	if len(updates) == 0 {
 		return nil
 	}
 	var known []string
-	if remote != "" && hasNewRef(updates) {
-		refs, err := gitOutput(ctx, root, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/"+remote+"/", "refs/jj/remote-tags/"+remote+"/")
+	if remoteName(remote) && hasNewRef(updates) {
+		var err error
+		known, err = verifiedRemoteBases(ctx, root, gitDir, remote, pushURL)
 		if err != nil {
-			return fmt.Errorf("cannot read locally known bases for remote %q: %w", remote, err)
+			return err
 		}
-		known = strings.Fields(refs)
 	}
 	return p.checkRanges(ctx, root, gitDir, updates, known)
+}
+
+func verifiedRemoteBases(ctx context.Context, root, gitDir, remote, pushURL string) ([]string, error) {
+	refs, err := gitOutput(ctx, root, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/"+remote+"/", "refs/jj/remote-tags/"+remote+"/")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read locally known bases for remote %q: %w", remote, err)
+	}
+	known := strings.Fields(refs)
+	if len(known) == 0 {
+		return nil, nil
+	}
+	urls := []string{pushURL}
+	if pushURL == "" {
+		destinations, err := gitOutput(ctx, root, gitDir, "remote", "get-url", "--push", "--all", "--", remote)
+		if err != nil {
+			return nil, fmt.Errorf("cannot resolve push destinations for remote %q: %w", remote, err)
+		}
+		urls = strings.Split(destinations, "\n")
+	}
+	for _, url := range urls {
+		refs, err := gitOutputEnv(ctx, root, gitDir, nil, "ls-remote", "--refs", "--", url)
+		if err != nil {
+			return nil, fmt.Errorf("cannot verify new ref bases at remote %q: %w", remote, err)
+		}
+		live := make(map[string]struct{})
+		for refs != "" {
+			line, rest, _ := strings.Cut(refs, "\n")
+			refs = rest
+			if oid, _, ok := strings.Cut(line, "\t"); ok {
+				live[oid] = struct{}{}
+			}
+		}
+		bases := known[:0]
+		for _, oid := range known {
+			if _, ok := live[oid]; ok {
+				bases = append(bases, oid)
+			}
+		}
+		known = bases
+		if len(known) == 0 {
+			break
+		}
+	}
+	return known, nil
 }
 
 func (p *Policy) checkRanges(ctx context.Context, root, gitDir string, updates []update, known []string) error {

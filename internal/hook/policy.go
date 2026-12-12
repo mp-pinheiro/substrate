@@ -1,25 +1,27 @@
 package hook
 
 import (
+	"context"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 )
 
 const msgNoDecision = "blocked: policy returned no decision level\n"
 
-func buildInput(payload []byte, cmdPaths ...string) (policy.Input, bool) {
-	v, decodeFailed := decodePayload(payload)
-	if decodeFailed {
-		return policy.Input{Raw: payload}, true
+func buildInput(payload hookPayload, cmdPaths ...string) (policy.Input, bool) {
+	if payload.malformed {
+		return policy.Input{Raw: payload.data}, true
 	}
-	return decodedInput(payload, v, cmdPaths...)
+	return decodedInput(payload.data, payload.value, cmdPaths...)
 }
 
 func decodedInput(payload []byte, v canonjson.Value, cmdPaths ...string) (policy.Input, bool) {
@@ -90,23 +92,26 @@ func preToolUseOutput(doc *canonjson.Object) (stdout, stderr []byte, code int) {
 	return append(body, '\n'), nil, 0
 }
 
-func pathInput(e env, stdin io.Reader) (policy.Input, *config.Config, error) {
-	payload, _ := io.ReadAll(stdin)
-	v, failed := decodePayload(payload)
-	if failed {
+func pathInput(e env, payload hookPayload) (policy.Input, *config.Config, error) {
+	if payload.malformed {
 		return policy.Input{}, nil, nil
 	}
-	in, _ := decodedInput(payload, v)
-	tool, _ := jqAlt(v, "tool_name")
+	in, _ := buildInput(payload)
+	tool, _ := jqAlt(payload.value, "tool_name")
 	if tool == "NotebookEdit" && in.FilePath == "" {
-		in.FilePath, _ = jqAlt(v, "tool_input.notebook_path")
-	}
-	if in.FilePath == "" {
-		return in, nil, nil
+		in.FilePath, _ = jqAlt(payload.value, "tool_input.notebook_path")
 	}
 	paths := e.paths()
 	major := kitver.Major(paths.RepoRoot)
-	if major < 1 && (tool == "MultiEdit" || tool == "NotebookEdit") {
+	if major >= 1 {
+		if in.FilePath == "" {
+			in.FilePath = payloadFilePath(payload.value)
+		}
+		if in.FilePath != "" && !filepath.IsAbs(in.FilePath) && filepath.IsAbs(in.Cwd) {
+			in.FilePath = filepath.Join(in.Cwd, in.FilePath)
+		}
+	}
+	if in.FilePath == "" || major < 1 && (tool == "MultiEdit" || tool == "NotebookEdit") {
 		in.FilePath = ""
 		return in, nil, nil
 	}
@@ -117,8 +122,8 @@ func pathInput(e env, stdin io.Reader) (policy.Input, *config.Config, error) {
 	return in, cfg, nil
 }
 
-func dispatchProtectPaths(e env, stdin io.Reader) int {
-	in, cfg, err := pathInput(e, stdin)
+func dispatchProtectPaths(e env, payload hookPayload) int {
+	in, cfg, err := pathInput(e, payload)
 	if in.FilePath == "" {
 		return 0
 	}
@@ -128,15 +133,22 @@ func dispatchProtectPaths(e env, stdin io.Reader) int {
 	return render(in, policy.ProtectPaths(in, cfg, e.repoRoot))
 }
 
-func dispatchCheckHard(e env, stdin io.Reader) int {
-	in, cfg, err := pathInput(e, stdin)
+func dispatchCheckHard(e env, payload hookPayload) int {
+	in, cfg, err := pathInput(e, payload)
 	if in.FilePath == "" {
 		return 0
 	}
 	if err != nil {
 		return failVerifierPolicy(err)
 	}
-	d := policy.CheckpointDecision(in.FilePath, cfg, kitver.Major(e.paths().RepoRoot))
+	major := kitver.Major(e.paths().RepoRoot)
+	path := in.FilePath
+	if major >= 1 && filepath.IsAbs(path) {
+		if rel, err := filepath.Rel(e.repoRoot, path); err == nil {
+			path = rel
+		}
+	}
+	d := policy.CheckpointDecision(path, cfg, major)
 	switch d.Level {
 	case policy.LevelAllow, policy.LevelWarn:
 		return 0
@@ -148,8 +160,7 @@ func dispatchCheckHard(e env, stdin io.Reader) int {
 	return 2
 }
 
-func dispatchProtectCommand(e env, stdin io.Reader) int {
-	payload, _ := io.ReadAll(stdin)
+func dispatchProtectCommand(ctx context.Context, e env, payload hookPayload) int {
 	in, decodeFailed := buildInput(payload, "tool_input.command", "command")
 	if decodeFailed {
 		return render(in, policy.Decision{Level: policy.LevelBlock, Message: "blocked: malformed Bash tool payload\n"})
@@ -158,6 +169,7 @@ func dispatchProtectCommand(e env, stdin io.Reader) int {
 		return 0
 	}
 	in.RepoRoot = e.repoRoot
+	major := kitver.Major(e.repoRoot)
 	paths := e.paths()
 	info, statErr := os.Stat(paths.ConfigPath)
 	present := statErr == nil && !info.IsDir()
@@ -169,12 +181,33 @@ func dispatchProtectCommand(e env, stdin io.Reader) int {
 			corrupt = true
 		} else {
 			cfg = loaded
-			if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, kitver.Major(e.repoRoot)); err != nil {
+			if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
 				return failVerifierPolicy(err)
 			}
 		}
 	}
-	return render(in, policy.ProtectCommand(in, cfg, present, corrupt))
+	return render(in, policy.ProtectCommandWithCheckoutRail(ctx, in, cfg, major, present, corrupt, os.Getenv("REPO_ROOT") != "", otherOwnedCheckout))
+}
+
+func otherOwnedCheckout(metadata, session, target string) (string, string, error) {
+	checkouts, err := lifecycle.SessionCheckouts(metadata, session)
+	if err != nil {
+		return "", "", fmt.Errorf("list session checkouts: %w", err)
+	}
+	target = checkout.Canonical(target)
+	var other, otherSession string
+	for _, c := range checkouts {
+		if len(c.OwnedPaths) == 0 {
+			continue
+		}
+		if checkout.Canonical(c.Root) == target {
+			return "", "", nil
+		}
+		if other == "" {
+			other, otherSession = c.Root, c.Session
+		}
+	}
+	return other, otherSession, nil
 }
 
 func failVerifierPolicy(err error) int {
@@ -182,8 +215,7 @@ func failVerifierPolicy(err error) int {
 	return 2
 }
 
-func dispatchEnforceJJ(e env, stdin io.Reader) int {
-	payload, _ := io.ReadAll(stdin)
+func dispatchEnforceJJ(e env, payload hookPayload) int {
 	in, decodeFailed := buildInput(payload, "tool_input.command", "command")
 	if decodeFailed {
 		in.Command = ""
@@ -191,11 +223,17 @@ func dispatchEnforceJJ(e env, stdin io.Reader) int {
 	return render(in, policy.EnforceJJ(in, e.repoRoot))
 }
 
-func dispatchEnforceConventionalCommits(e env, stdin io.Reader) int {
-	payload, _ := io.ReadAll(stdin)
+func dispatchEnforceConventionalCommits(e env, payload hookPayload) int {
 	in, decodeFailed := buildInput(payload, "tool_input.command", "command")
 	if decodeFailed {
 		in.Command = ""
 	}
-	return render(in, policy.EnforceConventionalCommits(in, e.repoRoot))
+	decision := policy.EnforceConventionalCommits(in, e.repoRoot)
+	if decision.Level == policy.LevelBlock && kitver.Major(e.repoRoot) >= 1 {
+		in.RepoRoot = e.repoRoot
+		if !policy.HasGovernedJJCommit(in) {
+			return 0
+		}
+	}
+	return render(in, decision)
 }

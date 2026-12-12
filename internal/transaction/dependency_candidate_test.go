@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mp-pinheiro/substrate/internal/engineselect"
 	"github.com/mp-pinheiro/substrate/internal/maintenance"
 	"github.com/mp-pinheiro/substrate/internal/transaction"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
@@ -35,7 +36,17 @@ func TestDependencyLockInIsolatedCandidates(t *testing.T) {
 			t.Fatalf("build temporary engine: %v\n%s", err, out)
 		}
 	}
+	engine, err = filepath.Abs(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := engineselect.VersionOf(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("SUBSTRATE_ENGINE_BIN", engine)
 	t.Setenv("SUBSTRATE_KIT_ROOT", repo)
@@ -64,8 +75,8 @@ func TestDependencyLockInIsolatedCandidates(t *testing.T) {
 	}
 	for _, fixture := range [][2]string{
 		{".substrate/VERSION", "1.0.0\n"},
-		{".substrate/vendor.json", `{"source":"worktree","version":"1.0.0"}`},
-		{".substrate/engine.json", `{"version":"1.0.0","binary_sha256":"` + strings.Repeat("0", 64) + `"}`},
+		{".substrate/vendor.json", `{"source":"worktree","version":"` + version + `"}`},
+		{".substrate/engine.json", `{"version":"` + version + `","binary_sha256":"` + strings.Repeat("0", 64) + `"}`},
 		{".substrate/langmap.json", `{ ".json": {"profile":"base","mode":"exempt"} }`},
 		{"substrate.json", `{"profiles":["base","typescript"],"unscanned":[".substrate/**"]}`},
 		{"substrate-baseline.json", `{"metrics":{},"direction":{}}`},

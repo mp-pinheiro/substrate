@@ -16,14 +16,14 @@ import (
 
 // runMerged reproduces bash's `2>&1`: a shared pipe fd preserves real write
 // order, which separate xshell.Result buffers cannot (os/exec copies each pipe through its own goroutine, losing interleaving).
-func runMerged(ctx context.Context, dir, name string, args ...string) (string, int, error) {
+func runMerged(ctx context.Context, dir, name string, extraEnv []string, args ...string) (string, int, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return "", -1, fmt.Errorf("lifecycle: open pipe: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), extraEnv...)
 	cmd.Stdout = w
 	cmd.Stderr = w
 
@@ -120,12 +120,16 @@ func objStringOK(obj *canonjson.Object, key string) (string, bool) {
 	return s, ok && isString
 }
 
-func (e *Engine) runAutoCheckpoint(ctx context.Context, session string) (string, int, error) {
+func (e *Engine) runAutoCheckpoint(ctx context.Context, session string, checkoutAware bool) (string, int, error) {
 	bin, err := xshell.EngineBin()
 	if err != nil {
 		return "", -1, fmt.Errorf("auto-checkpoint: %w", err)
 	}
-	return runMerged(ctx, e.paths.RepoRoot, bin,
+	var extraEnv []string
+	if checkoutAware {
+		extraEnv = []string{"REPO_ROOT=" + e.paths.RepoRoot, "SUBSTRATE_DIR=" + e.paths.SubstrateDir}
+	}
+	return runMerged(ctx, e.paths.RepoRoot, bin, extraEnv,
 		"checkpoint",
 		"--session", session,
 		"--message", "chore(agent): checkpoint owned work at session stop",

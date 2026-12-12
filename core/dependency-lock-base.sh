@@ -75,6 +75,10 @@ dependency_lock_check() {
     if [ -d .jj ]; then
         lock_ref=$(jj log -r @ --no-graph -T commit_id) || die_infra "cannot resolve the Jujutsu working-copy revision"
         [ -n "$lock_ref" ] || die_infra "cannot resolve the Jujutsu working-copy revision"
+        if [ ! -e .git ]; then
+            local -x GIT_DIR
+            GIT_DIR=$(jj git root) || die_infra "cannot resolve the Jujutsu Git directory"
+        fi
     fi
     if [ -n "$lock_ref" ]; then
         diff_target=("$lock_ref")

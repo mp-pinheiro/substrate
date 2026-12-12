@@ -83,19 +83,38 @@ func differentHelper(raw int) string {
     limit := discard(transformed, 3)
     return revert(limit, false)
 }
+
+func sumBreakdown(input int) int {
+    normalized := (input + 10) * 3
+    doubled := normalized * input
+    combined := doubled + normalized
+    return combined*(input+2) + normalized
+}
+
+func subtractBreakdown(input int) int {
+    normalized := (input + 10) * 3
+    doubled := normalized * input
+    combined := doubled - normalized
+    return combined*(input+2) + normalized
+}
 GO
 out=$("$SUBSTRATE_ENGINE_BIN" advisory near-miss)
-[[ "$out" == *'1 candidate pairs'*'firstHelper'*'editedHelper'* && "$out" != *'differentHelper'* ]] || fail "clone controls: $out"
+[[ "$out" == *'2 candidate pairs'*'firstHelper'*'editedHelper'* && "$out" != *'differentHelper'* ]] || fail "clone controls: $out"
+[[ "$out" == *'sumBreakdown'*'subtractBreakdown'* ]] || fail "different-behavior candidate missing: $out"
 cat > "$T/cpd-known.json" <<'JSON'
 {"statistics":{"total":{"percentage":1.5,"clones":1}},"duplicates":[{"firstFile":{"name":"./calculation.go","start":9,"end":11},"secondFile":{"name":"calculation.go","start":16,"end":18}}]}
 JSON
 out=$("$SUBSTRATE_ENGINE_BIN" advisory near-miss --jscpd "$T/cpd-known.json")
-[[ "$out" == *'1 candidate pairs; 1 already covered; 0 extra.'* && "$out" != *'editedHelper'* ]] || fail "already-covered pair: $out"
+[[ "$out" == *'2 candidate pairs; 1 already covered; 1 extra.'* && "$out" != *'editedHelper'* ]] || fail "already-covered pair: $out"
 if ! out=$("$SUBSTRATE_ENGINE_BIN" gate 2>&1); then
     fail "the advisory changes did not pass the blocking gate: $out"
 fi
-out=$(bash .substrate/report.sh)
-[[ "$out" == *'## Duplicate code'*'## Near-miss duplicates'*'1 extra.'*'## Cognitive complexity'*'estimate'* ]] || fail "integrated report: $out"
+for kit_version in 1.0.0 01.0.0; do
+    printf '%s\n' "$kit_version" > .substrate/VERSION
+    out=$(bash .substrate/report.sh)
+    [[ "$out" == *'## Duplicate code'*'## Near-miss duplicates'*'2 extra.'*'## Cognitive complexity'*'estimate'* ]] || fail "integrated report on kit $kit_version: $out"
+done
+printf '1.0.0\n' > .substrate/VERSION
 git add calculation.go ignored/scoped.go
 git commit -qm 'add nested branches and copy helper'
 out=$("$SUBSTRATE_ENGINE_BIN" advisory complexity)

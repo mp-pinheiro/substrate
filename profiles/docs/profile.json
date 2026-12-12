@@ -3,7 +3,7 @@
   "claims": { ".md": { "mode": "owned", "owner": "docs" } },
   "toolchain": [],
   "checks": ["60-docs-inventory.sh", "61-docs-local-links.sh", "62-docs-examples.sh"],
-  "blind_checks": [{ "tools": ["bun"], "fails": ["60-docs-inventory.sh", "61-docs-local-links.sh"] }],
+  "blind_checks": [{ "tools": ["bun"], "fails": ["60-docs-inventory.sh", "61-docs-local-links.sh", "62-docs-examples.sh"] }],
   "check_fixtures": [
     { "file": "fixtures/bad-unclassified.md", "dest": "unclassified/bad-unclassified.md", "fails": "60-docs-inventory.sh" },
     { "file": "fixtures/bad-local-link.md", "dest": "docs/bad-local-link.md", "fails": "61-docs-local-links.sh" },

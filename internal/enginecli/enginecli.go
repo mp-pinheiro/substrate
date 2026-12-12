@@ -8,6 +8,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/advisory"
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
+	"github.com/mp-pinheiro/substrate/internal/baselinemerge"
 	"github.com/mp-pinheiro/substrate/internal/enginepin"
 	"github.com/mp-pinheiro/substrate/internal/engineselect"
 	"github.com/mp-pinheiro/substrate/internal/gate"
@@ -15,6 +16,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/maintenance"
 	"github.com/mp-pinheiro/substrate/internal/receipt"
 	"github.com/mp-pinheiro/substrate/internal/transaction"
+	"github.com/mp-pinheiro/substrate/internal/workspace"
 )
 
 func Run(args []string, version string) int {
@@ -47,6 +49,8 @@ func Run(args []string, version string) int {
 		return hook.Dispatch(context.Background(), args[1], args[2:], os.Stdin)
 	case "gate":
 		return gate.Run(context.Background(), args[1:], version)
+	case "baseline":
+		return baselinemerge.Run(context.Background(), args[1:])
 	case "advisory":
 		root, err := os.Getwd()
 		if err == nil {
@@ -73,6 +77,8 @@ func Run(args []string, version string) int {
 			return 2
 		}
 		return rc
+	case "workspace":
+		return workspace.Run(context.Background(), args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "restructure":
 		rc := transaction.RunRestructure(context.Background(), args[1:])
 		if rc == transaction.ExitPreflight {
@@ -130,7 +136,7 @@ func Run(args []string, version string) int {
 		}
 		return rc
 	case "capabilities":
-		caps := []string{"advisory", "author-policy", "capabilities", "checkpoint", "gate", "gitleaks-deep-key", "hook", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version"}
+		caps := []string{"advisory", "author-policy", "baseline", "capabilities", "checkpoint", "gate", "gitleaks-deep-key", "hook", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version", "workspace"}
 		sort.Strings(caps)
 		for _, c := range caps {
 			if _, err := fmt.Fprintf(os.Stdout, "%s\n", c); err != nil {

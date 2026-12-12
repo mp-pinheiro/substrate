@@ -209,7 +209,7 @@ func TestWholeCommandGuardReplayShapes(t *testing.T) {
 		"gh api repos/o/r/contents/.substrate/engine-shim.sh --jq .name":                         LevelAllow,
 		"ls *":           LevelAllow,
 		"rm -rf build/*": LevelAllow,
-		"jj split -r @- .substrate/gate.sh -m 'chore: vendor'":                                    LevelAllow,
+		"jj split -r @- .substrate/gate.sh -m 'chore: vendor'":                                    LevelBlock,
 		"rm -f .zcompdump .zcompdump-host-5.9":                                                    LevelBlock,
 		"jj restore --from @- .substrate":                                                         LevelBlock,
 		"git checkout -- substrate-baseline.json .substrate/gate.sh && git status --porcelain=v1": LevelBlock,

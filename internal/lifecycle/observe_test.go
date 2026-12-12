@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
@@ -201,7 +200,7 @@ func TestObserveDriftNoticeTracksRemainingOwnership(t *testing.T) {
 	engine := New(config.Paths{RepoRoot: root}, &vcs.Repo{Root: root, Kind: vcs.KindJJ})
 	run := func(action string) {
 		t.Helper()
-		if res := engine.Run(context.Background(), []string{action}, strings.NewReader(`{"session_id":"s1"}`)); res.Code != 0 {
+		if res := engine.Run(context.Background(), []string{action}, []byte(`{"session_id":"s1"}`)); res.Code != 0 {
 			t.Fatalf("%s: code %d: %s", action, res.Code, res.Stderr)
 		}
 	}

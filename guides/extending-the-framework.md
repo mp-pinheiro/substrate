@@ -47,7 +47,7 @@ Path protection: a `case` arm in `core/hooks/protect-paths.sh` and its mirror en
 echo '{"tool_input":{"file_path":"substrate-baseline.json"}}' | .substrate/hooks/protect-paths.sh; echo $?
 ```
 
-Kit changes reach consumer repos via `substrate bootstrap`. Never edit `.substrate/` directly; `80-vendor-drift.sh` catches drift.
+Kit changes reach consumer repos through `substrate bootstrap`. Never edit `.substrate/` directly. In the kit repository, `test/vendor-drift-test.sh` reports a vendored file that differs from `core/`.
 
 ## Bootstrapping a repo
 

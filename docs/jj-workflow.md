@@ -2,7 +2,7 @@
 
 This repo is a **colocated [Jujutsu](https://jj-vcs.github.io/jj/) + git** repository: `jj` is
 the primary interface and a real `.git/` directory sits alongside `.jj/`. Plain `git` still
-works for **reading** (`log`/`status`/`diff`/`show`), but a hook (`.substrate/hooks/enforce-jj.sh`)
+works for **reading** (`log`/`status`/`diff`/`show`), but the engine's enforce-jj hook
 blocks mutating git — every VCS change goes through jj.
 
 > Git's `HEAD` is left **detached** on purpose — jj drives the working copy, so there is no
@@ -11,7 +11,9 @@ blocks mutating git — every VCS change goes through jj.
 **The jj mindset.** `@` (the working copy) is snapshotted continuously; commit early and often
 with `jj commit`, because commits are local and cheap. The checkpoint transaction records the
 commit and its publication bookmark; do not use generic history rewinds to recover a blocked
-checkpoint. Never hoard finished work in an uncommitted `@` — checkpoint before publication.
+checkpoint. Never hoard finished work in an uncommitted `@` — a step you didn't checkpoint is
+not a recoverable publication point. Committing is local; **pushing** is the explicit user action
+that publishes to a remote.
 
 ## One-time user config
 
@@ -23,9 +25,6 @@ Set once per machine with `jj config edit --user` (`~/.config/jj/config.toml`):
 # so treat every remote bookmark as immutable (jj will refuse to rebase it).
 'immutable_heads()' = 'builtin_immutable_heads() | remote_bookmarks()'
 
-[aliases]
-# `jj tug`: advance the nearest bookmark (e.g. main) to your latest finished change.
-tug = ['bookmark', 'advance', '--to', '@-']
 ```
 
 `jj b` is a built-in shorthand for `jj bookmark`.
@@ -36,12 +35,10 @@ tug = ['bookmark', 'advance', '--to', '@-']
 jj config set --repo experimental-advance-branches.enabled-branches '["main"]'
 ```
 
-With it, `main` follows every `jj commit` / `jj new` automatically (Git-style), so trunk work
-is just `jj commit` then `jj git push` — no manual `jj tug`. `jj tug` stays the tool for feature
-bookmarks, which are deliberately *not* auto-advanced.
+Set `"jj": { "auto_advance_trunk": false }` in `substrate.json` and rerun `substrate bootstrap` to turn trunk auto-advance off for the repo. Bootstrap then sets the repo-level list to `[]`, which also overrides a user-level `enabled-branches`.
 
-Set `"jj": { "auto_advance_trunk": false }` in `substrate.json` and rerun `substrate bootstrap`
-to disable trunk auto-advance for the repo (default: enabled).
+Checkpoint resolves and finalizes the local publication bookmark after verification.
+No generic bookmark-advance command is recovery for a blocked checkpoint.
 
 ## Model: trunk-based on `main`
 
@@ -69,7 +66,7 @@ Messages **must be [Conventional Commits](https://www.conventionalcommits.org)**
 
 Use path-scoped `jj commit <files> -m "…"` to split unrelated changes sitting together in `@`.
 
-Those commands are for a human shell. OMP and Claude agents finish owned work through `substrate checkpoint`; their enforcement blocks a direct `jj commit` and lets the checkpoint gate, tighten, and commit the exact owned paths. Kit maintenance uses the same boundary: `substrate bootstrap --checkpoint` and `substrate update --apply --checkpoint` create their own path-scoped local commits while leaving unrelated `@` changes in place. Neither path pushes.
+Those commands are for a human shell. OMP and Claude agents finish owned work through `substrate checkpoint`; their enforcement blocks a direct `jj commit` and lets the checkpoint gate, tighten, and commit the exact owned paths. On a 1.x kit the guard also recognizes commit forms behind jj and git global options (`jj --no-pager commit`, `git -c user.name=x commit`), jj's default and configured aliases (`jj ci`, `jj desc`), git aliases, and `jj split` and `jj metaedit`. Kit maintenance uses the same boundary: `substrate bootstrap --checkpoint` and `substrate update --apply --checkpoint` create their own path-scoped local commits while leaving unrelated `@` changes in place. Neither path pushes.
 
 When work is ready to leave your machine:
 
@@ -113,9 +110,9 @@ jj bookmark set my-feature -r @-
 jj git push --bookmark my-feature
 ```
 
-Address review comments by adding a commit on top, then `jj tug` (or
-`jj bookmark set my-feature -r @-`) and `jj git push` again. Because pushed bookmarks are
-immutable (config above), you won't accidentally rewrite them.
+Address review comments by adding a commit on top, then explicitly update the intended
+feature bookmark with `jj bookmark set my-feature -r @-` and push it. Because pushed
+bookmarks are immutable (config above), you won't accidentally rewrite them.
 
 ## Updating from the remote (there is no `git pull`)
 
@@ -124,10 +121,33 @@ jj git fetch
 jj rebase -d main             # move your in-progress work onto the updated main
 ```
 
+If the rebase leaves `substrate-baseline.json` conflicted on a 1.x kit, run `substrate baseline resolve`. In a workspace, `substrate workspace sync` fetches, rebases and resolves the baseline in one step.
+
+## Parallel work in workspaces
+
+On a 1.x kit, give each parallel task its own checkout of the repository. `substrate workspace new <name> --from main` creates the checkout `.workspaces/<name>`, which is a jj workspace in a jj repository (in a colocated repository it is also a git worktree) or a git worktree on a new branch in a git repository. Set `"workspaces": {"root": "<dir>"}` in `substrate.json` to use another directory inside the repository. The command adds the directory to `.git/info/exclude` and records the workspace's publication bookmark, which is its name unless `--bookmark` names another. In a jj workspace it also turns trunk auto-advance off and `snapshot.auto-update-stale` on, so a plain `jj commit` there leaves `main` where it is.
+
+Each checkout keeps its own state. Agent sessions track ownership in the checkout they edit, and `substrate checkpoint` commits there and advances that checkout's bookmark. Gate receipts are stored per checkout, so `jj push` in a workspace publishes only its own bookmark and never reuses another checkout's receipt. A secondary checkout without a recorded bookmark refuses to publish. `substrate workspace bookmark <bookmark>` records one for a workspace created by hand, and the same command starts the next PR of a stack without moving the previous bookmark. A checkpoint that starts while another checkout's checkpoint holds the repository lock waits for it to finish.
+
+| Task | Command |
+|------|---------|
+| Create a workspace | `substrate workspace new <name> [--from <rev>] [--bookmark <bookmark>]` |
+| List checkouts with their bookmark, ahead and behind counts, stale state, sessions holding pending work and unpushed commits | `substrate workspace list` |
+| Rebase onto the updated trunk | `substrate workspace sync [--onto <rev>]` |
+| Record or change the publication bookmark | `substrate workspace bookmark <bookmark> [--checkout <path>]` |
+| Remove a finished workspace | `substrate workspace done <name>` |
+
+`sync` fetches when a remote exists, rebases the checkout's commits onto the trunk, resolves `substrate-baseline.json` conflicts to the trunk's version and reports a read-only gate verdict. The next checkpoint tightens improvements. `done` refuses while the workspace holds owned work or unpushed commits; otherwise it removes the checkout together with its registry record, receipt and session ledgers.
+
+Agents enter a workspace by running commands in it. omp's `substrate_workspace` tool creates one and binds the session to it; Bash keeps its working directory, so commands for the workspace start with the `cd .workspaces/<name> &&` prefix that the turn prompt shows, and `substrate_checkpoint` takes an optional `checkout` to pick a checkout explicitly. `claude --worktree <name>` creates the same workspace through Substrate's `WorktreeCreate` hook and runs the Claude session inside it. A session that edits several checkouts commits each through its own checkpoint, and the stop check covers all of them. While a session has uncommitted work in one checkout, the guard refuses jj commands that rewrite history or move `@` in another checkout of the same repository.
+
+### Baseline merges
+
+The trunk's `substrate-baseline.json` is authoritative. When a rebase or merge combines two edited baselines, Substrate takes the trunk's file, the gate compares the merged tree against it, and the next checkpoint tightens improvements. A metric above the trunk's ceiling plus its tolerance fails until `--accept-regression=<metric>` with a reason raises it. An `accepted` record from the rebased branch is shown as context and never applied. Git uses a merge driver installed in the repository's local config and `info/attributes`, so `git rebase main` and `git merge main` never stop on the file; finish the rebase or merge before gating. jj does not read `.gitattributes`, so run `substrate baseline resolve` after a rebase leaves baseline conflicts, or let `substrate workspace sync` resolve them. Resolution never raises a ceiling, so agents may run it without approval.
+
 ## Gotchas
 
 - If jj reports a non-tracking `main@origin`, run once: `jj bookmark track main --remote=origin`.
-- `jj undo` reverts the last jj operation — the safety net for a botched move or rebase.
 - Read-only git (`log`/`status`/`diff`/`show`) and release `git tag` / `git push origin vX.Y.Z`
   stay allowed by the hook; everything else mutating goes through jj.
 - **Line endings (repo-specific).** jj does not honor `.gitattributes` (jj-vcs/jj#53), and this
@@ -150,11 +170,11 @@ jj rebase -d main             # move your in-progress work onto the updated main
 | Working-copy status | `jj status` |
 | History (graph) | `jj log` |
 | Finalize a change | `jj commit -m "…"` |
-| Advance trunk to your change | automatic on commit (else `jj tug`) |
+| Publication bookmark | checkpoint receipt's `publicationBookmark` |
 | Push trunk (gated) | `jj push` |
 | Push a PR branch | `jj git push -c @-` |
 | Fetch from remote | `jj git fetch` |
-| Undo last jj op | `jj undo` |
-| Operation log (time-travel) | `jj op log` |
-| Rewind repo to a past op | `jj op restore <op-id>` |
 | Amend an earlier commit | `jj edit <rev>` |
+| Start parallel work (1.x) | `substrate workspace new <name> --from main` |
+| Rebase a workspace onto trunk (1.x) | `substrate workspace sync` |
+| Resolve baseline conflicts (1.x) | `substrate baseline resolve` |

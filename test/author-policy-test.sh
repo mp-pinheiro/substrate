@@ -55,6 +55,9 @@ seed() {
 seed "$T/git" git
 git add -A
 git commit -qm 'chore: establish legacy history'
+printf '{"value":-1}\n' > owned.json
+expect pass '' checkpoint
+[ "$(git log -1 --format=%ae)" = "$rejected" ] || fail 'unset policy did not preserve the default checkpoint author'
 git init -q --bare "$T/git-origin.git"
 git remote add origin "$T/git-origin.git"
 expect pass '' git push origin main
@@ -132,6 +135,21 @@ expect block "$rejected" git push origin separate:main
 [ "$(git --git-dir="$T/git-origin.git" rev-parse refs/heads/main)" = "$published" ] || fail 'Git pushed an unauthorised non-HEAD ref on a cached receipt'
 expect pass 'exact-state receipt accepted' git push origin main:refs/heads/approved
 
+descendant=$(printf 'fix: authorised child of unapproved commit\n' | GIT_AUTHOR_EMAIL="$allowed" git commit-tree "$published^{tree}" -p "$bad")
+git -c core.hooksPath=/dev/null push -q --atomic origin "$descendant:refs/heads/separate" separate:refs/heads/companion
+expect block "$rejected" substrate-engine author-policy ci "$zero" "$descendant" refs/heads/separate
+expect pass '' substrate-engine author-policy ci "$zero" "$good" refs/heads/separate
+git update-ref refs/remotes/origin/master "$published"
+git update-ref -d refs/remotes/origin/main
+expect pass '' substrate-engine author-policy ci "$zero" "$good" refs/heads/separate
+expect block "$rejected" substrate-engine author-policy ci "$zero" "$good" refs/heads/master
+git update-ref refs/remotes/origin/main "$published"
+git update-ref -d refs/remotes/origin/master
+git --git-dir="$T/git-origin.git" update-ref -d refs/heads/separate
+git --git-dir="$T/git-origin.git" update-ref -d refs/heads/companion
+expect block "$rejected" git push origin "$descendant:refs/heads/restored"
+expect pass '' git push origin "$good:refs/heads/clean"
+
 jj config set --user user.name Tester
 jj config set --user user.email "$rejected"
 seed "$T/jj" jj
@@ -166,6 +184,9 @@ expect pass '' checkpoint
 jj bookmark set main -r @- --allow-backwards
 expect pass '' jj push --bookmark main
 [ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/main)" = "$(jj log -r @- --no-graph -T commit_id)" ] || fail 'approved Jujutsu commit did not reach the remote'
+jj bookmark set approved -r @-
+expect pass '' jj push --bookmark approved
+[ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/approved)" = "$(jj log -r @- --no-graph -T commit_id)" ] || fail 'approved Jujutsu new bookmark did not reach the remote'
 
 printf '0.4.7\n' > "$T/kit/VERSION"
 seed "$T/legacy" git

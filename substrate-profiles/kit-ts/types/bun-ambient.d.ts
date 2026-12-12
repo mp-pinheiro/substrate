@@ -58,6 +58,11 @@ interface ImportMeta {
 declare module "node:fs" {
 	export function readFileSync(path: string | number, encoding: string): string;
 	export function readFileSync(path: string): Uint8Array;
+	export function readdirSync(path: string, options: { withFileTypes: true }): Array<{
+		name: string;
+		isDirectory(): boolean;
+		isFile(): boolean;
+	}>;
 	interface Stats {
 		isDirectory(): boolean;
 		isFile(): boolean;
@@ -68,6 +73,9 @@ declare module "node:fs" {
 	export function readlinkSync(path: string): string;
 	export function statSync(path: string): { isDirectory(): boolean };
 	export function realpathSync(path: string): string;
+	export namespace realpathSync {
+		function native(path: string): string;
+	}
 	export function existsSync(path: string): boolean;
 	export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined;
 	export function writeFileSync(path: string, data: string, options?: { mode?: number }): void;

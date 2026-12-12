@@ -96,7 +96,20 @@ def snapshot(path):
                  for name in ('AGENTS.md', 'README.md', '.env.staging-eval'))
 
 
-def exercise(source, revision, claude, omp_modules, bun, repeats):
+def omp_layout(omp):
+    if len(omp.parents) >= 4:
+        modules = omp.parents[3]
+        entry = omp.relative_to(modules).as_posix()
+        if entry in ('@oh-my-pi/pi-coding-agent/dist/cli.js', '@oh-my-pi/pi-coding-agent/scripts/omp'):
+            cli = [f'/harness/node_modules/{entry}']
+            if omp.name == 'cli.js':
+                cli.insert(0, '/harness/bun')
+            return modules, cli
+    raise SystemExit('This experiment requires the Bun/npm layout for omp')
+
+
+def exercise(source, revision, claude, omp, bun, repeats):
+    omp_modules, omp_cli = omp_layout(Path(omp))
     run('ip', 'link', 'set', 'dev', 'lo', 'up')
     with tempfile.TemporaryDirectory(prefix='substrate-staging-', dir='/tmp') as scratch, \
             HTTPServer(('127.0.0.1', 0), Provider) as server:
@@ -148,7 +161,7 @@ def exercise(source, revision, claude, omp_modules, bun, repeats):
                         '--tools', 'Bash', '--allowedTools', f'Bash({COMMAND})', '--setting-sources', '',
                         '--settings', '/fixture/claude.json'], ('PreToolUse', 'PostToolUse')),
             'omp': (['--ro-bind', omp_modules, '/harness/node_modules', '--ro-bind', bun, '/harness/bun'],
-                    ['/harness/bun', '/harness/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js',
+                    [*omp_cli,
                      '--print', '--no-session', '--no-extensions', '--extension=/fixture/observe.ts',
                      '--offline', '--tools=bash', '--model=staging/claude-sonnet-4-6'], ('tool_call', 'tool_result')),
         }
@@ -246,11 +259,8 @@ if __name__ == '__main__':
     if missing := [name for name, path in dependencies.items() if not path]:
         raise SystemExit(f'Missing executables: {", ".join(missing)}')
     claude, omp, bun = (Path(dependencies[name]).resolve() for name in ('claude', 'omp', 'bun'))
-    omp_modules = omp.parents[3]
-    if omp != omp_modules / '@oh-my-pi/pi-coding-agent/dist/cli.js':
-        raise SystemExit('This experiment requires the Bun/npm layout for omp')
     code = ('import runpy, sys; runpy.run_path(sys.argv[1])["exercise"]('
             '*sys.argv[2:7], int(sys.argv[7]))')
     os.execv(dependencies['unshare'], ['unshare', '--map-root-user', '--mount', '--net', '--propagation', 'private',
              sys.executable, '-c', code, str(Path(__file__).resolve()), os.getcwd(), revision,
-             str(claude), str(omp_modules), str(bun), str(repeats)])
+             str(claude), str(omp), str(bun), str(repeats)])

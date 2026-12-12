@@ -46,9 +46,31 @@ func (r *Repo) MetadataDir(ctx context.Context) (string, error) {
 		}
 		return filepath.Join(r.Root, dir), nil
 	}
-	info, err := os.Stat(filepath.Join(r.Root, ".jj"))
-	if err == nil && info.IsDir() {
-		return filepath.Join(r.Root, ".jj"), nil
+	return JJMetadataDir(r.Root)
+}
+
+func JJMetadataDir(root string) (string, error) {
+	jjDir := filepath.Join(root, ".jj")
+	info, err := os.Stat(jjDir)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("vcs: no git or jj metadata directory")
 	}
-	return "", errors.New("vcs: no git or jj metadata directory")
+	pointer := filepath.Join(jjDir, "repo")
+	pointerInfo, err := os.Lstat(pointer)
+	if err != nil || !pointerInfo.Mode().IsRegular() {
+		return jjDir, nil
+	}
+	data, err := os.ReadFile(pointer)
+	if err != nil {
+		return "", fmt.Errorf("vcs: read %s: %w", pointer, err)
+	}
+	store := strings.TrimRight(string(data), "\r\n")
+	if !filepath.IsAbs(store) {
+		store = filepath.Join(jjDir, store)
+	}
+	store = filepath.Clean(store)
+	if info, err := os.Stat(store); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("vcs: %s names a missing jj repository store", pointer)
+	}
+	return filepath.Dir(store), nil
 }

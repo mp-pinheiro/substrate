@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -45,7 +44,7 @@ func (e *Engine) statePath(session string) string {
 }
 
 // Run mirrors core/hooks/agent-lifecycle.sh's shared preamble and dispatch.
-func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result {
+func (e *Engine) Run(ctx context.Context, args []string, payload []byte) Result {
 	action := ""
 	if len(args) > 0 {
 		action = args[0]
@@ -63,12 +62,9 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 		return Result{Stderr: []byte(msgCannotCreateStateDir), Code: 2}
 	}
 
-	var payload []byte
 	var session string
 	switch action {
 	case "start", "observe", "stop", "end":
-		data, _ := io.ReadAll(stdin)
-		payload = data
 		var malformed bool
 		session, malformed = sessionFromPayload(payload)
 		if malformed {
@@ -99,7 +95,7 @@ func (e *Engine) Run(ctx context.Context, args []string, stdin io.Reader) Result
 		if !e.blockedEnabled() {
 			return Result{Code: noBlockedOutcome}
 		}
-		return e.consumeBlocked(ctx, session)
+		return e.consumeBlocked(ctx, session).result()
 	case "complete":
 		commit := ""
 		if len(args) > 2 {

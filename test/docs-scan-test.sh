@@ -62,7 +62,9 @@ printf '# Main page\n\n' > "$repo/README.md"
 cat >> "$repo/README.md" <<'MD'
 [good](docs/reader.md#café--start)
 [duplicate](docs/reader.md#café--start-1)
+
 [image]: <docs/image with space.svg> 'optional title'
+
 ![reference image][image]
 ![inline image](docs/image%20with%20space.svg)
 [dir](docs/index/)
@@ -80,6 +82,9 @@ cat >> "$repo/README.md" <<'MD'
 - ```text
   [ignored](list-fenced.md)
   ```
+- - ```text
+    [ignored](nested-list-fenced.md)
+    ```
 > ~~~text
 > [ignored](quote-fenced.md)
 > ~~~
@@ -89,6 +94,12 @@ cat >> "$repo/README.md" <<'MD'
 [ignored](across-lines.md)`
 [an inline `]` in the label](docs/reader.md)
 
+`multiline code
+[hidden-reference]: inline-code-only.md
+closing tick`
+
+[hidden-reference]
+
 <a href="[bogus](html-false-positive.md)" id="custom">example</a>
 [[wiki-false-positive.md]]
 <Widget to="[name](jsx-false-positive.md)" />
@@ -96,6 +107,18 @@ cat >> "$repo/README.md" <<'MD'
 <div>
 [ignored inside raw HTML](raw-block.md)
 </div>
+
+<iframe>
+[ignored inside an iframe block](iframe-only.md)
+</iframe>
+
+<![CDATA[
+[ignored inside CDATA](cdata-only.md)
+]]>
+
+<a id="anchor">
+[ignored inside an anchor block](anchor-block-only.md)
+</a>
 MD
 printf '\n[web](http://127.0.0.1:%s/network-sentinel)\n[scheme-relative](//127.0.0.1:%s/network-sentinel)\n' \
     "$network_port" "$network_port" >> "$repo/README.md"
@@ -149,6 +172,7 @@ scan 0 inventory
 scan 0 links
 contains 'raw HTML link, image or anchor not validated'
 contains 'wiki link not validated'
+contains 'raw HTML block not validated'
 contains 'MDX or JSX not validated'
 contains 'renderer include directive not validated'
 scan 0 report
@@ -174,6 +198,16 @@ cp "$scratch/ratcheted.json" "$config"
 METRICS="$scratch/metrics" scan 0 links
 jq -se '. == [{"name":"docs_unreachable_candidates","value":2,"dir":"lo"}]' "$scratch/metrics" >/dev/null
 cp "$scratch/advisory.json" "$config"
+
+cp "$scratch/inventory" "$scratch/full-inventory"
+printf 'README.md\n' > "$scratch/inventory"
+SUBSTRATE_FULL_INVENTORY="$scratch/full-inventory" gate_check 0 61-docs-local-links.sh
+cp "$scratch/ratcheted.json" "$config"
+rm "$scratch/metrics"
+SUBSTRATE_FULL_INVENTORY="$scratch/full-inventory" METRICS="$scratch/metrics" gate_check 0 61-docs-local-links.sh
+jq -se '. == [{"name":"docs_unreachable_candidates","value":2,"dir":"lo"}]' "$scratch/metrics" >/dev/null
+cp "$scratch/advisory.json" "$config"
+mv "$scratch/full-inventory" "$scratch/inventory"
 
 printf '# Unknown\n' > "$repo/unclassified.md"
 git -C "$repo" add unclassified.md
@@ -211,9 +245,15 @@ printf '# Secret\n' > "$scratch/host/target.md"
 ln -s "$scratch/host" "$repo/host-dir"
 cat >> "$repo/README.md" <<'MD'
 
+<Widget
+  to="[ref](jsx-only.md)"
+/>
+
 [inline missing](docs/missing.md)
 [reference missing][miss]
+
 [miss]: docs/reference-missing.md
+
 [wrong case](DOCS/Reader.md)
 [untracked](docs/untracked.md)
 [outside](docs/outside.md)
@@ -247,6 +287,13 @@ LC_ALL=C TZ=Pacific/Auckland scan 1 links
 cmp "$scratch/first-output" "$scratch/output"
 gate_check 1 61-docs-local-links.sh
 contains 'local target docs/missing.md is not tracked'
+cp "$scratch/inventory" "$scratch/full-inventory"
+printf 'README.md\n' > "$scratch/inventory"
+SUBSTRATE_FULL_INVENTORY="$scratch/full-inventory" gate_check 0 60-docs-inventory.sh
+SUBSTRATE_FULL_INVENTORY="$scratch/full-inventory" gate_check 1 61-docs-local-links.sh
+contains 'fragment #absent-cross-file does not exist in docs/reader.md'
+excludes 'fragment #absent-on-reader does not exist in docs/reader.md'
+mv "$scratch/full-inventory" "$scratch/inventory"
 printf '#!/bin/sh\nexit 1\n' > "$scratch/bin/bun"
 chmod +x "$scratch/bin/bun"
 gate_check 3 60-docs-inventory.sh

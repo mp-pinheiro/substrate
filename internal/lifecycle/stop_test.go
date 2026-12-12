@@ -186,7 +186,7 @@ func TestReasonTextOrdering(t *testing.T) {
 		Tracking:       "tracking failed",
 		CurrentError:   "inspection failed",
 	}
-	got := d.reasonText("sess-1", " Automatic checkpoint failed: boom.")
+	got := d.reasonText("sess-1", " Automatic checkpoint failed: boom.", "")
 	want := "[substrate \u2014 completion blocked] Agent-owned pending paths: a.txt, b.txt." +
 		" Unowned pending paths: c.txt." +
 		" Repository revision changed without a checkpoint receipt." +

@@ -4,14 +4,21 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/engine-shim.sh" 2>/dev/null || true
 
 substrate_metadata_dir() {
-    local git_dir
+    local git_dir store
     if git_dir=$(git rev-parse --git-common-dir 2>/dev/null); then
         case "$git_dir" in
             /*) printf '%s\n' "$git_dir" ;;
             *) printf '%s\n' "$REPO_ROOT/$git_dir" ;;
         esac
     elif [ -d "$REPO_ROOT/.jj" ]; then
-        printf '%s\n' "$REPO_ROOT/.jj"
+        if [ -f "$REPO_ROOT/.jj/repo" ] && [ ! -L "$REPO_ROOT/.jj/repo" ]; then
+            store=$(<"$REPO_ROOT/.jj/repo") || return 1
+            [[ $store == /* ]] || store="$REPO_ROOT/.jj/$store"
+            [ -d "$store" ] || return 1
+            (cd "$store/.." && pwd) || return 1
+        else
+            printf '%s\n' "$REPO_ROOT/.jj"
+        fi
     else
         return 1
     fi
@@ -246,8 +253,32 @@ gate_state_fingerprint() {
     gate_state_json | sha256sum | cut -d ' ' -f 1
 }
 
-gate_receipt_path() {
+substrate_kit_major_at_least_one() {
+    [[ -f "$REPO_ROOT/.substrate/VERSION" && $(<"$REPO_ROOT/.substrate/VERSION") =~ ^0*[1-9][0-9]*([.]|$) ]]
+}
+
+substrate_secondary_checkout() {
     local metadata
+    substrate_kit_major_at_least_one || return 1
+    metadata=$(substrate_metadata_dir) || return 1
+    [ "$(realpath -- "$(dirname -- "$metadata")")" != "$(realpath -- "$REPO_ROOT")" ]
+}
+
+substrate_checkout_state_dir() {
+    local metadata root key
+    metadata=$(substrate_metadata_dir) || return 1
+    root=$(realpath -- "$REPO_ROOT") || return 1
+    key=$(printf '%s' "$root" | sha256sum | cut -c1-16) || return 1
+    printf '%s/substrate/checkouts/%s\n' "$metadata" "$key"
+}
+
+gate_receipt_path() {
+    local metadata dir
+    if substrate_secondary_checkout; then
+        dir=$(substrate_checkout_state_dir) || return 1
+        printf '%s/gate-receipt.json\n' "$dir"
+        return 0
+    fi
     metadata=$(substrate_metadata_dir) || return 1
     printf '%s/substrate/gate-receipt.json\n' "$metadata"
 }

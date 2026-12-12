@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/logx"
 )
 
 func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightFlags, acceptedNow, tolerated []string) int {
@@ -222,7 +223,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 		newD, _ := os.ReadFile(tmpName)
 		if string(old) == string(newD) {
 			os.Remove(tmpName)
-			fmt.Println("[+] baseline already records the current metric floor")
+			logx.Out().Infof("baseline already records the current metric floor")
 			return 0
 		}
 	}
@@ -232,7 +233,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 		warn("baseline: atomic replacement failed — original preserved")
 		return 1
 	}
-	fmt.Println("[ok] baseline tightened at " + baselinePath)
+	logx.Out().Successf("baseline tightened at %s", baselinePath)
 	return 0
 }
 

@@ -9,7 +9,7 @@ KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/.pi/plans" "$T/.substrate"
-cp "$KIT_ROOT/core/audit.sh" "$T/.substrate/audit.sh"
+cp "$KIT_ROOT/core/"{audit.sh,status.sh} "$T/.substrate/"
 chmod +x "$T/.substrate/audit.sh"
 
 fail() { printf 'audit-test FAIL: %s\n' "$1" >&2; exit 1; }
@@ -53,6 +53,11 @@ EOF
 out=$("$T/.substrate/audit.sh" 2>&1)
 rc=$?
 [ "$rc" -eq 0 ] || fail "unverifiable oracle failed the audit (rc=$rc): $out"
+grep -Fxq '  [ok] local thing' <<< "$out" || fail "redirected passing status changed: $out"
+tty_out=$(cd "$T" && env -u NO_COLOR script -qec '.substrate/audit.sh' /dev/null) || fail "interactive audit failed"
+[[ $tty_out == *$'  \033[0;32m[ok]\033[0m local thing'* ]] || fail "interactive audit did not use the green status prefix"
+tty_out=$(cd "$T" && NO_COLOR=1 script -qec '.substrate/audit.sh' /dev/null) || fail "NO_COLOR audit failed"
+[[ $tty_out != *$'\033['* && $tty_out == *'  [ok] local thing'* ]] || fail "audit ignored NO_COLOR"
 grep -q '\[--\] remote thing — UNVERIFIABLE' <<< "$out" || fail "unverifiable item not marked [--]: $out"
 grep -q '1 unverifiable' <<< "$out" || fail "unverifiable count missing from summary: $out"
 rm "$T/.pi/plans/offline.md"
@@ -130,6 +135,7 @@ state: active
 - [ ] working copy only :: test -z "$(git status --porcelain -- expected)"
 - [ ] checked but regressed :: test ! -f dirty
 EOF
+printf '%s' '- [ ] final item :: test -f expected' >> .pi/plans/evidence.md
 printf '#!/interpreter/that/does/not/exist\n' > needs-interpreter
 chmod +x needs-interpreter
 git add .pi .substrate needs-interpreter
@@ -151,10 +157,12 @@ before=$(git status --porcelain)
 out=$(.substrate/audit.sh 2>&1) || fail "advisory comparison changed normal verdict: $out"
 grep -Fq 'parent pass (0); HEAD pass (0) — not shown to detect the change' <<< "$out" || fail "vacuous oracle: $out"
 grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' <<< "$out" || fail "firing oracle: $out"
+grep -A1 -Fx '  [ok] final item' <<< "$out" | grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' \
+    || fail "unterminated checked item not compared: $out"
 grep -Fq 'parent unavailable (127); HEAD pass (0) — comparison unavailable' <<< "$out" || fail "missing verifier: $out"
 grep -Eq 'parent unavailable \((126|127)\); HEAD pass \(0\) — comparison unavailable' <<< "$out" || fail "missing interpreter: $out"
 grep -Fq 'parent and HEAD not run (remote oracle)' <<< "$out" || fail "remote trial was not explicitly skipped: $out"
-[ "$(grep -c 'oracle evidence:' <<< "$out")" -eq 6 ] || fail "compared a claim that did not newly become checked: $out"
+[ "$(grep -c 'oracle evidence:' <<< "$out")" -eq 7 ] || fail "compared a claim that did not newly become checked: $out"
 [ "$(wc -l < "$AUDIT_RUNS")" -eq 1 ] || fail "ran remote oracle again for evidence"
 [ ! -e parent-wrote ] && [ ! -e "$HOME/parent-wrote" ] || fail "parent oracle escaped its scratch directory"
 git config --local --get audit.parent >/dev/null && fail "parent touched original Git config"
@@ -176,4 +184,5 @@ grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' <<< "$o
 printf '0.4.7\n' > .substrate/VERSION
 out=$(.substrate/audit.sh 2>&1) || fail "0.x audit changed its verdict: $out"
 grep -Fq 'oracle evidence:' <<< "$out" && fail "0.x kit ran comparison evidence: $out"
+grep -Fxq '  [ok] final item' <<< "$out" && fail "0.x kit changed parsing of an unterminated item: $out"
 printf 'audit-test: parent and HEAD evidence is isolated and advisory\n'

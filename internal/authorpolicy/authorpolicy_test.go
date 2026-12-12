@@ -112,13 +112,13 @@ func TestOutgoingUsesRawAuthorAndExcludesRemoteBase(t *testing.T) {
 	git("checkout", "-q", "--detach", good)
 	put(t, root, ".mailmap", "Owner <owner@example.test> <intruder@example.test>\n")
 	p := Policy{path: "CODEOWNERS", emails: map[string]struct{}{"owner@example.test": {}}}
-	if err := p.checkUpdates(ctx, root, "", "", []update{{old: legacy, new: good}}); err != nil {
+	if err := p.checkUpdates(ctx, root, "", "", "", []update{{old: legacy, new: good}}); err != nil {
 		t.Fatalf("judged remote base or committer instead of author: %v", err)
 	}
-	if err := p.checkUpdates(ctx, root, "", "", []update{{old: legacy, new: bad}}); err == nil || !strings.Contains(err.Error(), "intruder@example.test") {
+	if err := p.checkUpdates(ctx, root, "", "", "", []update{{old: legacy, new: bad}}); err == nil || !strings.Contains(err.Error(), "intruder@example.test") {
 		t.Fatalf("missed the raw author on a non-HEAD pushed revision: %v", err)
 	}
-	if err := p.checkUpdates(ctx, root, "", "", []update{{old: strings.Repeat("1", 40), new: good}}); err == nil {
+	if err := p.checkUpdates(ctx, root, "", "", "", []update{{old: strings.Repeat("1", 40), new: good}}); err == nil {
 		t.Fatal("unavailable remote base was silently ignored")
 	}
 }

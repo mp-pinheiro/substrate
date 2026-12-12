@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
@@ -30,16 +32,17 @@ type scanCall struct {
 	tool         string
 	command      string
 	filePath     string
+	paths        []string
 	cwd          string
 	failed       bool
 	failureEvent bool
 }
 
-func parseScanCall(payload []byte) *scanCall {
-	v, failed := decodePayload(payload)
-	if failed {
+func parseScanCall(payload hookPayload) *scanCall {
+	if payload.malformed {
 		return nil
 	}
+	v := payload.value
 	tool, _ := jqAlt(v, "tool_name")
 	event, _ := jqAlt(v, "hook_event_name")
 	if tool == "" && event != "PostToolUse" && event != "PostToolUseFailure" {
@@ -52,6 +55,20 @@ func parseScanCall(payload []byte) *scanCall {
 	call.session, _ = jqAlt(v, "session_id")
 	call.command, _ = jqAlt(v, "tool_input.command")
 	call.filePath, _ = jqAlt(v, "tool_input.file_path", "tool_input.notebook_path", "tool_input.path")
+	if obj, ok := v.(*canonjson.Object); ok {
+		if input, ok := obj.Get("tool_input"); ok {
+			if fields, ok := input.(*canonjson.Object); ok {
+				value, _ := fields.Get("paths")
+				if paths, ok := value.([]canonjson.Value); ok {
+					for _, path := range paths {
+						if path, ok := path.(string); ok && filepath.IsAbs(path) {
+							call.paths = append(call.paths, path)
+						}
+					}
+				}
+			}
+		}
+	}
 	sessionCwd, _ := jqAlt(v, "cwd")
 	toolCwd, _ := jqAlt(v, "tool_input.cwd")
 	call.cwd = policy.EffectiveCwd(sessionCwd, toolCwd)
@@ -140,9 +157,10 @@ func (s *governedState) adoptSession(session string, initial map[string]string, 
 }
 
 type scanApproval struct {
-	kit  bool
-	ask  bool
-	path string
+	paths []string
+	kit   bool
+	ask   bool
+	path  string
 }
 
 func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
@@ -156,8 +174,9 @@ func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
 			target = filepath.Join(call.cwd, target)
 		}
 		if rel, err := filepath.Rel(root, target); err == nil {
-			return scanApproval{path: rel}
+			return scanApproval{path: rel, paths: relativeScanPaths(call.paths, root)}
 		}
+		return scanApproval{paths: relativeScanPaths(call.paths, root)}
 	case "substrate_checkpoint", "substrate_update", "substrate_restructure":
 		return scanApproval{kit: true, ask: true}
 	case "bash":
@@ -172,11 +191,21 @@ func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
 	return scanApproval{}
 }
 
+func relativeScanPaths(paths []string, root string) []string {
+	var relative []string
+	for _, path := range paths {
+		if rel, err := filepath.Rel(root, path); err == nil {
+			relative = append(relative, rel)
+		}
+	}
+	return relative
+}
+
 func (a scanApproval) covers(path string, level policy.Level) bool {
 	if level == policy.LevelBlock {
 		return a.kit
 	}
-	return a.ask || a.path == path
+	return a.ask || a.path == path || slices.Contains(a.paths, path)
 }
 
 type scanTarget struct {

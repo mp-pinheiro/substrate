@@ -73,6 +73,10 @@ expect 0 bash "$CHECK"
 [[ -z "$output" ]] || fail 'legacy kit ran new example check'
 printf '1.0.0\n' > "$SUBSTRATE_DIR/VERSION"
 expect 1 bash "$CHECK"
+printf 'README.md\n' > "$T/scope"
+full_inventory="$INVENTORY"
+SUBSTRATE_FULL_INVENTORY="$full_inventory" INVENTORY="$T/scope" expect 1 bash "$CHECK"
+[[ "$output" == *"assertion failed"* ]] || fail 'scoped gate did not run the bound verifier from the tracked tree'
 
 for run in './untracked.sh' 'bash untracked.sh' './unavailable.sh' 'substrate-docs-no-such-runtime'; do
     config "{\"docs\":{\"verifiers\":[{\"name\":\"missing\",\"mode\":\"required\",\"run\":\"$run\"}]}}"

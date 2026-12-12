@@ -196,30 +196,30 @@ func (e *Engine) recordBlocked(ctx context.Context, session string, args []strin
 	return Result{Stdout: body, Code: 0}
 }
 
-func (e *Engine) consumeBlocked(ctx context.Context, session string) Result {
+func (e *Engine) consumeBlocked(ctx context.Context, session string) stopOutcome {
 	path := e.statePath(session)
 	defer lockLedger(path)()
 	state, err := readLedger(path)
 	if err != nil {
-		return Result{Code: noBlockedOutcome}
+		return stopOutcome{code: noBlockedOutcome}
 	}
 	red := objObject(state, redKey)
 	id := objString(red, "id")
 	if !validRedID(id) {
-		return Result{Code: noBlockedOutcome}
+		return stopOutcome{code: noBlockedOutcome}
 	}
 	outcome, err := readLedger(e.blockedPath(id))
 	if err != nil || objString(outcome, "session") != session || objString(outcome, "repoRoot") != e.paths.RepoRoot ||
 		objString(outcome, "receipt") != id || objString(outcome, "status") != "blocked" ||
 		!slices.Contains(objStringArray(red, "checks"), objString(outcome, "check")) ||
 		!e.currentRedState(ctx, session, state, red) {
-		return Result{Code: noBlockedOutcome}
+		return stopOutcome{code: noBlockedOutcome}
 	}
 	state.Delete(redKey)
 	state.Set("stopBlocked", false)
 	if err := e.writeLedger(path, state); err != nil {
-		return blockedRefusal("could not finalize the blocked outcome")
+		return stopOutcome{text: "blocked outcome refused: could not finalize the blocked outcome", code: 2, plain: true}
 	}
-	return stopSystemMessage(fmt.Sprintf("[substrate — turn blocked] %s failed (red receipt %s). Decision needed: %s. Work left uncommitted; no verification passed or approval granted.",
-		objString(outcome, "check"), id, objString(outcome, "decision")))
+	return stopOutcome{text: fmt.Sprintf("[substrate — turn blocked] %s failed (red receipt %s). Decision needed: %s. Work left uncommitted; no verification passed or approval granted.",
+		objString(outcome, "check"), id, objString(outcome, "decision"))}
 }

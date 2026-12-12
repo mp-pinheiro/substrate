@@ -99,6 +99,26 @@
           }
         ]
       }
+    ],
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate-engine workspace hook-create"
+          }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate-engine workspace hook-remove"
+          }
+        ]
+      }
     ]
   }
 }

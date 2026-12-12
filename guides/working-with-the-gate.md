@@ -76,7 +76,7 @@ substrate baseline --update                                     # establish debt
 substrate baseline --accept-regression=dup_pct --reason "..."   # deliberate loosening; reason is committed to the baseline diff
 ```
 
-A change to `core/` can nudge a ratcheted metric on its own — deleting lines shrinks the denominator behind `dup_pct`. Re-vendoring then deadlocks: the gate refuses to write a baseline while `80-vendor-drift` is red, and the vendor transaction refuses to finish while the ratchet is red. Name the metric to break it:
+A change to `core/` can nudge a ratcheted metric on its own, because deleting lines shrinks the denominator behind `dup_pct`. The vendor transaction then refuses to finish while its candidate's ratchet is red. Name the metric to let it through:
 
 ```sh
 substrate update --apply --force --checkpoint --message '<=50 chars' \

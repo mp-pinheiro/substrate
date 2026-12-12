@@ -66,8 +66,16 @@ source "$KIT_ROOT/core/vendor-source.sh"
 # shellcheck source=./user-harness.sh
 source "$KIT_ROOT/core/user-harness.sh"
 merge_hook_groups() {
-    local settings="$1" template="$2"
-    jq --argjson extra "$(cat "$template")" '
+    local settings="$1" template="$2" project=false extra
+    if [ "$#" -eq 3 ]; then
+        project=true
+        extra="$3"
+    else
+        extra=$(cat "$template") || return 1
+    fi
+    jq --argjson extra "$extra" --argjson project "$project" '
+        def workspace_command:
+            (.command == "substrate-engine workspace hook-create" or .command == "substrate-engine workspace hook-remove");
         def current_managed_commands:
             [$extra.hooks | to_entries[]? | .value[]? | .hooks[]? | .command? | select(type == "string")];
         def managed_command:
@@ -75,7 +83,8 @@ merge_hook_groups() {
             | ((current_managed_commands | index($command)) != null)
                 or ($command | test("^bash \"\\$\\{CLAUDE_PROJECT_DIR:-\\.\\}/\\.substrate/hooks/[A-Za-z0-9._-]+\\.sh\"([ ][A-Za-z0-9._-]+)*$"))
                 or ($command | test("^substrate-engine hook [A-Za-z0-9._-]+([ ][A-Za-z0-9._-]+)*$"))
-                or ($command | test("^bash \"\\$HOME/\\.claude/hooks/substrate-launch\\.sh\" [A-Za-z0-9._-]+([ ][A-Za-z0-9._-]+)*$"));
+                or ($command | test("^bash \"\\$HOME/\\.claude/hooks/substrate-launch\\.sh\" [A-Za-z0-9._-]+([ ][A-Za-z0-9._-]+)*$"))
+                or ($project and workspace_command);
         def strip_managed($groups):
             [$groups[]?
                 | .hooks = [(.hooks // [])[] | select(managed_command | not)]
@@ -86,6 +95,12 @@ merge_hook_groups() {
         | .hooks.SessionStart = (strip_managed((.hooks.SessionStart // [])) + ($extra.hooks.SessionStart // []))
         | .hooks.Stop = (strip_managed((.hooks.Stop // [])) + ($extra.hooks.Stop // []))
         | .hooks.SessionEnd = (strip_managed((.hooks.SessionEnd // [])) + ($extra.hooks.SessionEnd // []))
+        | if $project then reduce ("WorktreeCreate", "WorktreeRemove") as $event (.;
+            if $extra.hooks[$event] != null or any(.hooks[$event][]?.hooks[]?; workspace_command) then
+                .hooks[$event] = (strip_managed((.hooks[$event] // [])) + ($extra.hooks[$event] // []))
+                | if (.hooks[$event] | length) == 0 then del(.hooks[$event]) else . end
+            else . end)
+          else . end
     ' "$settings"
 }
 
@@ -203,8 +218,20 @@ install_ci() {
 }
 
 
+project_hook_template() {
+    local version="" template="$KIT_ROOT/core/claude-hooks.json"
+    if [ -f .substrate/VERSION ]; then
+        IFS= read -r version < .substrate/VERSION || true
+    fi
+    if [[ $version =~ ^0*[1-9][0-9]*(\.|$) ]]; then
+        cat "$template"
+    else
+        jq 'del(.hooks.WorktreeCreate, .hooks.WorktreeRemove)' "$template"
+    fi
+}
+
 install_hooks_config() {
-    local template="$KIT_ROOT/core/claude-hooks.json" settings=.claude/settings.json merged
+    local template="$KIT_ROOT/core/claude-hooks.json" settings=.claude/settings.json merged rendered
     repo_path_safe .claude "Claude configuration directory" || return 1
     repo_path_safe "$settings" "Claude settings" || return 1
     mkdir -p .claude
@@ -212,8 +239,9 @@ install_hooks_config() {
         warn "$settings is not a regular file — left untouched"
         return 1
     fi
+    rendered=$(project_hook_template) || return 1
     if [ -f "$settings" ] && jq -e . "$settings" >/dev/null 2>&1; then
-        if ! merged=$(merge_hook_groups "$settings" "$template"); then
+        if ! merged=$(merge_hook_groups "$settings" "$template" "$rendered"); then
             warn "Claude settings merge failed — $settings left untouched"
             return 1
         fi
@@ -222,7 +250,7 @@ install_hooks_config() {
         warn "$settings exists but is not valid JSON — left untouched; merge the hooks manually from $template"
         return 1
     else
-        cp "$template" "$settings" || { warn "failed to write $settings"; return 1; }
+        printf '%s\n' "$rendered" > "$settings" || { warn "failed to write $settings"; return 1; }
     fi
     success "Claude hooks wired in $settings"
 }
@@ -251,6 +279,31 @@ install_git_hook() {
     return 1
 }
 
+install_baseline_merge_driver() {
+    [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*(\.|$) ]] || return 0
+    local common attributes rule='substrate-baseline.json merge=substrate-baseline'
+    if ! common=$(git rev-parse --git-common-dir) || ! mkdir -p "$common/info"; then
+        warn "Git common directory is unavailable for the baseline merge driver"
+        return 1
+    fi
+    attributes="$common/info/attributes"
+    if [ -L "$attributes" ] || { [ -e "$attributes" ] && [ ! -f "$attributes" ]; }; then
+        warn "$attributes is not a regular file and was left untouched"
+        return 1
+    fi
+    if ! git config --local --replace-all merge.substrate-baseline.driver 'substrate-engine baseline merge %O %A %B %P'; then
+        warn "Git baseline merge driver configuration failed"
+        return 1
+    fi
+    if [ -f "$attributes" ] && grep -Fxq -- "$rule" "$attributes"; then
+        return 0
+    fi
+    if ! { if [ -s "$attributes" ]; then printf '\n'; fi; printf '%s\n' "$rule"; } >> "$attributes"; then
+        warn "Git baseline merge attribute installation failed"
+        return 1
+    fi
+}
+
 install_vcs_hooks() {
     local rc=0 hooks_dir
     if git rev-parse --git-dir >/dev/null 2>&1; then
@@ -262,6 +315,7 @@ install_vcs_hooks() {
             warn "effective Git hooks directory is unavailable"
             rc=1
         fi
+        install_baseline_merge_driver || rc=1
     fi
     if [ -d .jj ]; then
         if command -v jj >/dev/null 2>&1; then

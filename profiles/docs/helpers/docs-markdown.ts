@@ -4,6 +4,25 @@ type Coverage = { line: number; form: string };
 
 export type ParsedMarkdown = { anchors: Set<string>; edges: Edge[]; coverage: Coverage[]; uncertainAnchors: boolean };
 
+const atxHeading = /^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/;
+const blockTags = new Set(("address article aside base basefont blockquote body caption center col colgroup dd details dialog " +
+  "dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe " +
+  "legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td " +
+  "tfoot th thead title tr track ul wbr").split(" "));
+const standaloneTag = /^ {0,3}(?:<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'`=<>]+))?)*[ \t]*\/?>)[ \t]*$/;
+
+function tagAngle(text: string, from: number, quote = "") {
+  for (let i = from; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === quote) quote = "";
+      else if (char === "\\") i++;
+    } else if (char === "\"" || char === "'") quote = char;
+    else if (char === ">") return { at: i, quote };
+  }
+  return { at: -1, quote };
+}
+
 function escaped(text: string, offset: number): boolean {
   let start = offset;
   while (start > 0 && text[start - 1] === "\\") start--;
@@ -138,7 +157,7 @@ export function parseMarkdown(source: string): ParsedMarkdown {
   let previousQuotes = 0;
   let indentedCode = false;
   let comment = false;
-  let htmlBlock: string | undefined;
+  let htmlBlock: { until: string; quotes: number; indent: number; openingQuote?: string } | undefined;
   let uncertainAnchors = false;
   const cover = (line: number, form: string) => coverage.push({ line, form });
   const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -147,20 +166,39 @@ export function parseMarkdown(source: string): ParsedMarkdown {
     const quote = /^(?: {0,3}>[ \t]?)+/.exec(lines[index])?.[0] ?? "";
     let text = lines[index].slice(quote.length);
     const quotes = quote.replaceAll(/[^>]/g, "").length;
+    const previous = body[index - 1] ?? "";
+    const startsBlock = !previous.trim() || atxHeading.test(previous);
     body.push("");
-    if (htmlBlock !== undefined) {
-      if (htmlBlock === "" ? !text.trim() : text.toLowerCase().includes(`</${htmlBlock}>`)) htmlBlock = undefined;
-      continue;
-    }
     const indent = /^ */.exec(text)![0].length;
     if (fence && (quotes !== fence.quotes || (text.trim() && indent < fence.indent))) fence = undefined;
+    if (htmlBlock && (quotes !== htmlBlock.quotes || (text.trim() && indent < htmlBlock.indent))) htmlBlock = undefined;
     if (quotes !== previousQuotes || (text.trim() && indent < listIndent)) listIndent = 0;
     previousQuotes = quotes;
     if (listIndent && indent >= listIndent) text = text.slice(listIndent);
-    const list = !fence && /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(text);
-    if (list) {
-      listIndent += list[0].length;
-      text = text.slice(list[0].length);
+    if (htmlBlock !== undefined) {
+      if (htmlBlock.openingQuote !== undefined) {
+        const end = tagAngle(text, 0, htmlBlock.openingQuote);
+        if (end.at < 0) {
+          htmlBlock.openingQuote = end.quote;
+          continue;
+        }
+        htmlBlock.openingQuote = undefined;
+        if (text[end.at - 1] === "/") {
+          htmlBlock = undefined;
+          continue;
+        }
+      }
+      if (htmlBlock.until ? text.toLowerCase().includes(htmlBlock.until) : !text.trim()) htmlBlock = undefined;
+      continue;
+    }
+    let listItem = false;
+    if (!fence) {
+      let list;
+      while ((list = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(text))) {
+        listItem = true;
+        listIndent += list[0].length;
+        text = text.slice(list[0].length);
+      }
     }
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
     if (fence !== undefined) {
@@ -171,26 +209,40 @@ export function parseMarkdown(source: string): ParsedMarkdown {
       fence = { marker: marker[1], quotes, indent: listIndent };
       continue;
     }
+    const declaration = !comment && /^ {0,3}(<!\[CDATA\[|<\?|<![A-Z]+(?=[ \t]|$))/.exec(text);
+    if (declaration) {
+      const until = declaration[1] === "<![CDATA[" ? "]]>" : declaration[1] === "<?" ? "?>" : ">";
+      cover(line, "raw HTML block");
+      if (!text.includes(until, declaration[0].length)) htmlBlock = { until, quotes, indent: listIndent };
+      continue;
+    }
     const raw = /^ {0,3}<(\/?)([A-Za-z][\w.:_-]*)(?=[\s/>]|$)/.exec(text);
     if (!comment && raw) {
       const tag = raw[2].toLowerCase();
       if (/^(?:script|style|pre|textarea)$/.test(tag) && !raw[1]) {
         cover(line, "raw HTML block");
         if (/\s(?:id|name)\s*=/i.test(text)) uncertainAnchors = true;
-        if (!text.toLowerCase().includes(`</${tag}>`)) htmlBlock = tag;
+        const until = `</${tag}>`;
+        if (!text.toLowerCase().includes(until)) htmlBlock = { until, quotes, indent: listIndent };
         continue;
       }
-      if (/^(?:address|article|aside|blockquote|body|details|dialog|div|dl|fieldset|figure|footer|form|h[1-6]|header|hr|li|main|menu|nav|ol|p|section|summary|table|ul)$/.test(tag)) {
+      const flow = blockTags.has(tag);
+      const component = !flow && /^[A-Z]/.test(raw[2]) && raw[2] !== raw[2].toUpperCase();
+      if (flow || (!component && (startsBlock || listItem) && standaloneTag.test(text))) {
         cover(line, "raw HTML block");
         uncertainAnchors = true;
-        htmlBlock = "";
+        htmlBlock = { until: "", quotes, indent: listIndent };
         continue;
       }
-      if (/^[A-Z]/.test(raw[2]) && raw[2] !== raw[2].toUpperCase()) {
+      if (component) {
         cover(line, "MDX or JSX");
         uncertainAnchors = true;
-        if (!raw[1] && !text.includes("/>") && !text.includes(`</${raw[2]}>`)) {
-          htmlBlock = tag;
+        const until = `</${tag}>`;
+        if (!raw[1] && !text.toLowerCase().includes(until)) {
+          const end = tagAngle(text, raw[0].length);
+          if (end.at < 0 || text[end.at - 1] !== "/") {
+            htmlBlock = { until, quotes, indent: listIndent, openingQuote: end.at < 0 ? end.quote : undefined };
+          }
         }
         continue;
       }
@@ -216,7 +268,7 @@ export function parseMarkdown(source: string): ParsedMarkdown {
       uncertainAnchors = true;
       continue;
     }
-    const def = /^ {0,3}\[([^\[\]]+)\]:[ \t]*/.exec(text);
+    const def = (startsBlock || listItem) && /^ {0,3}\[([^\[\]]+)\]:[ \t]*/.exec(text);
     if (def) {
       if (def[1].startsWith("^")) cover(line, "renderer footnote");
       else {
@@ -227,7 +279,7 @@ export function parseMarkdown(source: string): ParsedMarkdown {
       }
       continue;
     }
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/.exec(text);
+    const heading = atxHeading.exec(text);
     if (heading) {
       const content = heading[1].replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim();
       if (/&(?:#\w+|[a-z]+);|\{[#.]|\[\[|<[^>]*\bid\s*=/i.test(content)) {
@@ -244,7 +296,7 @@ export function parseMarkdown(source: string): ParsedMarkdown {
         }
         anchors.add(slug);
       }
-    } else if (/^ {0,3}(?:=+|-+)\s*$/.test(text) && index > 0 && body[index - 1] !== "" && !/^ {0,3}#/.test(body[index - 1])) {
+    } else if (/^ {0,3}(?:=+|-+)\s*$/.test(text) && !startsBlock) {
       cover(line, "setext heading");
       uncertainAnchors = true;
     }
@@ -262,8 +314,8 @@ export function parseMarkdown(source: string): ParsedMarkdown {
   for (let i = 0; i < body.length;) {
     if (body[i].trim() === "") { i++; continue; }
     const start = i++;
-    const heading = /^ {0,3}#/.test(body[start]);
-    while (!heading && i < body.length && body[i].trim() && !/^ {0,3}#/.test(body[i])) i++;
+    const heading = atxHeading.test(body[start]);
+    while (!heading && i < body.length && body[i].trim() && !atxHeading.test(body[i])) i++;
     const block = body.slice(start, i).join("\n");
     const masked = block.split("");
     for (const [from, to] of codeSpans(block)) {

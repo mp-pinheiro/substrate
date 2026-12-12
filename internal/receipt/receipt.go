@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/jqx"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -22,6 +24,9 @@ func Path(ctx context.Context, repoRoot string) (string, error) {
 	metadataDir, err := repo.MetadataDir(ctx)
 	if err != nil {
 		return "", fmt.Errorf("receipt: resolve metadata dir: %w", err)
+	}
+	if kitver.Major(repoRoot) >= 1 && !checkout.OwnsMetadata(metadataDir, repoRoot) {
+		return filepath.Join(checkout.Dir(metadataDir, repoRoot), "gate-receipt.json"), nil
 	}
 	return filepath.Join(metadataDir, "substrate", "gate-receipt.json"), nil
 }

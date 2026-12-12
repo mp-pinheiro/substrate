@@ -19,7 +19,8 @@ type shCommand struct {
 }
 
 type shPipeline struct {
-	cmds []*shCommand
+	cmds       []*shCommand
+	background bool
 }
 
 type shList struct {
@@ -111,6 +112,7 @@ func (p *shParser) list(end string) *shList {
 				p.pos++
 			}
 		}
+		pipeline.background = p.isOp("&")
 		list.pipelines = append(list.pipelines, pipeline)
 	}
 	return list
@@ -129,14 +131,10 @@ func (p *shParser) command(end string) []*shCommand {
 		}
 		p.pos++
 	}
-	if p.isOp("(") {
-		p.pos++
-		return []*shCommand{p.closeGroup(p.list(")"), true)}
+	if group := p.group(); group != nil {
+		return []*shCommand{group}
 	}
 	switch p.keyword() {
-	case "{":
-		p.pos++
-		return []*shCommand{p.closeGroup(p.list("}"), false)}
 	case "for", "select":
 		return []*shCommand{p.forClause()}
 	case "case":
@@ -146,11 +144,35 @@ func (p *shParser) command(end string) []*shCommand {
 		if p.isOp("(") {
 			p.pos += 2
 		}
-		return []*shCommand{{}}
+		return []*shCommand{p.functionBody()}
 	case "[[":
 		return []*shCommand{p.testClause()}
 	}
 	return []*shCommand{p.simple()}
+}
+
+func (p *shParser) group() *shCommand {
+	switch {
+	case p.isOp("("):
+		p.pos++
+		return p.closeGroup(p.list(")"), true)
+	case p.keyword() == "{":
+		p.pos++
+		return p.closeGroup(p.list("}"), false)
+	default:
+		return nil
+	}
+}
+
+func (p *shParser) functionBody() *shCommand {
+	for p.isOp("\n") {
+		p.pos++
+	}
+	if body := p.group(); body != nil {
+		body.subshell = true
+		return body
+	}
+	return &shCommand{}
 }
 
 func (p *shParser) closeGroup(body *shList, paren bool) *shCommand {
@@ -297,7 +319,7 @@ func (p *shParser) simple() *shCommand {
 			continue
 		case tokOp:
 			if t.op == "(" && p.functionHeader(cmd) {
-				return &shCommand{}
+				return p.functionBody()
 			}
 			if t.op == "(" && p.arrayAssign(cmd) {
 				continue
@@ -323,9 +345,6 @@ func (p *shParser) functionHeader(cmd *shCommand) bool {
 		return false
 	}
 	p.pos += 2
-	for p.isOp("\n") {
-		p.pos++
-	}
 	return true
 }
 

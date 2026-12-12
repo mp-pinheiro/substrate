@@ -98,7 +98,8 @@ function runCheck(tree: TrackedTree, run: Run, reporting: boolean): number {
 	const scratch = mkdtempSync(posix.join(temporaryRoot, "substrate-docs-"));
 	try {
 		const env: Record<string, string | undefined> = { ...process.env, LC_ALL: "C" };
-		for (const name of ["BASH_ENV", "ENV", "REPO_ROOT", "SUBSTRATE_DIR", "CONFIG", "INVENTORY", "METRICS", "CLAIMS", "LANGMAP", "BASELINE", "PWD", "OLDPWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[name];
+		for (const name of ["BASH_ENV", "ENV", "REPO_ROOT", "SUBSTRATE_DIR", "CONFIG", "INVENTORY", "SUBSTRATE_FULL_INVENTORY",
+			"SUBSTRATE_FILE_LIST", "METRICS", "CLAIMS", "LANGMAP", "BASELINE", "PWD", "OLDPWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[name];
 		env.PATH = (process.env.PATH ?? "").split(":").filter(path => {
 			if (!path.startsWith("/")) return false;
 			try {
@@ -180,9 +181,11 @@ function surfaceReport(tree: TrackedTree, docs: Record<string, unknown>, value: 
 }
 
 function main(): number {
-	const [action, root, configPath, inventory, extra] = process.argv.slice(2);
-	if ((action !== "verify" && action !== "report") || !root || !configPath || !inventory || extra !== undefined) {
-		throw new Error("usage: docs-extras.ts verify|report REPO_ROOT CONFIG INVENTORY");
+	const [action, root, configPath, inventory, flag, extra] = process.argv.slice(2);
+	const gate = action === "verify" && flag === "--gate";
+	if ((action !== "verify" && action !== "report") || !root || !configPath || !inventory ||
+		(flag !== undefined && !gate) || extra !== undefined) {
+		throw new Error("usage: docs-extras.ts verify|report REPO_ROOT CONFIG INVENTORY [--gate]");
 	}
 	const config = object(JSON.parse(readFileSync(configPath, "utf8")));
 	if (!config) throw new Error("expected a repository configuration object");
@@ -204,7 +207,7 @@ function main(): number {
 	}
 	let rc = 0;
 	for (const run of runs) rc = Math.max(rc, runCheck(tree, run, reporting));
-	return rc;
+	return gate && rc === 1 ? 10 : rc;
 }
 
 try {

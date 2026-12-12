@@ -87,6 +87,8 @@ What lands in the repo: `.substrate/` (vendored, pinned core), `substrate.json` 
 
 `substrate init` installs optional agents and skills in the repository. The user-scoped omp extension enforces the target repository's rules, tracks agent-owned paths and scans mutating tool results. A green `substrate_checkpoint` tightens improved ceilings and commits only owned paths. On a 1.x kit, `substrate_blocked` can instead record a current gate failure and the decision it needs, leaving the work uncommitted. Neither operation pushes. `substrate doctor` and `/substrate` show the loaded runtime and its latest status.
 
+On a 1.x kit, `substrate workspace new <name>` gives a parallel task its own jj workspace or git worktree with its own publication bookmark, and agent sessions follow the checkout they edit. The [jj workflow](docs/jj-workflow.md#parallel-work-in-workspaces) describes workspaces and trunk-authoritative baseline merges.
+
 ## Editor feedback
 
 Profiles may declare optional language servers for omp. `substrate bootstrap` seeds `.omp/lsp.json` from the active profiles only when the file does not exist; later runs preserve repository edits. `substrate doctor` reports whether each server binary is available and prints an installation hint when it is missing. Substrate does not install LSP binaries, and a missing server disables inline diagnostics without failing the gate.
@@ -104,7 +106,6 @@ Profile mappings currently cover YAML/JSON, C++, Go, Lua, Python, shell, Svelte,
 | data-validity | JSON/YAML that does not parse |
 | gitleaks | secrets in pending Git/jj work; full reachable history is explicit (`gate --deep`) and CI-owned |
 | profile checks | language toolchain findings (shellcheck, ruff, golangci-lint, sqlfluff, tflint, tsc, ...) |
-| vendor-drift (kit repo) | `.substrate/` diverging from `core/` |
 
 Everything fails closed: a broken or missing detector is a red gate ("cannot pass blind"), never a silent skip. `budgets.max_file_lines` is a per-file line target (the generated default is 500) and never fails the gate by itself; the ratcheted debt metric is `oversized_files`, the count of claimed files above the target, so legacy files are grandfathered by the baseline and each new oversized file is red. `metric` (lower is better) and `metric_hi` (higher is better, e.g. coverage) are the other ratchets. `max_file_lines` is reported but never persisted in the baseline and cannot be accepted with `--accept-regression`; accept `oversized_files` instead, or change the target through a reviewed `substrate.json` policy change. `--tighten` (used by every checkpoint) tightens ratchets component-wise and prunes legacy budget keys. Escape hatches are line-scoped markers (`gate:allow-comment`, `gate:allow-*`), the `unscanned` ledger, `checks.config` (per-check runtime overrides), and `scopes`.
 
@@ -115,7 +116,7 @@ The `base` profile claims YAML and JSON. The [profile authoring guide](guides/ad
 ## Developing the kit
 
 ```sh
-just gate                  # the kit gates itself (including vendor drift)
+just gate                  # the kit gates itself
 just battery               # every suite, concurrent, ~85s
 just battery --only receipt-test,maintenance-test
 bin/substrate selftest
@@ -123,6 +124,8 @@ test/matrix.sh             # every profile, scratch-repo oracle
 ```
 
 `just battery` builds a candidate engine in a temporary directory or uses the executable named by `SUBSTRATE_ENGINE_BIN`. The [runner](test/run.sh) puts that engine first on `PATH`. Suites unrelated to secret scanning use a test substitute for `gitleaks`.
+
+`test/vendor-drift-test.sh` compares the vendored `.substrate/` with `core/` and `docs/jj-workflow.md` with its source `core/jj-workflow.md`. CI runs it on every push.
 
 ## Contributing and security
 

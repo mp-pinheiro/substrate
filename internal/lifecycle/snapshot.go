@@ -58,7 +58,7 @@ func (e *Engine) snapshot(ctx context.Context) *Snapshot {
 		entries.Set(path, classifyPath(e.paths.RepoRoot, path, trackExecutable))
 	}
 
-	fp, ferr := fingerprint(revision, entries)
+	fp, ferr := SnapshotFingerprint(revision, entries)
 	if ferr != nil {
 		fp = ""
 	}
@@ -100,7 +100,7 @@ func classifyPath(repoRoot, path string, trackExecutable bool) string {
 	return "unreadable"
 }
 
-func fingerprint(revision string, entries *canonjson.Object) (string, error) {
+func SnapshotFingerprint(revision string, entries *canonjson.Object) (string, error) {
 	doc := canonjson.NewObject().Set("revision", revision).Set("entries", entries)
 	b, err := canonjson.MarshalSorted(doc)
 	if err != nil {

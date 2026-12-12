@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type governanceReplacement struct {
@@ -23,6 +24,7 @@ type governanceReplacement struct {
 func governanceEditNotes(path string, raw []byte) string {
 	var event struct {
 		Tool  string `json:"tool_name"`
+		Cwd   string `json:"cwd"`
 		Input struct {
 			governanceReplacement
 			Content  *string                 `json:"content"`
@@ -89,7 +91,7 @@ func governanceEditNotes(path string, raw []byte) string {
 			}
 		}
 		if patch != "" {
-			after = governancePatch(path, after, patch)
+			after = governancePatch(path, event.Cwd, after, patch)
 		}
 		return addedGovernanceContent(before, after)
 	}
@@ -108,44 +110,103 @@ func governanceFile(path string) (string, bool) {
 	return string(body), err == nil
 }
 
-func governancePatch(path, before, patch string) string {
+type governanceSection struct {
+	op, source, moveTo string
+	body               []string
+}
+
+func governancePatch(path, cwd, before, patch string) string {
 	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		op, name := governancePatchHeader(line)
-		if op == "" || !governanceSamePath(path, name) {
-			continue
-		}
-		last := i + 1
-		for last < len(lines) {
-			if next, _ := governancePatchHeader(lines[last]); next != "" || lines[last] == "*** End Patch" {
-				break
-			}
-			last++
-		}
-		body := lines[i+1 : last]
-		switch op {
-		case "hashline":
-			return governanceHashline(before, body)
-		case "add":
-			var added []string
-			for _, line := range body {
-				if text, ok := strings.CutPrefix(line, "+"); ok {
-					added = append(added, text)
-				}
-			}
-			return strings.Join(added, "\n")
-		case "update":
-			return governanceLineDiff(before, strings.Join(body, "\n"))
-		case "delete":
+	section, destination, ok := selectGovernanceSection(path, cwd, lines)
+	if !ok {
+		return before
+	}
+	if section.moveTo != "" {
+		if !destination {
 			return ""
 		}
+		source := resolveGovernancePath(cwd, section.source)
+		if source == "" {
+			return before
+		}
+		text, ok := governanceFile(source)
+		if !ok {
+			return before
+		}
+		before = text
+	}
+	switch section.op {
+	case "hashline":
+		return governanceHashline(before, section.body)
+	case "add":
+		var added []string
+		for _, line := range section.body {
+			if text, ok := strings.CutPrefix(line, "+"); ok {
+				added = append(added, text)
+			}
+		}
+		return strings.Join(added, "\n")
+	case "update":
+		return governanceLineDiff(before, strings.Join(section.body, "\n"))
+	case "delete":
+		return ""
 	}
 	return before
+}
+
+func selectGovernanceSection(path, cwd string, lines []string) (governanceSection, bool, bool) {
+	var selected governanceSection
+	var destination, unique bool
+	best := governanceNoPathMatch
+	for i := 0; i < len(lines); {
+		op, name := governancePatchHeader(lines[i])
+		i++
+		if op == "end" {
+			break
+		}
+		if op == "" {
+			continue
+		}
+		section := governanceSection{op: op, source: cleanGovernancePath(name)}
+		start := i
+		movePrefix := ""
+		switch op {
+		case "hashline":
+			movePrefix = "MV "
+		case "update":
+			movePrefix = "*** Move to: "
+		}
+		for ; i < len(lines); i++ {
+			if next, _ := governancePatchHeader(lines[i]); next != "" {
+				break
+			}
+			if movePrefix != "" {
+				if dest, ok := strings.CutPrefix(lines[i], movePrefix); ok {
+					section.moveTo = cleanGovernancePath(dest)
+				}
+			}
+		}
+		section.body = lines[start:i]
+		for idx, name := range [2]string{section.source, section.moveTo} {
+			rank := governancePathMatch(path, cwd, name)
+			switch {
+			case rank > best:
+				selected, destination, unique, best = section, idx == 1, true, rank
+			case rank != governanceNoPathMatch && rank == best:
+				unique = false
+			}
+		}
+	}
+	return selected, destination, unique
 }
 
 var governanceHashlineHeader = regexp.MustCompile(`^\[(.*)#[0-9A-Fa-f]{4}\]$`)
 
 func governancePatchHeader(line string) (string, string) {
+	line = strings.TrimRightFunc(line, unicode.IsSpace)
+	if line == "*** End Patch" {
+		return "end", ""
+	}
 	if match := governanceHashlineHeader.FindStringSubmatch(line); match != nil {
 		return "hashline", match[1]
 	}
@@ -159,13 +220,44 @@ func governancePatchHeader(line string) (string, string) {
 	return "", ""
 }
 
-func governanceSamePath(path, name string) bool {
+func cleanGovernancePath(name string) string {
 	name = strings.TrimSpace(name)
 	if n := len(name); n > 1 && (name[0] == '\'' || name[0] == '"') && name[n-1] == name[0] {
 		name = name[1 : n-1]
 	}
-	name = filepath.Clean(name)
-	return path == name || (!filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name))
+	if name == "" {
+		return ""
+	}
+	return filepath.Clean(name)
+}
+
+func resolveGovernancePath(cwd, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	if name != "" && filepath.IsAbs(cwd) {
+		return filepath.Join(cwd, name)
+	}
+	return ""
+}
+
+const (
+	governanceNoPathMatch = iota
+	governanceSuffixPathMatch
+	governanceExactPathMatch
+)
+
+func governancePathMatch(path, cwd, name string) int {
+	switch {
+	case name == "":
+		return governanceNoPathMatch
+	case resolveGovernancePath(cwd, name) == path:
+		return governanceExactPathMatch
+	case !filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name):
+		return governanceSuffixPathMatch
+	default:
+		return governanceNoPathMatch
+	}
 }
 
 func governanceLineDiff(before, diff string) string {
@@ -221,7 +313,7 @@ func governanceHashline(before string, body []string) string {
 	var edits []governanceLineEdit
 	var registers map[string][]string
 	for i, line := range body {
-		if line == "REM" {
+		if strings.TrimRightFunc(line, unicode.IsSpace) == "REM" {
 			return ""
 		}
 		match := governanceHashlineOp.FindStringSubmatch(line)

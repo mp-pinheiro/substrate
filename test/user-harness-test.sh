@@ -157,7 +157,8 @@ read -r extension_hash _ < <(
 		"$HOME/.omp/agent/extensions/substrate-quality/identity.ts" \
 		"$HOME/.omp/agent/extensions/substrate-quality/policy.ts" \
 		"$HOME/.omp/agent/extensions/substrate-quality/transactions.ts" \
-		"$HOME/.omp/agent/extensions/substrate-quality/restructure.ts" |
+		"$HOME/.omp/agent/extensions/substrate-quality/restructure.ts" \
+		"$HOME/.omp/agent/extensions/substrate-quality/checkouts.ts" |
 		sha256sum
 )
 extension_path=$(realpath "$HOME/.omp/agent/extensions/substrate-quality.ts")

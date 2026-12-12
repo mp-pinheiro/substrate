@@ -1,11 +1,14 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { checkpointCall, checkoutRoot, checkoutRoots } from "./checkouts";
 import { writeRuntimeState } from "./identity";
-import { engineVersion, findGateRoot, runCommand } from "./policy";
+import { runCommand } from "./policy";
 import {
 	engineBaseCmd,
+	engineHookEnv,
 	engineObserve,
 	engineStatus,
 	handlerBudgetMs,
+	kitV1,
 	readRuntimeState,
 	ledgerSession,
 	settleWithin,
@@ -16,34 +19,24 @@ import { blockedToolResult, registerGateTool, runCheckpointTransaction } from ".
 
 async function pendingPathsForHook(
 	root: string,
+	cwd: string,
 	paths: string[],
 	hook: "check-hard" | "protect-paths",
 ): Promise<string[]> {
 	const blocked: string[] = [];
+	const env = engineHookEnv(root);
 	for (const path of paths) {
 		const result = await runCommand(root, [...engineBaseCmd(root), "hook", hook], {
-			stdin: JSON.stringify({ tool_input: { file_path: path } }),
+			env,
+			stdin: JSON.stringify({ tool_input: { file_path: path }, cwd: env ? cwd : undefined }),
 		});
 		if (result.exitCode !== 0) blocked.push(path);
 	}
 	return blocked;
 }
 
-async function uncommittablePending(root: string, paths: string[]): Promise<string[]> {
-	return pendingPathsForHook(root, paths, "check-hard");
-}
 
-async function policyProtectedPending(root: string, paths: string[]): Promise<string[]> {
-	return pendingPathsForHook(root, paths, "protect-paths");
-}
-
-function blockedEnabled(root: string): boolean {
-	return /^0*[1-9][0-9]*(?:\.|$)/.test(engineVersion(root));
-}
-
-function registerBlockedTool(pi: ExtensionAPI): void {
-	const root = findGateRoot(process.cwd());
-	if (!root || !blockedEnabled(root)) return;
+function registerBlockedTool(pi: ExtensionAPI, registrationRoot: string): void {
 	const { Type } = pi.typebox;
 	registerGateTool(
 		pi,
@@ -61,9 +54,10 @@ function registerBlockedTool(pi: ExtensionAPI): void {
 				{ additionalProperties: false },
 			),
 			blockedPrefix: "blocked outcome",
+			checkouts: "receipt",
 		},
 		async (root, session, params, { signal }) => {
-			if (!blockedEnabled(root)) return blockedToolResult("Blocked outcomes require a v1 or newer evaluated Substrate kit.");
+			if (!kitV1(root)) return blockedToolResult("Blocked outcomes require a v1 or newer evaluated Substrate kit.");
 			if (!params || typeof params !== "object" ||
 				!("check" in params && "receipt" in params && "decision" in params) ||
 				typeof params.check !== "string" || typeof params.receipt !== "string" || typeof params.decision !== "string") {
@@ -74,7 +68,7 @@ function registerBlockedTool(pi: ExtensionAPI): void {
 				runCommand(root, [
 					...engineBaseCmd(root), "hook", "agent-lifecycle", "blocked", session,
 					"--check", check, "--receipt", receipt, "--decision", decision,
-				], { signal }),
+				], { signal, env: engineHookEnv(root) }),
 			);
 			if (result.exitCode !== 0) return blockedToolResult(result.stderr.trim() || "Blocked outcome could not be recorded.");
 			return {
@@ -82,11 +76,16 @@ function registerBlockedTool(pi: ExtensionAPI): void {
 				details: { status: "blocked", check, receipt, decision: decision.trim() },
 			};
 		},
+		registrationRoot,
 	);
 }
 
-type StopContext = { ui: { notify(message: string, level: "info" | "warning" | "error"): void } };
+type StopContext = { cwd: string; ui: { notify(message: string, level: "info" | "warning" | "error"): void } };
 type StopBlock = { continue: true; additionalContext: string; decision: "block"; reason: string };
+
+function stopBlock(reason: string): StopBlock {
+	return { continue: true, additionalContext: reason, decision: "block", reason };
+}
 
 async function evaluateStop(
 	root: string,
@@ -95,45 +94,45 @@ async function evaluateStop(
 	released: AbortSignal,
 	ctx: StopContext,
 ): Promise<StopBlock | undefined> {
+	const scoped = kitV1(root);
+	const inCheckout = (reason: string) => scoped ? `Checkout ${root}\n${reason}` : reason;
 	await withRootLock(root, async () => {
-		await engineObserve(root, session);
+		await engineObserve(root, session, undefined, ctx.cwd);
 	});
 	const status = await engineStatus(root, session);
-	if (status?.blockedOutcomePending && blockedEnabled(root)) {
+	if (status?.blockedOutcomePending && scoped) {
 		const outcome = await withRootLock(root, () =>
-			runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "blocked-stop", session]),
+			runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "blocked-stop", session], { env: engineHookEnv(root) }),
 		);
 		if (outcome.exitCode !== 3) {
 			if (outcome.exitCode === 0) {
 				const record: unknown = JSON.parse(outcome.stdout);
 				if (record && typeof record === "object" && "systemMessage" in record && typeof record.systemMessage === "string") {
-					ctx.ui.notify(record.systemMessage, "warning");
+					ctx.ui.notify(inCheckout(record.systemMessage), "warning");
 					return;
 				}
 			}
-			const reason = outcome.stderr.trim() || "Could not finalize the blocked outcome.";
-			return { continue: true, additionalContext: reason, decision: "block", reason };
+			return stopBlock(inCheckout(outcome.stderr.trim() || "Could not finalize the blocked outcome."));
 		}
 	}
 	if (!status) {
-		const reason = "[substrate — completion blocked]\nOwnership status unavailable; retry the session stop hook.";
+		const reason = inCheckout("[substrate — completion blocked]\nOwnership status unavailable; retry the session stop hook.");
 		if (stopHookActive) {
 			ctx.ui.notify(reason, "warning");
 			return;
 		}
-		return { continue: true, additionalContext: reason, decision: "block" as const, reason };
+		return stopBlock(reason);
 	}
 	const pendingOwned = status?.pendingOwned ?? [];
 	const dirtyPaths = status?.dirtyPaths ?? [];
-	const uncommittable = await uncommittablePending(root, pendingOwned);
+	const uncommittable = await pendingPathsForHook(root, ctx.cwd, pendingOwned, "check-hard");
 	if (pendingOwned.length > 0 && uncommittable.length === pendingOwned.length) {
-		ctx.ui.notify(
-			`[substrate — hand to user] pending paths are policy-protected and can never be agent-committed: ${pendingOwned.join(", ")}. Ask the user to commit them; no checkpoint retry will succeed.`,
-			"warning",
-		);
+		const reason = inCheckout(`[substrate — hand to user] pending paths are policy-protected and can never be agent-committed: ${pendingOwned.join(", ")}. Ask the user to commit them; no checkpoint retry will succeed.`);
+		if (scoped && !stopHookActive) return stopBlock(reason);
+		ctx.ui.notify(reason, "warning");
 		return;
 	}
-	const protectedPending = await policyProtectedPending(root, pendingOwned);
+	const protectedPending = await pendingPathsForHook(root, ctx.cwd, pendingOwned, "protect-paths");
 	const fixableProtected = protectedPending.filter((path) => !uncommittable.includes(path));
 	const trackingError = status?.trackingError ?? null;
 	const driftNotice = status?.driftNotice ?? null;
@@ -152,7 +151,7 @@ async function evaluateStop(
 			const handoff =
 				uncommittable.length > 0 ? ` Left for the user to review and commit: ${uncommittable.join(", ")}.` : "";
 			ctx.ui.notify(
-				`Substrate auto-checkpoint ${receipt.commit.slice(0, 12)} committed agent-owned work. No push performed.${handoff}`,
+				`Substrate auto-checkpoint ${receipt.commit.slice(0, 12)} committed agent-owned work${scoped ? ` in ${root}` : ""}. No push performed.${handoff}`,
 				"info",
 			);
 			return;
@@ -161,6 +160,7 @@ async function evaluateStop(
 			writeRuntimeState(root, {
 				lastCheckpoint: { status: "pending", at: new Date().toISOString() },
 			});
+			if (scoped) return stopBlock(inCheckout(result.summary));
 			ctx.ui.notify(result.summary, "warning");
 			return;
 		}
@@ -193,11 +193,13 @@ async function evaluateStop(
 		autoSkipped ? "Automatic checkpoint skipped because the session settled before the stop check finished." : "",
 		autoFailure ? `Automatic checkpoint failed:\n${autoFailure}` : "",
 	].filter(Boolean);
-	const reason = [
+	const reason = inCheckout([
 		"[substrate — completion blocked]",
 		...details,
-		"Run the required direct verification, then call substrate_checkpoint. Do not push.",
-	].join("\n");
+		scoped
+			? `Run the required direct verification, then call ${checkpointCall(root, "chore(agent): checkpoint owned work")}. Do not push.`
+			: "Run the required direct verification, then call substrate_checkpoint. Do not push.",
+	].join("\n"));
 	writeRuntimeState(root, {
 		lastCheckpoint: { status: "pending", at: new Date().toISOString() },
 		driftBlocked: driftOnly ? { notice: driftNotice, revision } : null,
@@ -206,22 +208,30 @@ async function evaluateStop(
 		ctx.ui.notify(reason, "warning");
 		return;
 	}
-	return {
-		continue: true,
-		additionalContext: reason,
-		decision: "block" as const,
-		reason,
-	};
+	return stopBlock(reason);
 }
 
 function registerSessionLifecycle(pi: ExtensionAPI): void {
 	pi.on("session_stop", async (event, ctx) => {
-		const root = findGateRoot(ctx.cwd);
-		if (!root) return;
+		const roots = checkoutRoots(ctx, checkoutRoot(ctx.cwd));
+		if (roots.length === 0) return;
 		const release = new AbortController();
 		const released = event.signal ? AbortSignal.any([event.signal, release.signal]) : release.signal;
-		const session = ledgerSession(ctx, root);
-		const stop = trackStop(root, () => evaluateStop(root, session, event.stop_hook_active, released, ctx));
+		let previous: Promise<void> | undefined;
+		const checks = roots.map((root) => {
+			const prior = previous;
+			const session = ledgerSession(ctx, root);
+			const work = trackStop(root, async () => {
+				await prior;
+				return evaluateStop(root, session, event.stop_hook_active, released, ctx);
+			});
+			previous = work.then(() => undefined, () => undefined);
+			return work;
+		});
+		const stop = checks.length === 1 ? checks[0] : Promise.all(checks).then((results) => {
+			const reason = results.map((item) => item?.reason).filter(Boolean).join("\n\n");
+			return reason ? stopBlock(reason) : undefined;
+		});
 		const outcome = await settleWithin(stop, handlerBudgetMs(), released);
 		if (outcome.settled) return outcome.value;
 		release.abort();

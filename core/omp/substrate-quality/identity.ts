@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { checkoutRoot, restoreCheckouts } from "./checkouts";
 import { engineVersion, findGateRoot, refreshReport } from "./policy";
 import { ledgerSession, observeToolPhase, readRuntimeState, runtimeStatePath } from "./runtime";
 
@@ -17,6 +18,7 @@ const EXTENSION_HASH = createHash("sha256")
 	.update(readFileSync(join(MODULE_ROOT, "policy.ts")))
 	.update(readFileSync(join(MODULE_ROOT, "transactions.ts")))
 	.update(readFileSync(join(MODULE_ROOT, "restructure.ts")))
+	.update(readFileSync(join(MODULE_ROOT, "checkouts.ts")))
 	.digest("hex");
 const RUNTIME_PATH = process.env.HOME ? join(process.env.HOME, ".omp", "run", "substrate-quality.json") : null;
 
@@ -82,12 +84,13 @@ function initializeRuntime(pi: ExtensionAPI): boolean {
 	global.__substrateQualityLoaded = true;
 	pi.setLabel(`Substrate ${EXTENSION_HASH.slice(0, 8)}`);
 	pi.on("session_start", async (_event, ctx) => {
-		const root = findGateRoot(ctx.cwd);
+		const root = checkoutRoot(ctx.cwd);
 		if (!root) return;
+		restoreCheckouts(ctx, root);
 		// report.sh's write_report stages into a gitignored temp file (see
 		// core/report.sh ensure_report_ignored), so this can run unlocked.
 		const reportWarning = await refreshReport(root);
-		await observeToolPhase(root, ledgerSession(ctx, root));
+		await observeToolPhase(root, ledgerSession(ctx, root), undefined, ctx.cwd);
 		writeRuntimeState(root, { loadedAt: new Date().toISOString() });
 		if (reportWarning) ctx.ui.notify(`Substrate ${reportWarning}`, "warning");
 		ctx.ui.notify(`Substrate active · ${EXTENSION_HASH.slice(0, 8)} · ${root}`, "info");

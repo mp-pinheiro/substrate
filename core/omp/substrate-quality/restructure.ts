@@ -35,6 +35,7 @@ function registerRestructureTool(pi: ExtensionAPI): void {
 				"Reshape agent session-authored jj commits with one atomic gated operation: split by paths, describe, or squash. Recoverable via jj op restore. Never pushes.",
 			parameters,
 			blockedPrefix: "restructure",
+			checkouts: "pending",
 		},
 		async (root, session, params, io) => {
 			const input = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;

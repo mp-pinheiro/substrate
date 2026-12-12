@@ -90,8 +90,7 @@ seed_config() {
         checks: { disabled: [], config: {} },
         scopes: {}
     } | if $docs then
-        .unscanned -= ["*.md", "**/*.md"]
-        | .docs = {
+        .docs = {
             dialect: "gfm-v1",
             include: [
                 "README.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "docs/**/*.md", "guides/**/*.md",
@@ -107,6 +106,55 @@ seed_config() {
         die "substrate.json write failed"
     fi
 }
+docs_ownership_cutover() (
+    [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*([.]|$) ]] || return 0
+    jq -e '(.profiles | index("docs") != null) and
+        (.unscanned // [] | any(. == "*.md" or . == "**/*.md"))' substrate.json >/dev/null || return 0
+
+    local scratch staged="" mode path root rc=0
+    local -a listing
+    root=$(pwd -P) || return 1
+    scratch=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$scratch"; [ -z "$staged" ] || rm -f -- "$staged"' EXIT
+    mode=$(jq -r '.inventory // "auto"' substrate.json) || return 1
+    if [ "$mode" = auto ]; then
+        mode=git
+        [ ! -d .jj ] || mode=jj
+    fi
+    case "$mode" in
+        git) listing=(git ls-files -z --cached) ;;
+        jj) listing=(jj file list -T 'path ++ "\0"') ;;
+        *) warn "Cannot verify Markdown ownership with inventory mode $mode"; return 1 ;;
+    esac
+    if ! "${listing[@]}" > "$scratch/paths" ||
+        ! find .substrate \( -type f -o -type l \) -print0 >> "$scratch/paths"; then
+        warn "Cannot list the tracked and vendored paths for Markdown ownership"
+        return 1
+    fi
+    while IFS= read -r -d '' path; do
+        if [[ "$path" == *$'\n'* ]]; then
+            warn "Cannot verify Markdown ownership with a newline in a tracked or vendored path"
+            return 1
+        fi
+        printf '%s\n' "$path" || return 1
+    done < "$scratch/paths" > "$scratch/inventory" || return 1
+
+    REPO_ROOT="$root" CONFIG="$root/substrate.json" INVENTORY="$scratch/inventory" SUBSTRATE_FULL_INVENTORY='' \
+        bun --config=/dev/null --no-env-file .substrate/profiles/docs/helpers/docs-scan.ts inventory --gate || rc=$?
+    if [ "$rc" -eq 10 ]; then
+        warn "Markdown patterns remain in unscanned. Add these paths to docs.include or record a reason in docs.standalone or docs.exceptions, then rerun substrate bootstrap."
+        info "Review the candidate configuration at $root/substrate.json"
+        return 1
+    elif [ "$rc" -ne 0 ]; then
+        warn "Cannot verify Markdown ownership. Markdown patterns remain in unscanned."
+        return 1
+    fi
+    staged=$(mktemp substrate.json.XXXXXX) || return 1
+    jq '.unscanned -= ["*.md", "**/*.md"]' substrate.json > "$staged" &&
+        chmod --reference=substrate.json "$staged" && mv -f -- "$staged" substrate.json || return 1
+    success "Verified Markdown ownership and removed its patterns from unscanned"
+)
+
 sync_managed_asset_dir() {
     local source="$1" dest="$2" label="$3"
     local marker="$2/.substrate-managed.json" legacy_marker="$2/.substrate-managed"
@@ -388,6 +436,9 @@ install_harness_assets() {
         done
         prune_managed_asset_files "$source_root" "$dest_root" "agent" || rc=1
     done
+    if [ "$rc" -eq 0 ]; then
+        docs_ownership_cutover || rc=1
+    fi
     return "$rc"
 }
 # Helpers are repo-scoped: a governed repo receives them from

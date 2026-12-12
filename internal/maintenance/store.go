@@ -21,11 +21,11 @@ func MetadataDir() (string, error) {
 		return absPath(trimLine(string(result.Stdout)))
 	}
 	if repo.Kind == vcs.KindJJ {
-		abs, err := absPath(".jj")
+		dir, err := vcs.JJMetadataDir(".")
 		if err != nil {
 			return "", fmt.Errorf("metadata: resolve .jj: %w", err)
 		}
-		return abs, nil
+		return absPath(dir)
 	}
 	return "", fmt.Errorf("repository metadata is unavailable")
 }

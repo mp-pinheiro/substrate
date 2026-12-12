@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# User-level Claude hook dispatcher (~/.claude/hooks/): resolves the repo from
-# the tool's target path (else the session root), walks up to the vendored
-# hook, exits 0 where none exists — safe to register machine-globally.
 # Usage: substrate-launch.sh <hook-name> [hook-args...]  (stdin payload passes through)
 set -uo pipefail
 
@@ -39,10 +36,10 @@ normalize_absolute_path() {
 }
 
 project_hook_registered() {
-    local settings="$1" name="$2" event="${3:-}"
+    local settings="$1" name="$2" event="${3:-}" routed="${4:-false}"
     local engine="substrate-engine hook $name"
     local legacy="bash \"\${CLAUDE_PROJECT_DIR:-.}/.substrate/hooks/$name.sh\""
-    jq -e --arg engine "$engine" --arg legacy "$legacy" --arg event "$event" '
+    jq -e --arg engine "$engine" --arg legacy "$legacy" --arg event "$event" --argjson routed "$routed" '
         if $event != "" then .hooks[$event] // [] else
         [
             (.hooks.PreToolUse // [])[],
@@ -55,14 +52,20 @@ project_hook_registered() {
             (.type == "command")
             and (((.command // "") == $engine)
                  or ((.command // "") | startswith($engine + " "))
-                 or ((.command // "") | startswith($legacy))
+                 or (($routed | not) and ((.command // "") | startswith($legacy)))
                  or ($event == "PostToolUseFailure" and ((.command // "") | endswith("then exec " + $engine + "; fi")))))
     ' "$settings" >/dev/null 2>&1
 }
 
+kit_v1() {
+    local version=""
+    IFS= read -r version 2>/dev/null < "$1/.substrate/VERSION" || true
+    [[ "$version" =~ ^[0-9]*[1-9][0-9]*([.]|$) ]]
+}
+
 failure_scan_enabled() {
     local root="$1" major='^[0-9]*[1-9][0-9]*[.]'
-    grep -Eq "$major" "$root/.substrate/VERSION" 2>/dev/null && return 0
+    kit_v1 "$root" && return 0
     if [ -d "$root/.jj" ]; then
         (cd "$root" && jj --ignore-working-copy file show -r @- .substrate/VERSION) 2>/dev/null | grep -Eq "$major"
     elif [ -e "$root/.git" ]; then
@@ -72,56 +75,120 @@ failure_scan_enabled() {
     fi
 }
 
+nearest_checkout() (
+    local dir="$1" mode="$2"
+    while :; do
+        if [ "$mode" = failure ]; then
+            if failure_scan_enabled "$dir"; then
+                printf '%s\n' "$dir"
+                return 0
+            fi
+            if [ -e "$dir/.git" ] || [ -d "$dir/.jj" ]; then
+                return 1
+            fi
+        elif [ -f "$dir/.substrate/VERSION" ]; then
+            if [ "$mode" = legacy ] || kit_v1 "$dir"; then
+                printf '%s\n' "$dir"
+                return 0
+            fi
+            return 1
+        fi
+        [ "$dir" = "/" ] && return 1
+        dir="${dir%/*}"
+        dir="${dir:-/}"
+    done
+)
 
+target_parent() {
+    if [[ "$2" = /* ]]; then
+        normalize_absolute_path "${2%/*}"
+    elif [[ "$2" = */* ]]; then
+        normalize_absolute_path "$1/${2%/*}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 payload=""
 [ -t 0 ] || payload=$(cat)
 
 session="$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null && pwd -P)" || session=""
 [ -n "$session" ] || exit 0
+cwd="" event="" modern_target=""
+if [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
+    mapfile -d '' -t fields < <(jq -j '
+        [(try (.tool_input.file_path // .tool_input.path // "") catch ""), (.cwd // ""), (.hook_event_name // ""),
+         (try (.tool_input.path // .tool_input.notebook_path // "") catch "")][] | tostring | explode | map(select(. != 0)) | implode, "\u0000"
+    ' <<< "$payload" 2>/dev/null)
+    cwd="${fields[1]:-}"
+    event="${fields[2]:-}"
+    modern_target="${fields[0]:-${fields[3]:-}}"
+fi
+
+candidate=""
+if [[ "$cwd" = /* ]]; then
+    candidate=$(normalize_absolute_path "$cwd")
+fi
+if [ -n "$modern_target" ]; then
+    candidate=$(target_parent "${candidate:-$session}" "$modern_target")
+fi
+if [ -n "$candidate" ]; then
+    physical="$candidate"
+    while ! [ -d "$physical" ] && [ "$physical" != "/" ]; do
+        physical="${physical%/*}"
+        physical="${physical:-/}"
+    done
+    candidate=$(cd -- "$physical" 2>/dev/null && pwd -P) || candidate=""
+fi
+
+settings="$session/.claude/settings.json"
 if [ "$hook" = changed-files-scan ] && [ "${1:-}" = --post-failure ]; then
-    dir="$session"
-    while ! failure_scan_enabled "$dir"; do
-        if [ "$dir" = "/" ] || [ -e "$dir/.git" ] || [ -d "$dir/.jj" ]; then
+    dir=""
+    if [ -n "$candidate" ]; then
+        dir=$(nearest_checkout "$candidate" failure) || dir=""
+    fi
+    if [ -z "$dir" ]; then
+        dir=$(nearest_checkout "$session" failure) || exit 0
+    fi
+    if [ -f "$settings" ]; then
+        if [ "$dir" = "$session" ] && project_hook_registered "$settings" "$hook" PostToolUseFailure; then
             exit 0
         fi
-        dir="$(dirname "$dir")"
-    done
-    if [ "$dir" = "$session" ] && [ -f "$dir/.claude/settings.json" ] \
-        && project_hook_registered "$dir/.claude/settings.json" "$hook" PostToolUseFailure; then
-        exit 0
+        if failure_scan_enabled "$session" && project_hook_registered "$settings" "$hook" PostToolUseFailure true; then
+            exit 0
+        fi
     fi
     cd "$dir" || exit 0
     exec substrate-engine hook "$hook" <<< "$payload"
 fi
+
 target=""
 if [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
     target=$(printf '%s' "$payload" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null) || target=""
 fi
 
-if [ -n "$target" ]; then
-    case "$target" in
-        /*) dir=$(normalize_absolute_path "$(dirname "$target")") ;;
-        *) dir=$(normalize_absolute_path "$session/$(dirname "$target")") ;;
-    esac
-else
-    dir="$session"
+dir=""
+if [ -n "$candidate" ]; then
+    dir=$(nearest_checkout "$candidate" v1) || dir=""
+fi
+if [ -z "$dir" ]; then
+    start="$session"
+    if [ -n "$target" ]; then
+        start=$(target_parent "$session" "$target")
+    fi
+    dir=$(nearest_checkout "$start" legacy) || exit 0
 fi
 
-while :; do
-    if [ -f "$dir/.substrate/VERSION" ]; then
-        # Stand down only for an exact project hook registration at the session root.
-        if [ "$dir" = "$session" ] && [ -f "$dir/.claude/settings.json" ] \
-            && project_hook_registered "$dir/.claude/settings.json" "$hook"; then
-            exit 0
-        fi
-        cd "$dir" || exit 0
-        if [ "$hook" = agent-lifecycle ] \
-            && [ "$(jq -r '.hook_event_name // empty' <<< "$payload" 2>/dev/null)" = PreToolUse ]; then
-            substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload" >/dev/null 2>&1
-            exit 0
-        fi
-        exec substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload"
+if [ -f "$settings" ]; then
+    if [ "$dir" = "$session" ] && project_hook_registered "$settings" "$hook"; then
+        exit 0
     fi
-    [ "$dir" = "/" ] && exit 0
-    dir="$(dirname "$dir")"
-done
+    if kit_v1 "$dir" && project_hook_registered "$settings" "$hook" "$event" true; then
+        exit 0
+    fi
+fi
+cd "$dir" || exit 0
+if [ "$hook" = agent-lifecycle ] && [ "$event" = PreToolUse ]; then
+    substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload" >/dev/null 2>&1
+    exit 0
+fi
+exec substrate-engine hook "$hook" "${hook_args[@]}" <<< "$payload"

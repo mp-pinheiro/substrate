@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$KIT_ROOT/test/lib/scratch-repo-fixture.sh"
+suite_begin workspace-test
+source "$KIT_ROOT/core/status.sh"
+source "$KIT_ROOT/core/install-lib.sh"
+export HOME="$T/home" XDG_CONFIG_HOME="$T/home/config" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export JJ_USER=substrate JJ_EMAIL=substrate@localhost
+unset REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIST GIT_DIR GIT_WORK_TREE JJ_CONFIG
+mkdir -p "$XDG_CONFIG_HOME"
+engine="${SUBSTRATE_ENGINE_BIN:?workspace-test requires a candidate engine}"
+engine_version=$("$engine" version)
+engine_sha=$(sha256sum "$engine" | cut -d ' ' -f 1)
+substrate() { /usr/bin/bash "$KIT_ROOT/bin/substrate" "$@"; }
+
+seed() {
+    local dir="$1" backend="$2" kit="$3" root="$4"
+    mkdir -p "$dir/.substrate/checks.d" "$dir/.substrate/profiles/base" "$dir/src"
+    cd "$dir"
+    git init -qb main
+    git config user.name substrate
+    git config user.email substrate@localhost
+    git config core.hooksPath /dev/null
+    printf '%s\n' "$kit" > .substrate/VERSION
+    jq -n --arg v "$engine_version" '{source:"worktree",version:$v}' > .substrate/vendor.json
+    jq -n --arg v "$engine_version" --arg sha "$engine_sha" '{version:$v,binary_sha256:$sha}' > .substrate/engine.json
+    printf '{}\n' > .substrate/langmap.json
+    cp "$KIT_ROOT/profiles/base/profile.json" .substrate/profiles/base/
+    printf '%s\n' 'printf "%s\n" '\''{"name":"probe","value":1,"dir":"lo"}'\'' > "$METRICS"' > .substrate/checks.d/80-workspace.sh
+    jq -n --arg root "$root" '{profiles:["base"],unscanned:["*","**/*"]} + (if $root == "" then {} else {workspaces:{root:$root}} end)' > substrate.json
+    printf 'seeded content\n' > src/seed.txt
+    install_hooks_config > "$T/install.log"
+    git add -A
+    git commit -qm 'test: seed workspace fixture'
+    "$engine" gate --update-baseline > "$T/gate.log" 2>&1 || fail "seed gate: $(cat "$T/gate.log")"
+    git add substrate-baseline.json
+    git commit -qm 'test: establish fixture baseline'
+    if [ "$backend" = jj ]; then
+        jj git init --colocate > "$T/jj.log" 2>&1 || fail "jj init: $(cat "$T/jj.log")"
+        jj config set --repo experimental-advance-branches.enabled-branches '["main"]'
+    fi
+}
+
+expect() {
+    local want="$1" text="$2" rc=0
+    shift 2
+    "$@" > "$T/out" 2> "$T/err" || rc=$?
+    [ "$rc" = "$want" ] && grep -Fq -- "$text" "$T/out" "$T/err" \
+        || fail "expected exit $want and $text, got $rc: $(cat "$T/out" "$T/err")"
+}
+
+checkpoint() {
+    "$engine" checkpoint --message 'fix: checkpoint workspace edits' --json "$@" > "$T/receipt.log" 2>&1 \
+        || fail "checkpoint: $(cat "$T/receipt.log")"
+}
+
+assert_publication() {
+    jq -eRn --arg bookmark "$1" '[inputs|fromjson?|objects|select(.source=="checkpoint")]|last|(.publicationBookmark // "")==$bookmark' \
+        < "$T/receipt.log" > /dev/null || fail "wrong receipt publication: $(cat "$T/receipt.log")"
+}
+
+trunk() {
+    if [ "$1" = jj ]; then jj --ignore-working-copy log -r main --no-graph -T commit_id; else git rev-parse refs/heads/main; fi
+}
+
+tip() {
+    if [ "$1" = jj ]; then jj --ignore-working-copy log -r @- --no-graph -T commit_id; else git rev-parse HEAD; fi
+}
+
+push_lane() {
+    if [ "$1" = jj ]; then
+        jj git push --bookmark "$2" > "$T/push.log" 2>&1 || fail "jj push: $(cat "$T/push.log")"
+    else
+        git push -qu origin "$2" > "$T/push.log" 2>&1 || fail "git push: $(cat "$T/push.log")"
+    fi
+}
+
+observe() {
+    jq -nc --arg session "$1" --arg event "$2" --arg cwd "$PWD" \
+        '{session_id:$session,hook_event_name:$event,tool_name:"Bash",tool_use_id:"fixture-write",cwd:$cwd,tool_input:{command:"printf owned > src/lane.txt"}}' \
+        | "$engine" hook agent-lifecycle observe > "$T/observe.log" 2>&1 || fail "observe: $(cat "$T/observe.log")"
+}
+
+hook() {
+    local command
+    command=$(jq -er --arg event "$1" '.hooks[$event][].hooks[].command | select(startswith("substrate-engine workspace "))' "$2")
+    (cd "$T" && /usr/bin/bash -c "$command" <<< "$3")
+}
+
+for backend in jj git; do
+    repo="$T/$backend-v1"
+    root=.workspaces
+    [ "$backend" != git ] || root='dev/lanes [local]'
+    configured="${root/#.workspaces/}"
+    seed "$repo" "$backend" 1.0.0 "$configured"
+    start=$(trunk "$backend")
+    origin="$T/$backend-upstream.git"
+    git init -q --bare -b main "$origin"
+    git remote add origin "$origin"
+    git push -qu origin main
+    if [ "$backend" = jj ]; then
+        jj git fetch > "$T/jj.log" 2>&1
+        jj bookmark track main@origin > "$T/jj.log" 2>&1
+        main_wc=$(jj --ignore-working-copy log -r @ --no-graph -T commit_id)
+        plain=$(substrate workspace new plain --from main)
+        [ "$plain" = "$repo/.workspaces/plain" ] || fail 'wrong default workspace root'
+        (cd "$plain" && printf 'plain edit\n' > src/plain.txt && jj commit -m 'fix: plain workspace commit' > "$T/jj.log" 2>&1)
+        [ "$(trunk jj)" = "$start" ] || fail 'plain jj commit advanced main'
+        [ "$(jj --ignore-working-copy log -r @ --no-graph -T commit_id)" = "$main_wc" ] || fail 'plain jj commit moved primary @'
+        [ "$(git -C "$plain" rev-parse --git-common-dir)" = "$repo/.git" ] || fail 'jj workspace is not a colocated worktree'
+        (cd "$plain" && jj bookmark set plain -r @- > "$T/jj.log" 2>&1 && push_lane jj plain)
+        substrate workspace 'done' plain > /dev/null
+    fi
+
+    (cd src && substrate workspace new lane --from main --json) > "$T/new.json"
+    path="$repo/$root/lane"
+    jq -e --arg path "$path" --arg base "$start" '.=={path:$path,name:"lane",bookmark:"lane",base:$base}' "$T/new.json" > /dev/null || fail 'workspace did not report the created path and base'
+    key=$(printf '%s' "$path" | sha256sum | cut -c1-16)
+    state="$repo/.git/substrate/checkouts/$key"
+    ledger="$repo/.git/substrate/agent-sessions/$key"
+    jq -e --arg path "$path" '.path==$path and .bookmark=="lane" and .trunk==false and (.createdAt|endswith("Z"))' "$state/checkout.json" > /dev/null || fail 'missing workspace registration'
+    git check-ignore -q -- "$root/lane" || fail 'workspace root is not excluded'
+    git check-ignore -q -- "${root}/literal-probe" || fail 'configured workspace root glob characters were not escaped'
+    if [ "$backend" = jj ]; then
+        ! (cd "$path" && jj --ignore-working-copy log -r lane -n1 -T commit_id > "$T/jj.log" 2>&1) || fail 'jj bookmark was created before checkpoint'
+    fi
+
+    cd "$path"
+    session="owned-$backend"
+    jq -nc --arg session "$session" --arg cwd "$path" '{session_id:$session,cwd:$cwd}' | "$engine" hook agent-lifecycle start > /dev/null
+    observe "$session" PreToolUse
+    printf 'owned\n' > src/lane.txt
+    observe "$session" PostToolUse
+    substrate workspace list --json | jq -e --arg session "$session" '[.[]|select(.name=="lane")]|first|.sessions==[$session] and .ahead==0 and .behind==0 and .stale==false' > /dev/null \
+        || fail 'list missed pending workspace ownership'
+    expect 1 'pending owned work' substrate workspace 'done' lane
+    [ -f src/lane.txt ] || fail 'done deleted a pending owned file'
+    checkpoint --session "$session"
+    assert_publication lane
+    lane_tip=$(tip "$backend")
+    if [ "$backend" = jj ]; then
+        [ "$(jj --ignore-working-copy log -r lane --no-graph -T commit_id)" = "$lane_tip" ] || fail 'checkpoint did not create the lane bookmark at its commit'
+        [ "$(cd "$repo" && jj --ignore-working-copy log -r @ --no-graph -T commit_id)" = "$main_wc" ] || fail 'checkpoint moved primary @'
+    fi
+    [ "$(trunk "$backend")" = "$start" ] || fail 'workspace checkpoint moved main'
+    [ -f "$state/gate-receipt.json" ] && [ -f "$ledger/$session.json" ] || fail 'checkpoint state is not isolated to the workspace'
+    expect 1 'unpushed commits (1)' substrate workspace 'done' lane
+
+    cd "$repo"
+    printf 'new trunk content\n' > src/trunk.txt
+    checkpoint --path src/trunk.txt
+    if [ "$backend" = jj ]; then assert_publication main; fi
+    new_trunk=$(trunk "$backend")
+    [ "$start" != "$new_trunk" ] || fail 'checkpoint in primary checkout did not advance main'
+    push_lane "$backend" main
+    git --git-dir="$origin" update-ref refs/heads/fetched-by-sync "$new_trunk"
+    substrate workspace list --json | jq -e '[.[]|select(.name=="lane")]|first|.ahead==1 and .behind==1 and .unpushed==1 and .sessions==[]' > /dev/null \
+        || fail 'list reported the wrong divergence'
+    (cd "$path" && substrate workspace sync --json) > "$T/sync.json" 2> "$T/sync.err" || fail "sync: $(cat "$T/sync.json" "$T/sync.err")"
+    jq -e '.status=="green" and .onto=="main" and (.output|contains("substrate gate"))' "$T/sync.json" > /dev/null || fail 'sync did not report a passing gate'
+    [ -f "$path/src/trunk.txt" ] && [ -f "$path/src/lane.txt" ] || fail 'rebased lane lost files'
+    if [ "$backend" = jj ]; then
+        [ "$(jj --ignore-working-copy log -r fetched-by-sync@origin --no-graph -T commit_id)" = "$new_trunk" ] || fail 'jj sync skipped remote fetch'
+        [ "$(cd "$path" && jj --ignore-working-copy log -r @-- --no-graph -T commit_id)" = "$new_trunk" ] || fail 'jj sync used the wrong parent'
+    else
+        [ "$(git rev-parse refs/remotes/origin/fetched-by-sync)" = "$new_trunk" ] || fail 'git sync skipped remote fetch'
+        [ "$(git -C "$path" rev-parse HEAD^)" = "$new_trunk" ] || fail 'git sync used the wrong parent'
+    fi
+    (cd "$path" && substrate workspace sync --onto "$start" --json) > "$T/sync.json" 2> "$T/sync.err" || fail "sync --onto: $(cat "$T/sync.json" "$T/sync.err")"
+    jq -e --arg rev "$start" '.status=="green" and .onto==$rev' "$T/sync.json" > /dev/null || fail 'sync did not report --onto'
+    [ -f "$path/src/lane.txt" ] && [ ! -e "$path/src/trunk.txt" ] || fail 'sync did not rebase onto the requested revision'
+    (cd "$path" && substrate workspace sync > "$T/sync.log" 2>&1) || fail "restore sync: $(cat "$T/sync.log")"
+    (cd "$path" && push_lane "$backend" lane)
+    substrate workspace 'done' lane --json | jq -e --arg path "$path" '.path==$path' > /dev/null
+    [ ! -e "$path" ] && [ ! -e "$state" ] && [ ! -e "$ledger" ] || fail 'done retained workspace state'
+    [ -f "$repo/.git/substrate/gate-receipt.json" ] || fail 'done deleted the primary receipt'
+
+    manual="$T/$backend-manual"
+    if [ "$backend" = jj ]; then
+        jj workspace add --name handmade -r main "$manual" > "$T/jj.log" 2>&1
+    else
+        git worktree add -b handmade "$manual" main > "$T/git.log" 2>&1
+    fi
+    cd "$manual"
+    printf 'pending manual edit\n' > src/manual.txt
+    expect 2 'substrate workspace bookmark <name>' "$engine" checkpoint --message 'fix: manual checkout' --path src/manual.txt --json
+    [ "$(trunk "$backend")" = "$new_trunk" ] || fail 'unregistered secondary checkout moved main'
+    (cd "$repo" && substrate workspace bookmark stacked/lane --checkout "$manual") > /dev/null
+    checkpoint --path src/manual.txt
+    assert_publication stacked/lane
+    substrate workspace bookmark stacked/next > /dev/null
+    printf 'next stack edit\n' > src/next.txt
+    checkpoint --path src/next.txt
+    assert_publication stacked/next
+    [ "$(trunk "$backend")" = "$new_trunk" ] || fail 'stacked publication moved main'
+    if [ "$backend" = jj ]; then
+        ! jj --ignore-working-copy file show -r stacked/lane src/next.txt > "$T/err" 2>&1 || fail 'starting a new stacked PR moved its previous bookmark'
+    else
+        ! git show refs/heads/stacked/lane:src/next.txt > "$T/err" 2>&1 || fail 'starting a new stacked PR moved its previous branch'
+    fi
+
+    cd "$repo"
+    seed "$T/$backend-v0" "$backend" 0.4.7 ''
+    jq -e '.hooks|has("WorktreeCreate") or has("WorktreeRemove")|not' .claude/settings.json > /dev/null || fail '0.x project installed workspace hooks'
+    expect 2 'workspace commands require a 1.x kit' substrate workspace new lane
+    expect 2 'workspace commands require a 1.x kit' substrate workspace list
+    start=$(trunk "$backend")
+    manual="$T/$backend-v0-manual"
+    if [ "$backend" = jj ]; then
+        jj workspace add -r main "$manual" > "$T/jj.log" 2>&1
+        (cd "$manual" && jj config set --workspace experimental-advance-branches.enabled-branches '[]')
+    else
+        git worktree add -b old "$manual" main > "$T/git.log" 2>&1
+    fi
+    cd "$manual"
+    printf 'legacy workspace edit\n' > src/legacy.txt
+    checkpoint --path src/legacy.txt
+    if [ "$backend" = jj ]; then
+        assert_publication main
+        [ "$(trunk jj)" != "$start" ] || fail '0.x jj workspace publication changed'
+    else
+        assert_publication ''
+        [ "$(trunk git)" = "$start" ] || fail '0.x git publication changed'
+    fi
+done
+
+cd "$T/jj-v1"
+settings="$PWD/.claude/settings.json"
+create=$(jq -nc --arg cwd "$PWD/src" '{session_id:"claude-lane",hook_event_name:"WorktreeCreate",cwd:$cwd,name:"claude-lane"}')
+created=$(hook WorktreeCreate "$settings" "$create")
+[ "$created" = "$PWD/.workspaces/claude-lane" ] && [ -d "$created/.jj" ] && [ -f "$created/.git" ] || fail 'Claude hook did not create a jj worktree with an absolute path'
+remove=$(jq -nc --arg path "$created" '{hook_event_name:"WorktreeRemove",worktree_path:$path}')
+printf 'pending\n' > "$created/src/pending.txt"
+expect 1 'uncommitted changes' hook WorktreeRemove "$settings" "$remove"
+[ -f "$created/src/pending.txt" ] || fail 'Claude cleanup removed pending files'
+rm "$created/src/pending.txt"
+hook WorktreeRemove "$settings" "$remove"
+[ ! -e "$created" ] || fail 'Claude did not remove the clean workspace'
+stale=$(substrate workspace new stale)
+jj describe -r stale@ -m 'test: rewrite workspace working copy' > "$T/jj.log" 2>&1
+substrate workspace list --json | jq -e '.[]|select(.name=="stale")|.stale' > /dev/null || fail 'list did not show a stale jj workspace'
+(cd "$stale" && jj status > "$T/jj.log" 2>&1) || fail "workspace did not update stale state: $(cat "$T/jj.log")"
+substrate workspace list --json | jq -e '.[]|select(.name=="stale")|.stale|not' > /dev/null || fail 'working copy stayed stale after jj status'
+substrate workspace 'done' stale > /dev/null
+[ "$(grep -Fxc '/.workspaces/' .git/info/exclude)" = 1 ] || fail 'workspace exclude registration was not idempotent'
+
+jq '.hooks.WorktreeCreate += [{hooks:[{type:"command",command:"other-workspace-hook"}]}]' "$settings" > "$T/extra-settings"
+cp "$T/extra-settings" "$settings"
+install_hooks_config > "$T/install.log"
+jq -e '[.hooks.WorktreeCreate[].hooks[].command]|sort==["other-workspace-hook","substrate-engine workspace hook-create"]' "$settings" > /dev/null \
+    || fail 'reinstall duplicated or erased a WorktreeCreate registration'
+cp "$KIT_ROOT/core/claude-hooks-user.json" "$T/user-settings"
+merge_hook_groups "$T/user-settings" "$KIT_ROOT/core/claude-hooks-user.json" \
+    | jq -e '.hooks|has("WorktreeCreate") or has("WorktreeRemove")|not' > /dev/null || fail 'worktree hooks leaked into user settings'
+
+printf 'workspace-test PASS\n'

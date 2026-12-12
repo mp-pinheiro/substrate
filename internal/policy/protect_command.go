@@ -26,10 +26,10 @@ var (
 )
 
 func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
-	return protectCommandAt(kitver.Major(in.RepoRoot), in, cfg, configPresent, configCorrupt)
+	return protectCommandAt(kitver.Major(in.RepoRoot), in, cfg, configPresent, configCorrupt, nil)
 }
 
-func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
+func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent, configCorrupt bool, vcsGuard func(vcsInvocation) Decision) Decision {
 	cmd := in.Command
 	if cmd == "" {
 		return allow()
@@ -38,7 +38,7 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 	if matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
 		return block("BLOCKED: run substrate verify directly and unmodified; pipes, redirects, and chained commands can hide a failing verdict\n")
 	}
-	if hasDirectCommit(cmd, in.RepoRoot) {
+	if kitMajor < 1 && hasDirectCommit(cmd, in.RepoRoot) {
 		return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification; do not run jj commit, jj describe, jj squash, or git commit directly. If the harness checkpoint cannot own the path (work in another governed repo), run: ./bin/substrate checkpoint --message <msg> --path <path>\n")
 	}
 	if matchAnyLine(reCheckpointSh, cmd) {
@@ -68,7 +68,7 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 		if !configPresent {
 			cfg = nil
 		}
-		return guardWholeCommand(in, cfg)
+		return guardWholeCommand(in, cfg, vcsGuard)
 	}
 
 	mutator := commandHasMutator(cmd)
@@ -126,6 +126,10 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 		}
 	}
 	return allow()
+}
+
+func directCommitDecision() Decision {
+	return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification. Use the sanctioned restructure tool to rewrite session-owned commits.\n")
 }
 
 var (

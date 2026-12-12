@@ -37,12 +37,12 @@ func TestFingerprintMatchesPinnedJQ(t *testing.T) {
 					entries.Set(k, v)
 				}
 			}
-			got, err := fingerprint(tc.revision, entries)
+			got, err := SnapshotFingerprint(tc.revision, entries)
 			if err != nil {
-				t.Fatalf("fingerprint: %v", err)
+				t.Fatalf("SnapshotFingerprint: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("fingerprint() = %q, want %q", got, tc.want)
+				t.Fatalf("SnapshotFingerprint() = %q, want %q", got, tc.want)
 			}
 		})
 	}

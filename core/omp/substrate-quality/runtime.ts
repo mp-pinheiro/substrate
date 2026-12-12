@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { runCommand, toolPath } from "./policy";
+import { engineVersion, runCommand, toolPath } from "./policy";
 
 const TRACKING_READ_ONLY_TOOLS: Record<string, true> = {
 	read: true,
@@ -36,12 +36,6 @@ function isReadOnlyTool(toolName: string, input: object): boolean {
 	return Boolean(TRACKING_LSP_READ_ONLY_ACTIONS[String(input.action ?? "")]);
 }
 
-function callKey(event: { toolName: string; input: object }): string {
-	let toolCallId: unknown;
-	if ("toolCallId" in event) toolCallId = event.toolCallId;
-	if (typeof toolCallId === "string" && toolCallId) return toolCallId;
-	return `${event.toolName}\0${JSON.stringify(event.input)}`;
-}
 
 function runtimeStatePath(root: string): string | null {
 	if (!process.env.HOME) return null;
@@ -60,10 +54,24 @@ function readRuntimeState(root: string): Record<string, unknown> {
 	}
 }
 
-function ledgerSession(ctx: { sessionManager: { getSessionId(): string } }, root: string): string {
+type SessionContext = { cwd: string; sessionManager: { getSessionId(): string } };
+
+function sessionLedgerPrefix(ctx: Pick<SessionContext, "sessionManager">): string {
 	const session = ctx.sessionManager.getSessionId().replace(/[^A-Za-z0-9._-]/g, "-");
+	return `substrate-omp-${session}-`;
+}
+
+function ledgerSession(ctx: Pick<SessionContext, "sessionManager">, root: string): string {
 	const checkout = createHash("sha256").update(realpathSync(root)).digest("hex").slice(0, 16);
-	return `substrate-omp-${session}-${checkout}`;
+	return sessionLedgerPrefix(ctx) + checkout;
+}
+
+function kitV1(root: string | null): boolean {
+	return root !== null && /^0*[1-9][0-9]*(?:\.|$)/.test(engineVersion(root));
+}
+
+function engineHookEnv(root: string): Record<string, string> | undefined {
+	return kitV1(root) ? { REPO_ROOT: root, SUBSTRATE_DIR: join(root, ".substrate") } : undefined;
 }
 
 const startedLedgers = new Set<string>();
@@ -78,13 +86,15 @@ function engineBaseCmd(root: string): string[] {
 
 // Ensure the engine ledger exists for this session (start creates it; observe
 // requires it). Idempotent: if status answers, the ledger is already live.
-async function engineEnsureStarted(root: string, session: string): Promise<void> {
+async function engineEnsureStarted(root: string, session: string, cwd?: string): Promise<void> {
 	const key = `${root}\0${session}`;
 	if (startedLedgers.has(key)) return;
-	const status = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session]);
+	const env = engineHookEnv(root);
+	const status = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session], { env });
 	if (status.exitCode !== 0) {
 		await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "start"], {
-			stdin: JSON.stringify({ session_id: session }),
+			env,
+			stdin: JSON.stringify({ session_id: session, cwd: env ? cwd : undefined }),
 		});
 	}
 	startedLedgers.add(key);
@@ -92,9 +102,11 @@ async function engineEnsureStarted(root: string, session: string): Promise<void>
 
 type ToolPhase = { event: "PreToolUse" | "PostToolUse"; toolUseId: string };
 
-async function engineObserve(root: string, session: string, phase?: ToolPhase): Promise<void> {
+async function engineObserve(root: string, session: string, phase?: ToolPhase, cwd?: string): Promise<void> {
+	const env = engineHookEnv(root);
 	await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "observe"], {
-		stdin: JSON.stringify({ session_id: session, hook_event_name: phase?.event, tool_use_id: phase?.toolUseId }),
+		env,
+		stdin: JSON.stringify({ session_id: session, hook_event_name: phase?.event, tool_use_id: phase?.toolUseId, cwd: env ? cwd : undefined }),
 	});
 }
 
@@ -113,7 +125,9 @@ type OwnershipStatus = {
 };
 
 async function engineStatus(root: string, session: string): Promise<OwnershipStatus | null> {
-	const result = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session]);
+	const result = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session], {
+		env: engineHookEnv(root),
+	});
 	if (result.exitCode !== 0) return null;
 	try {
 		return JSON.parse(result.stdout.trim()) as OwnershipStatus;
@@ -164,10 +178,10 @@ async function settleWithin<T>(work: Promise<T>, ms: number, signal?: AbortSigna
 	}
 }
 
-function observeToolPhase(root: string, session: string, phase?: ToolPhase): Promise<void> {
+function observeToolPhase(root: string, session: string, phase?: ToolPhase, cwd?: string): Promise<void> {
 	return withRootLock(root, async () => {
-		await engineEnsureStarted(root, session);
-		await engineObserve(root, session, phase);
+		await engineEnsureStarted(root, session, cwd);
+		await engineObserve(root, session, phase, cwd);
 	});
 }
 
@@ -191,20 +205,22 @@ function stopInFlight(root: string): Promise<void> | undefined {
 }
 
 export {
-	callKey,
 	engineBaseCmd,
 	engineEnsureStarted,
+	engineHookEnv,
 	engineObserve,
 	engineStatus,
 	handlerBudgetMs,
 	isReadOnlyTool,
+	kitV1,
 	ledgerSession,
 	observeToolPhase,
 	readRuntimeState,
 	runtimeStatePath,
+	sessionLedgerPrefix,
 	settleWithin,
 	stopInFlight,
 	trackStop,
 	withRootLock,
 };
-export type { OwnershipStatus };
+export type { OwnershipStatus, SessionContext };

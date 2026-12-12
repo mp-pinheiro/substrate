@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
+	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
@@ -21,13 +25,14 @@ type env struct {
 	substrateDir string
 }
 
-// resolveEnv mirrors every hook's own HOOK_DIR/SUBSTRATE_DIR/REPO_ROOT
-// derivation: the bash shim exports both before exec'ing the engine.
-func resolveEnv() env {
+func resolveEnv(ctx context.Context, name string, payload hookPayload) env {
 	repoRoot := os.Getenv("REPO_ROOT")
 	substrateDir := os.Getenv("SUBSTRATE_DIR")
 	if repoRoot == "" {
 		repoRoot, _ = os.Getwd()
+		if root := payloadCheckout(ctx, name, repoRoot, payload); root != "" && root != repoRoot {
+			repoRoot, substrateDir = root, ""
+		}
 	}
 	if substrateDir == "" {
 		substrateDir = repoRoot + "/.substrate"
@@ -57,28 +62,116 @@ func (e env) repo() (*vcs.Repo, error) {
 	return repo, nil
 }
 
-// Dispatch routes one hook invocation to its handler and renders the result.
-func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) int {
-	e := resolveEnv()
+type hookPayload struct {
+	data      []byte
+	value     canonjson.Value
+	malformed bool
+}
+
+func payloadFilePath(value canonjson.Value) string {
+	target, _ := jqAlt(value, "tool_input.file_path")
+	if target == "" {
+		target, _ = jqAlt(value, "tool_input.path", "tool_input.notebook_path")
+	}
+	return target
+}
+
+func payloadCheckout(ctx context.Context, name, processRoot string, payload hookPayload) string {
+	if payload.malformed || payload.value == nil {
+		return ""
+	}
+	target := payloadFilePath(payload.value)
+	cwd, _ := jqAlt(payload.value, "cwd")
+	if !filepath.IsAbs(cwd) {
+		if target == "" {
+			return ""
+		}
+		cwd = filepath.Join(processRoot, cwd)
+	}
+	dir := cwd
+	if target != "" {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cwd, target)
+		}
+		dir = filepath.Dir(target)
+	}
+	for dir = filepath.Clean(dir); ; {
+		dir = checkout.Canonical(dir)
+		info, err := os.Stat(filepath.Join(dir, kitVersionPath))
+		hasVersion := err == nil && !info.IsDir()
+		if hasVersion && kitver.Major(dir) >= 1 {
+			return dir
+		}
+		if name == "changed-files-scan" && (!hasVersion || dir != processRoot) && hasCommittedCheckoutKit(ctx, dir) {
+			return dir
+		}
+		if hasVersion {
+			return ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func hasCommittedCheckoutKit(ctx context.Context, root string) bool {
+	_, gitErr := os.Stat(filepath.Join(root, ".git"))
+	_, jjErr := os.Stat(filepath.Join(root, ".jj"))
+	if gitErr != nil && jjErr != nil {
+		return false
+	}
+	repo, err := vcs.Detect(root)
+	if err != nil {
+		return false
+	}
+	version, ok := repo.BaseContent(ctx, kitVersionPath, "")
+	return ok && kitver.ParseMajor(version) >= 1
+}
+
+func hookReadsPayload(name string, args []string) bool {
 	switch name {
 	case "agent-lifecycle":
-		return dispatchLifecycle(ctx, e, args, stdin)
+		if len(args) > 0 {
+			switch args[0] {
+			case "start", "observe", "stop", "end":
+				return true
+			}
+		}
+	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push", "changed-files-scan":
+		return true
+	}
+	return false
+}
+
+// Dispatch routes one hook invocation to its handler and renders the result.
+func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) int {
+	var payload hookPayload
+	if hookReadsPayload(name, args) {
+		payload.data, _ = io.ReadAll(stdin)
+		payload.value, payload.malformed = decodePayload(payload.data)
+	}
+	e := resolveEnv(ctx, name, payload)
+	switch name {
+	case "agent-lifecycle":
+		return dispatchLifecycle(ctx, e, args, payload.data)
 	case "protect-paths":
-		return dispatchProtectPaths(e, stdin)
+		return dispatchProtectPaths(e, payload)
 	// check-hard is internal-only: the OMP stop hook uses it to distinguish
 	// permanent name-governed paths from fixable protect-paths failures.
 	case "check-hard":
-		return dispatchCheckHard(e, stdin)
+		return dispatchCheckHard(e, payload)
 	case "protect-command":
-		return dispatchProtectCommand(e, stdin)
+		return dispatchProtectCommand(ctx, e, payload)
 	case "enforce-jj":
-		return dispatchEnforceJJ(e, stdin)
+		return dispatchEnforceJJ(e, payload)
 	case "enforce-conventional-commits":
-		return dispatchEnforceConventionalCommits(e, stdin)
+		return dispatchEnforceConventionalCommits(e, payload)
 	case "gate-before-push":
-		return dispatchGateBeforePush(ctx, e, stdin)
+		return dispatchGateBeforePush(ctx, e, payload)
 	case "changed-files-scan":
-		return dispatchChangedFilesScan(ctx, e, stdin)
+		return dispatchChangedFilesScan(ctx, e, payload)
 	case "comment-ratchet":
 		return dispatchCommentRatchet(ctx, e, args)
 	default:

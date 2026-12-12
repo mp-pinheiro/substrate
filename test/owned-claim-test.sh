@@ -88,4 +88,27 @@ for version in 0.4.7 1.0.0; do
         fi
     )
 done
+
+mkdir -p "$T/cutover/misc"
+(
+    cd "$T/cutover"
+    git init -q -b main --template=
+    printf '# Repo\n' > README.md
+    printf '# Notes\n' > misc/notes.md
+    git add README.md misc/notes.md
+    if out=$(render docs 2>&1); then
+        fail 'docs cutover succeeded with unclassified Markdown'
+    fi
+    grep -Fq 'misc/notes.md - tracked Markdown has no docs policy' <<< "$out" \
+        && grep -Fq 'Add these paths to docs.include' <<< "$out" \
+        || fail "docs cutover did not explain the classification needed: $out"
+    jq -e '.unscanned | index("*.md") != null and index("**/*.md") != null' substrate.json >/dev/null \
+        || fail 'docs cutover stripped Markdown patterns before classification'
+
+    jq '.docs.include += ["misc/notes.md"]' substrate.json > config.tmp
+    mv config.tmp substrate.json
+    out=$(render docs 2>&1) || fail "docs cutover rejected classified Markdown: $out"
+    jq -e '.unscanned | all(. != "*.md" and . != "**/*.md")' substrate.json >/dev/null \
+        || fail 'docs cutover kept the Markdown patterns after classification'
+)
 printf 'owned-claim-test: old/new activation and fallback scan modes passed\n'

@@ -22,6 +22,7 @@ usage: substrate <command> [args]
   checkpoint --message <message> --path <path>... [--accept-regression=<metric>[,<metric>] --reason <text>]  gate, tighten, commit locally
   blocked --session <id> --check <check> --receipt <id> --decision <text>  record why a 1.x turn cannot finish
   restructure --op split|describe|squash --revision <rev> --message <m> ...  reshape agent commits
+  workspace new|list|sync|done|bookmark       manage a 1.x workspace and its publication bookmark
   doctor                                    config, langmap freshness, toolchain
   version                                   print the engine/kit version and channel
   verify                                    active OMP runtime + bounded local gate
@@ -455,8 +456,12 @@ case "${1:-}" in
         session=$2; shift 2
         exec "$(engine_bin)" hook agent-lifecycle blocked "$session" "$@" ;;
     restructure) shift; exec "$(engine_bin)" restructure "$@" ;;
+    workspace) shift; exec "$(engine_bin)" workspace "$@" ;;
     baseline)
         shift
+        if [ "${1:-}" = resolve ]; then
+            exec "$(engine_bin)" baseline "$@"
+        fi
         args=()
         [ "$#" -gt 0 ] || args=(--update-baseline)
         while [ "$#" -gt 0 ]; do

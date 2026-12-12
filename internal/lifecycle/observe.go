@@ -15,7 +15,8 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	statePath := e.statePath(session)
 	defer lockLedger(statePath)()
 	current := e.snapshot(ctx)
-	if e.blockedEnabled() {
+	blockedEnabled := e.blockedEnabled()
+	if blockedEnabled {
 		fingerprint := current.Fingerprint
 		if current.Error != "" {
 			fingerprint = ""
@@ -26,7 +27,11 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	}
 
 	if _, err := os.Stat(statePath); err != nil {
-		state := newLedger(session, e.paths.RepoRoot, current, "SessionStart ownership state missing")
+		var trackingError canonjson.Value = "SessionStart ownership state missing"
+		if blockedEnabled && event == "PreToolUse" {
+			trackingError = nullable(current.Error)
+		}
+		state := newLedger(session, e.paths.RepoRoot, current, trackingError)
 		applyToolPhase(state, event, toolUseID, current)
 		return e.writeLedgerResult(statePath, state)
 	}

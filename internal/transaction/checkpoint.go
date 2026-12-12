@@ -18,6 +18,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/receipt"
 	"github.com/mp-pinheiro/substrate/internal/recovery"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
+	"github.com/mp-pinheiro/substrate/internal/workspace"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -55,7 +56,7 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 	lockPath := filepath.Join(metadataDir, "substrate-checkpoint.lock")
-	if err := Lock(lockPath); err != nil {
+	if err := LockRepo(repoRoot, lockPath); err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
 	}
@@ -108,6 +109,11 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 	major := kitver.Major(repoRoot)
+	if major >= 1 {
+		if opts.publicationBookmark, err = workspace.PublicationBookmark(ctx, repo, metadataDir); err != nil {
+			return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.workspace-bookmark", Owner: "agent", Retry: "after-change", Summary: "checkpoint needs a publication bookmark for this workspace", Details: []string{err.Error()}, Next: "run substrate workspace bookmark <name> in this checkout, then rerun checkpoint"}, ExitPreflight)
+		}
+	}
 	if err := policy.ConfigureVerifier(cfg, filepath.Join(repoRoot, ".substrate"), major); err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
@@ -199,8 +205,8 @@ type checkpointOpts struct {
 	json    bool
 	red     checkpointRed
 
-	authorPolicy *authorpolicy.Policy
-	authorEmail  string
+	authorPolicy                     *authorpolicy.Policy
+	authorEmail, publicationBookmark string
 }
 
 type checkpointRed struct {
@@ -322,7 +328,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 	if baseErr != nil {
 		return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.bookmark-ambiguous", Owner: "user", Retry: "terminal", Summary: "checkpoint base revision unavailable", Details: []string{baseErr.Error()}, Next: "resolve the repository revision and rerun checkpoint"})
 	}
-	publicationBookmark, bookmarkErr := resolvePublicationBookmark(ctx, repo, baseRevision)
+	publicationBookmark, bookmarkErr := resolvePublicationBookmark(ctx, repo, baseRevision, opts.publicationBookmark)
 	if bookmarkErr != nil {
 		return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.bookmark-ambiguous", Owner: "user", Retry: "terminal", Summary: "checkpoint publication bookmark is ambiguous", Details: []string{bookmarkErr.Error()}, Next: "choose the intended local bookmark and rerun checkpoint"})
 	}
@@ -403,7 +409,7 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 		logx.Err().Line("checkpoint blocked: cannot resolve the checked revision")
 		return ExitPreflight
 	}
-	publicationBookmark, bookmarkErr := resolvePublicationBookmark(ctx, repo, base)
+	publicationBookmark, bookmarkErr := resolvePublicationBookmark(ctx, repo, base, opts.publicationBookmark)
 	if bookmarkErr != nil {
 		return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.bookmark-ambiguous", Owner: "user", Retry: "terminal", Summary: "checkpoint publication bookmark is ambiguous", Details: []string{bookmarkErr.Error()}, Next: "choose the intended local bookmark and rerun checkpoint"})
 	}
@@ -598,7 +604,10 @@ func parseRecoveryReport(output string) (recovery.Report, bool) {
 	return recovery.Report{}, false
 }
 
-func resolvePublicationBookmark(ctx context.Context, repo *vcs.Repo, base string) (string, error) {
+func resolvePublicationBookmark(ctx context.Context, repo *vcs.Repo, base, recorded string) (string, error) {
+	if recorded != "" {
+		return recorded, nil
+	}
 	if repo.Kind != vcs.KindJJ {
 		return "", nil
 	}
@@ -634,8 +643,7 @@ func finalizePublicationBookmark(ctx context.Context, repo *vcs.Repo, name, comm
 	if repo.Kind != vcs.KindJJ || name == "" {
 		return nil
 	}
-	res, err := xshell.RunIn(ctx, repo.Root, "jj", "bookmark", "set", name, "-r", commit)
-	if err != nil || res.Code != 0 {
+	if err := xshell.ExitErr(xshell.RunIn(ctx, repo.Root, "jj", "bookmark", "set", name, "-r", commit)); err != nil {
 		return fmt.Errorf("jj bookmark set %s -r %s failed", name, commit)
 	}
 	return nil

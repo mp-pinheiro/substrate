@@ -66,7 +66,7 @@ Messages **must be [Conventional Commits](https://www.conventionalcommits.org)**
 
 Use path-scoped `jj commit <files> -m "…"` to split unrelated changes sitting together in `@`.
 
-Those commands are for a human shell. OMP and Claude agents finish owned work through `substrate checkpoint`; their enforcement blocks a direct `jj commit` and lets the checkpoint gate, tighten, and commit the exact owned paths. Kit maintenance uses the same boundary: `substrate bootstrap --checkpoint` and `substrate update --apply --checkpoint` create their own path-scoped local commits while leaving unrelated `@` changes in place. Neither path pushes.
+Those commands are for a human shell. OMP and Claude agents finish owned work through `substrate checkpoint`; their enforcement blocks a direct `jj commit` and lets the checkpoint gate, tighten, and commit the exact owned paths. On a 1.x kit the guard also recognizes commit forms behind jj and git global options (`jj --no-pager commit`, `git -c user.name=x commit`), jj's default and configured aliases (`jj ci`, `jj desc`), git aliases, and `jj split` and `jj metaedit`. Kit maintenance uses the same boundary: `substrate bootstrap --checkpoint` and `substrate update --apply --checkpoint` create their own path-scoped local commits while leaving unrelated `@` changes in place. Neither path pushes.
 
 When work is ready to leave your machine:
 
@@ -121,6 +121,30 @@ jj git fetch
 jj rebase -d main             # move your in-progress work onto the updated main
 ```
 
+If the rebase leaves `substrate-baseline.json` conflicted on a 1.x kit, run `substrate baseline resolve`. In a workspace, `substrate workspace sync` fetches, rebases and resolves the baseline in one step.
+
+## Parallel work in workspaces
+
+On a 1.x kit, give each parallel task its own checkout of the repository. `substrate workspace new <name> --from main` creates the checkout `.workspaces/<name>`, which is a jj workspace in a jj repository (in a colocated repository it is also a git worktree) or a git worktree on a new branch in a git repository. Set `"workspaces": {"root": "<dir>"}` in `substrate.json` to use another directory inside the repository. The command adds the directory to `.git/info/exclude` and records the workspace's publication bookmark, which is its name unless `--bookmark` names another. In a jj workspace it also turns trunk auto-advance off and `snapshot.auto-update-stale` on, so a plain `jj commit` there leaves `main` where it is.
+
+Each checkout keeps its own state. Agent sessions track ownership in the checkout they edit, and `substrate checkpoint` commits there and advances that checkout's bookmark. Gate receipts are stored per checkout, so `jj push` in a workspace publishes only its own bookmark and never reuses another checkout's receipt. A secondary checkout without a recorded bookmark refuses to publish. `substrate workspace bookmark <bookmark>` records one for a workspace created by hand, and the same command starts the next PR of a stack without moving the previous bookmark. A checkpoint that starts while another checkout's checkpoint holds the repository lock waits for it to finish.
+
+| Task | Command |
+|------|---------|
+| Create a workspace | `substrate workspace new <name> [--from <rev>] [--bookmark <bookmark>]` |
+| List checkouts with their bookmark, ahead and behind counts, stale state, sessions holding pending work and unpushed commits | `substrate workspace list` |
+| Rebase onto the updated trunk | `substrate workspace sync [--onto <rev>]` |
+| Record or change the publication bookmark | `substrate workspace bookmark <bookmark> [--checkout <path>]` |
+| Remove a finished workspace | `substrate workspace done <name>` |
+
+`sync` fetches when a remote exists, rebases the checkout's commits onto the trunk, resolves `substrate-baseline.json` conflicts to the trunk's version and reports a read-only gate verdict. The next checkpoint tightens improvements. `done` refuses while the workspace holds owned work or unpushed commits; otherwise it removes the checkout together with its registry record, receipt and session ledgers.
+
+Agents enter a workspace by running commands in it. omp's `substrate_workspace` tool creates one and binds the session to it; Bash keeps its working directory, so commands for the workspace start with the `cd .workspaces/<name> &&` prefix that the turn prompt shows, and `substrate_checkpoint` takes an optional `checkout` to pick a checkout explicitly. `claude --worktree <name>` creates the same workspace through Substrate's `WorktreeCreate` hook and runs the Claude session inside it. A session that edits several checkouts commits each through its own checkpoint, and the stop check covers all of them. While a session has uncommitted work in one checkout, the guard refuses jj commands that rewrite history or move `@` in another checkout of the same repository.
+
+### Baseline merges
+
+The trunk's `substrate-baseline.json` is authoritative. When a rebase or merge combines two edited baselines, Substrate takes the trunk's file, the gate compares the merged tree against it, and the next checkpoint tightens improvements. A metric above the trunk's ceiling plus its tolerance fails until `--accept-regression=<metric>` with a reason raises it. An `accepted` record from the rebased branch is shown as context and never applied. Git uses a merge driver installed in the repository's local config and `info/attributes`, so `git rebase main` and `git merge main` never stop on the file; finish the rebase or merge before gating. jj does not read `.gitattributes`, so run `substrate baseline resolve` after a rebase leaves baseline conflicts, or let `substrate workspace sync` resolve them. Resolution never raises a ceiling, so agents may run it without approval.
+
 ## Gotchas
 
 - If jj reports a non-tracking `main@origin`, run once: `jj bookmark track main --remote=origin`.
@@ -151,3 +175,6 @@ jj rebase -d main             # move your in-progress work onto the updated main
 | Push a PR branch | `jj git push -c @-` |
 | Fetch from remote | `jj git fetch` |
 | Amend an earlier commit | `jj edit <rev>` |
+| Start parallel work (1.x) | `substrate workspace new <name> --from main` |
+| Rebase a workspace onto trunk (1.x) | `substrate workspace sync` |
+| Resolve baseline conflicts (1.x) | `substrate baseline resolve` |

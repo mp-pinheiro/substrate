@@ -25,6 +25,7 @@ type RunContext struct {
 	Langmap           string
 	Baseline          string
 	Inventory         string
+	FullInventory     string
 	Claims            string
 	RunDir            string
 	Results           []CheckResult
@@ -144,6 +145,9 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 		"CLAIMS=" + ctx.Claims,
 		"SUBSTRATE_NATIVE_CHECKS=" + strings.Join(nativeNames, " "),
 		"LC_ALL=C",
+	}
+	if ctx.FullInventory != "" {
+		baseEnv = append(baseEnv, "SUBSTRATE_FULL_INVENTORY="+ctx.FullInventory)
 	}
 
 	max := maxJobs()

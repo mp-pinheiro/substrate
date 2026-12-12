@@ -59,6 +59,9 @@ for name in "${profiles[@]}"; do
             kit_major=1
         fi
         printf '# substrate matrix scratch repo\n' > README.md
+        if [ "$name" = docs ]; then
+            printf 'name: scoped fixture\n' > source.yml
+        fi
         for s in "$pdir"/fixtures/clean.* "$pdir"/fixtures/clean-*; do
             [ -f "$s" ] || continue
             base=$(basename "$s")
@@ -104,6 +107,15 @@ for name in "${profiles[@]}"; do
             printf '%s\n' "$out"
             echo "selftest failed (rc=$rc)"
             exit 9
+        fi
+        if [ "$name" = docs ]; then
+            printf 'source.yml\n' > .git/docs-scope-inventory
+            if ! out=$(SUBSTRATE_FILE_LIST="$PWD/.git/docs-scope-inventory" substrate-engine gate 2>&1); then
+                printf '%s\n' "$out"
+                echo "scoped gate over source.yml failed"
+                exit 9
+            fi
+            echo "scoped oracle: source.yml passed with docs active"
         fi
 
         tool_ok=1

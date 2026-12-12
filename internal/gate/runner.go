@@ -130,12 +130,26 @@ func Run(ctx context.Context, args []string, version string) int {
 		return emitFailure(flags, report, 1)
 	}
 
-	inventory, err := BuildInventory(repoRoot, subDir, os.Getenv("SUBSTRATE_FILE_LIST"))
+	fileList := os.Getenv("SUBSTRATE_FILE_LIST")
+	inventory, err := BuildInventory(repoRoot, subDir, fileList)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gate: %v\n", err)
 		return 3
 	}
 	defer os.Remove(inventory)
+
+	fullInventory := ""
+	if kitver.Major(repoRoot) >= 1 {
+		fullInventory = inventory
+		if fileList != "" && (fileExists(repoRoot+"/.git") || fileExists(repoRoot+"/.jj")) {
+			fullInventory, err = BuildInventory(repoRoot, subDir, "")
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "gate: full %v\n", err)
+				return 3
+			}
+			defer os.Remove(fullInventory)
+		}
+	}
 
 	claimsOut := os.Getenv("SUBSTRATE_CLAIMS_OUT")
 	claims, err := BuildClaims(repoRoot, langmapPath, configPath, inventory, claimsOut)
@@ -152,7 +166,7 @@ func Run(ctx context.Context, args []string, version string) int {
 	}
 
 	gateStart := time.Now()
-	fmt.Printf("[+] substrate gate: %s (%d checks)\n", repoRoot, len(specs))
+	logx.Out().Infof("substrate gate: %s (%d checks)", repoRoot, len(specs))
 
 	ctxRun := RunContext{
 		SubDir:            subDir,
@@ -161,8 +175,9 @@ func Run(ctx context.Context, args []string, version string) int {
 		Langmap:           langmapPath,
 		Baseline:          baselinePath,
 		Inventory:         inventory,
+		FullInventory:     fullInventory,
 		Claims:            claims,
-		adoptSkippedTests: flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression && os.Getenv("SUBSTRATE_FILE_LIST") == "",
+		adoptSkippedTests: flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression && fileList == "",
 	}
 
 	claimsData, err := os.ReadFile(claims)

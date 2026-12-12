@@ -10,7 +10,7 @@ verify_omp_runtime() {
     if [ ! -f "$dest" ] || [ ! -f "$module_root/runtime.ts" ] \
         || [ ! -f "$module_root/lifecycle.ts" ] || [ ! -f "$module_root/identity.ts" ] \
         || [ ! -f "$module_root/policy.ts" ] || [ ! -f "$module_root/transactions.ts" ] \
-        || [ ! -f "$module_root/restructure.ts" ]; then
+        || [ ! -f "$module_root/restructure.ts" ] || [ ! -f "$module_root/checkouts.ts" ]; then
         warn "OMP runtime is not installed — run: substrate bootstrap"
         return 1
     fi
@@ -20,7 +20,8 @@ verify_omp_runtime() {
         || ! cmp -s "$module_root/identity.ts" "$KIT_ROOT/core/omp/substrate-quality/identity.ts" \
         || ! cmp -s "$module_root/policy.ts" "$KIT_ROOT/core/omp/substrate-quality/policy.ts" \
         || ! cmp -s "$module_root/transactions.ts" "$KIT_ROOT/core/omp/substrate-quality/transactions.ts" \
-        || ! cmp -s "$module_root/restructure.ts" "$KIT_ROOT/core/omp/substrate-quality/restructure.ts"; then
+        || ! cmp -s "$module_root/restructure.ts" "$KIT_ROOT/core/omp/substrate-quality/restructure.ts" \
+        || ! cmp -s "$module_root/checkouts.ts" "$KIT_ROOT/core/omp/substrate-quality/checkouts.ts"; then
         warn "OMP runtime is stale — run: substrate bootstrap"
         return 1
     fi
@@ -31,7 +32,8 @@ verify_omp_runtime() {
             "$KIT_ROOT/core/omp/substrate-quality/identity.ts" \
             "$KIT_ROOT/core/omp/substrate-quality/policy.ts" \
             "$KIT_ROOT/core/omp/substrate-quality/transactions.ts" \
-            "$KIT_ROOT/core/omp/substrate-quality/restructure.ts" |
+            "$KIT_ROOT/core/omp/substrate-quality/restructure.ts" \
+            "$KIT_ROOT/core/omp/substrate-quality/checkouts.ts" |
             sha256sum
     )
     if [ ! -f "$runtime" ] || ! jq -e . "$runtime" >/dev/null 2>&1; then

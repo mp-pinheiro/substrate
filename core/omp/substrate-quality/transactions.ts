@@ -1,9 +1,12 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { findGateRoot, runCommand } from "./policy";
+import { bashPrefix, bindCheckout, checkoutForReceipt, checkoutRoot, checkoutRoots, chooseCheckout, metadataDir } from "./checkouts";
+import type { CheckoutSelection } from "./checkouts";
+import { runCommand } from "./policy";
 import type { ApprovalContext } from "./policy";
-import { ledgerSession, stopInFlight } from "./runtime";
+import { engineBaseCmd, kitV1, ledgerSession, observeToolPhase, stopInFlight, withRootLock } from "./runtime";
+import type { SessionContext } from "./runtime";
 
 type CheckpointReceipt = {
 	commit: string;
@@ -42,6 +45,7 @@ type ToolOutcome = {
 
 type ProgressSink = (text: string) => void;
 type TransactionIO = { progress?: ProgressSink; signal?: AbortSignal; approval?: ApprovalContext };
+type GateToolIO = TransactionIO & { context: SessionContext; selection: CheckoutSelection | null };
 type RegressionAcceptance = { keys: string[]; reason?: string };
 type UpdateReceipt = {
 	id: string;
@@ -179,12 +183,14 @@ function registerGateTool(
 		description: string;
 		parameters: GateToolParameters;
 		blockedPrefix: string;
+		checkouts?: "pending" | "explicit" | "receipt";
 	},
-	run: (root: string, session: string, params: unknown, io: TransactionIO) => Promise<ToolOutcome>,
+	run: (root: string, session: string, params: unknown, io: GateToolIO) => Promise<ToolOutcome>,
+	registrationCwd = process.cwd(),
 ): void {
 	// Registration advertises the tool for the whole session, so a session rooted
 	// outside a governed repo must not see gate tools that could only refuse.
-	if (!findGateRoot(process.cwd())) return;
+	if (!checkoutRoot(registrationCwd)) return;
 	pi.registerTool({
 		name: spec.name,
 		label: spec.label,
@@ -193,23 +199,89 @@ function registerGateTool(
 		loadMode: "essential",
 		approval: "exec",
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const root = findGateRoot(ctx.cwd);
-			if (!root) {
+			const base = checkoutRoot(ctx.cwd);
+			if (!base) {
 				return blockedToolResult(
 					`${spec.blockedPrefix} blocked: Substrate is inactive in this working directory`,
 				);
 			}
-			const progress = onUpdate && ((text: string) => onUpdate({ content: [{ type: "text" as const, text }] }));
-			const stopping = stopInFlight(root);
-			if (stopping) {
-				progress?.("Waiting for the session-stop checkpoint to finish");
-				await stopping;
+			let explicit: string | undefined;
+			if (spec.checkouts === "explicit" && params && typeof params === "object" && "checkout" in params && params.checkout !== undefined) {
+				if (typeof params.checkout !== "string" || !params.checkout) {
+					return blockedToolResult("Pass a nonempty path to the checkout root.");
+				}
+				const path = resolve(ctx.cwd, params.checkout);
+				const target = existsSync(join(path, ".substrate", "VERSION")) ? checkoutRoot(path) : null;
+				if (!target || !kitV1(target)) {
+					return blockedToolResult(`Checkpoint checkout ${JSON.stringify(params.checkout)} must name a governed checkout with a 1.x or newer kit.`);
+				}
+				explicit = target;
 			}
-			return run(root, ledgerSession(ctx, root), params, { progress, signal, approval: ctx });
+			const roots = spec.checkouts ? checkoutRoots(ctx, base) : [base];
+			if (explicit && !roots.includes(explicit)) roots.push(explicit);
+			const progress = onUpdate && ((text: string) => onUpdate({ content: [{ type: "text" as const, text }] }));
+			const stopping = roots.map(stopInFlight).filter((work) => work !== undefined);
+			if (stopping.length > 0) {
+				progress?.("Waiting for the session-stop checkpoint to finish");
+				await Promise.all(stopping);
+			}
+			let receiptRoot: string | null = null;
+			if (spec.checkouts === "receipt" && roots.some(kitV1) && params && typeof params === "object" &&
+				"receipt" in params && typeof params.receipt === "string") {
+				receiptRoot = checkoutForReceipt(ctx, roots, params.receipt);
+				if (!receiptRoot) return blockedToolResult("Blocked outcome refused. The red receipt is not current for this session in any checkout. Rerun the session checkpoint.");
+			}
+			const selection = spec.checkouts && spec.checkouts !== "receipt" ? await chooseCheckout(ctx, base, roots, explicit) : null;
+			const root = receiptRoot ?? selection?.root ?? base;
+			return run(root, ledgerSession(ctx, root), params, { progress, signal, approval: ctx, context: ctx, selection });
 		},
 	});
 }
 
+function registerWorkspaceTool(pi: ExtensionAPI, registrationRoot: string): void {
+	const { Type } = pi.typebox;
+	registerGateTool(
+		pi,
+		{
+			name: "substrate_workspace",
+			label: "Substrate workspace",
+			description: "Create a separate checkout under the project's workspace directory and bind this session to it. Never pushes.",
+			parameters: Type.Object({
+				name: Type.String({ description: "Workspace name" }),
+				from: Type.Optional(Type.String({ description: "Base revision (defaults to the trunk)" })),
+				bookmark: Type.Optional(Type.String({ description: "Publication bookmark (defaults to the workspace name)" })),
+			}, { additionalProperties: false }),
+			blockedPrefix: "workspace",
+		},
+		async (root, _session, params, { context, signal }) => {
+			if (!kitV1(root)) return blockedToolResult("Creating a workspace requires a 1.x or newer Substrate kit.");
+			const input = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+			const { name, from, bookmark } = input;
+			if (typeof name !== "string" || (from !== undefined && typeof from !== "string") ||
+				(bookmark !== undefined && typeof bookmark !== "string")) {
+				return blockedToolResult("Pass a workspace name and, optionally, a base revision and publication bookmark.");
+			}
+			const result = await withRootLock(root, () => runCommand(root, [
+				...engineBaseCmd(root), "workspace", "new", name,
+				...(from === undefined ? [] : ["--from", from]),
+				...(bookmark === undefined ? [] : ["--bookmark", bookmark]),
+				"--json",
+			], { signal }));
+			if (result.exitCode !== 0) return blockedToolResult(result.stderr.trim() || result.stdout.trim() || "Workspace creation failed.");
+			const receipt = reverseJSONObjects(result.stdout, (value) => typeof value.path === "string" &&
+				typeof value.name === "string" && typeof value.bookmark === "string" && typeof value.base === "string");
+			if (!receipt) return blockedToolResult("Workspace creation returned no valid checkout record.");
+			const path = receipt.path as string;
+			bindCheckout(context, path);
+			if (kitV1(path)) await observeToolPhase(path, ledgerSession(context, path), undefined, context.cwd);
+			return {
+				content: [{ type: "text", text: `This session is bound to ${path}. For Bash, start the command with ${bashPrefix(path)}` }],
+				details: receipt,
+			};
+		},
+		registrationRoot,
+	);
+}
 
 function resolveEngineBin(root: string): string | null {
 	const fromEnv = process.env.SUBSTRATE_ENGINE_BIN;
@@ -295,18 +367,6 @@ async function confirmRegressionAcceptance(
 	return blockedToolResult(`The user declined the regression acceptance. ${detail}`);
 }
 
-function metadataDir(root: string): string | null {
-	for (const candidate of [join(root, ".git"), join(root, ".jj", "repo", "store", "git"), join(root, ".jj")]) {
-		if (!existsSync(candidate)) continue;
-		const stat = statSync(candidate);
-		if (stat.isDirectory()) return candidate;
-		if (candidate.endsWith(".git")) {
-			const pointer = readFileSync(candidate, "utf8").trim();
-			if (pointer.startsWith("gitdir: ")) return resolve(root, pointer.slice("gitdir: ".length));
-		}
-	}
-	return null;
-}
 
 function updateReceipt(root: string, startedAt: number): UpdateReceipt | null {
 	const dir = metadataDir(root);
@@ -462,6 +522,7 @@ export {
 	confirmRegressionAcceptance,
 	parseRegressionAcceptance,
 	registerGateTool,
+	registerWorkspaceTool,
 	runCheckpointTransaction,
 	runRestructureTransaction,
 	runUpdateTransaction,

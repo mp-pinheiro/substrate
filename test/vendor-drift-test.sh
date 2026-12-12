@@ -43,4 +43,7 @@ for f in 20-duplication.sh 45-contract-drift.sh 50-gitleaks.sh; do
 done
 [ ! -e ".substrate/hooks" ] || fail ".substrate/hooks still vendored"
 
-printf 'vendor-drift-test: P5 layout verified (retained present, deleted absent)\n'
+cmp -s -- core/jj-workflow.md docs/jj-workflow.md \
+    || fail 'docs/jj-workflow.md drifted. Copy the source of truth core/jj-workflow.md.'
+
+printf 'vendor-drift-test: P5 layout and workflow documentation mirror verified\n'

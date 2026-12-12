@@ -48,12 +48,10 @@ func runMergedPush(ctx context.Context, dir, name string, args ...string) (strin
 	return buf.String(), -1, fmt.Errorf("hook: run %s: %w", name, runErr)
 }
 
-func dispatchGateBeforePush(ctx context.Context, e env, stdin io.Reader) int {
-	payload, _ := io.ReadAll(stdin)
-	v, decodeFailed := decodePayload(payload)
+func dispatchGateBeforePush(ctx context.Context, e env, payload hookPayload) int {
 	var cmd string
-	if !decodeFailed {
-		cmd, _ = jqAlt(v, "tool_input.command")
+	if !payload.malformed {
+		cmd, _ = jqAlt(payload.value, "tool_input.command")
 	}
 	if rawJJPush.MatchString(cmd) {
 		enabled, err := authorpolicy.Enabled(e.repoRoot)

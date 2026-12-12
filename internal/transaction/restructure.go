@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
@@ -69,7 +71,7 @@ func RunRestructure(ctx context.Context, args []string) int {
 	}
 
 	lockPath := filepath.Join(metadataDir, "substrate-restructure.lock")
-	if err := Lock(lockPath); err != nil {
+	if err := LockRepo(repoRoot, lockPath); err != nil {
 		logx.Err().Line("restructure blocked: %v", err)
 		return ExitPreflight
 	}
@@ -439,11 +441,25 @@ func updateSessionAfterRestructure(stateDir string, repo *vcs.Repo, session, new
 		return fmt.Errorf("restructure: unmarshal state: %w", err)
 	}
 	state["completedCommit"] = newRevision
-	if observed, ok := state["observed"].(map[string]interface{}); ok {
-		observed["revision"] = newRevision
-	}
-	if initial, ok := state["initial"].(map[string]interface{}); ok {
-		initial["revision"] = newRevision
+	v1 := kitver.Major(repo.Root) >= 1
+	for _, key := range []string{"observed", "initial"} {
+		snap, ok := state[key].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		snap["revision"] = newRevision
+		if v1 {
+			entries := canonjson.NewObject()
+			paths, _ := snap["entries"].(map[string]interface{})
+			for path, value := range paths {
+				entries.Set(path, value)
+			}
+			stamp, err := lifecycle.SnapshotFingerprint(newRevision, entries)
+			if err != nil {
+				return fmt.Errorf("restructure: fingerprint %s: %w", key, err)
+			}
+			snap["fingerprint"] = stamp
+		}
 	}
 	existing := make(map[string]bool)
 	if sc, ok := state["sessionChanges"].([]interface{}); ok {

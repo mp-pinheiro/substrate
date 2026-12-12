@@ -1,34 +1,41 @@
 package policy
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 )
 
 type wrapperSpec struct {
-	valueFlags []string
-	operands   int
+	shortValues string
+	longValues  []string
+	operands    int
+	dirFlag     byte
 }
 
 var shWrappers = map[string]wrapperSpec{
-	"sudo":     {valueFlags: []string{"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U"}},
-	"env":      {valueFlags: []string{"-u", "-C", "-S", "--unset", "--chdir"}},
+	"sudo": {
+		shortValues: "aCghpRrtTUu",
+		longValues:  strings.Fields("--auth-type --chroot --close-from --command-timeout --group --host --other-user --prompt --role --type --user"),
+		dirFlag:     'D',
+	},
+	"env":      {shortValues: "aSu", longValues: []string{"--argv0", "--split-string", "--unset"}, dirFlag: 'C'},
 	"nohup":    {},
 	"setsid":   {},
 	"chronic":  {},
 	"unbuffer": {},
 	"builtin":  {},
 	"command":  {},
-	"exec":     {valueFlags: []string{"-a"}},
-	"nice":     {valueFlags: []string{"-n"}},
-	"ionice":   {valueFlags: []string{"-c", "-n", "-p"}},
-	"stdbuf":   {valueFlags: []string{"-i", "-o", "-e"}},
-	"taskset":  {valueFlags: []string{"-c"}},
-	"timeout":  {valueFlags: []string{"-s", "-k"}, operands: 1},
-	"flock":    {valueFlags: []string{"-w", "-E"}, operands: 1},
-	"watch":    {valueFlags: []string{"-n"}},
-	"time":     {valueFlags: []string{"-f", "-o"}},
+	"exec":     {shortValues: "a"},
+	"nice":     {shortValues: "n"},
+	"ionice":   {shortValues: "cnp"},
+	"stdbuf":   {shortValues: "ioe"},
+	"taskset":  {shortValues: "c"},
+	"timeout":  {shortValues: "sk", operands: 1},
+	"flock":    {shortValues: "wE", operands: 1},
+	"watch":    {shortValues: "n"},
+	"time":     {shortValues: "fo"},
 }
 
 func wordSet(words string) map[string]bool {
@@ -67,9 +74,6 @@ var (
 		config/get config/path workspace/list workspace/root git/remote util`)
 	jjTreeSafe = wordSet(`describe commit git/fetch git/push git/export git/import bookmark/set bookmark/create bookmark/move
 		bookmark/delete bookmark/track bookmark/untrack file/track file/untrack split`)
-	jjGroups      = wordSet("file op operation bookmark branch tag config workspace git util sparse")
-	jjValueFlags  = wordSet("-R --repository --color --at-op --at-operation --config --config-file --config-toml")
-	gitValueFlags = wordSet("-C -c --git-dir --work-tree --namespace --exec-path")
 	findActions   = wordSet("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls")
 	findNameTests = wordSet("-name -iname -path -ipath -wholename -iwholename -lname -ilname")
 	reSedPrint    = regexp.MustCompile(`^[0-9,$ ]*[pP=]$`)
@@ -89,23 +93,41 @@ func (v wordValue) first() string {
 	return v.text
 }
 
-func unwrapCommand(argv []shArg) []shArg {
+func unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
+	scope := env
 	for len(argv) > 0 {
 		name := programName(argv[0].val)
 		spec, ok := shWrappers[name]
 		if query := len(argv) > 1 && (argv[1].val.first() == "-v" || argv[1].val.first() == "-V"); !ok || (name == "command" && query) {
-			return argv
+			break
 		}
 		i, operands := 1, spec.operands
+		var dir string
+		var dirArg *wordValue
 	scan:
 		for i < len(argv) {
-			arg := argv[i].val.first()
+			val := &argv[i].val
+			arg := val.first()
 			switch {
-			case containsString(spec.valueFlags, arg):
-				i += 2
-			case strings.HasPrefix(arg, "-") && arg != "-":
+			case len(arg) > 1 && arg[0] == '-':
+				if arg == "--" {
+					i += 1 + operands
+					break scan
+				}
+				value, separate, chdir := spec.option(arg)
+				if separate {
+					i++
+					if i >= len(argv) {
+						break scan
+					}
+					val = &argv[i].val
+					value = val.first()
+				}
+				if chdir {
+					dir, dirArg = value, val
+				}
 				i++
-			case name == "env" && reEnvAssign.MatchString(arg):
+			case name == "env" && arg == "-":
 				i++
 			case operands > 0:
 				operands--
@@ -114,15 +136,62 @@ func unwrapCommand(argv []shArg) []shArg {
 				break scan
 			}
 		}
+		if name == "env" || name == "sudo" {
+			for i < len(argv) && reEnvAssign.MatchString(argv[i].val.first()) {
+				i++
+			}
+		}
 		if i >= len(argv) {
 			if name == "env" {
-				return argv[:1]
+				return argv[:1], scope
 			}
-			return nil
+			return nil, scope
+		}
+		if dirArg != nil {
+			if scope == env {
+				scope = env.clone()
+			}
+			applyWrapperDirectory(scope, dir, dirArg)
 		}
 		argv = argv[i:]
 	}
-	return argv
+	return argv, scope
+}
+
+func (s wrapperSpec) option(arg string) (value string, separate, chdir bool) {
+	if strings.HasPrefix(arg, "--") {
+		name, value, attached := strings.Cut(arg, "=")
+		chdir = s.dirFlag != 0 && name == "--chdir"
+		return value, !attached && (chdir || containsString(s.longValues, name)), chdir
+	}
+	for i := 1; i < len(arg); i++ {
+		chdir = arg[i] == s.dirFlag
+		if chdir || strings.IndexByte(s.shortValues, arg[i]) >= 0 {
+			return arg[i+1:], i+1 == len(arg), chdir
+		}
+	}
+	return "", false, false
+}
+
+func applyWrapperDirectory(env *shEnv, dir string, arg *wordValue) {
+	cwd, known := env.cwd, env.state == cwdKnown
+	env.cwd, env.state = "", cwdUnknown
+	if dir == "" || !arg.static || arg.glob || len(arg.values) != 1 {
+		return
+	}
+	if !filepath.IsAbs(dir) {
+		if !known {
+			return
+		}
+		dir = cwd + "/" + dir
+	}
+	path, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		env.cwd, env.state = path, cwdKnown
+	}
 }
 
 func containsString(list []string, s string) bool {
@@ -236,25 +305,6 @@ func sedFileOperands(args []shArg) []shArg {
 		}
 	}
 	return files
-}
-
-func subcommand(args []string, valueFlags, groups map[string]bool) (string, []string) {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		switch {
-		case valueFlags[a]:
-			i += 2
-		case strings.HasPrefix(a, "-"):
-			i++
-		default:
-			if groups[a] && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				return a + "/" + args[i+1], args[i+2:]
-			}
-			return a, args[i+1:]
-		}
-	}
-	return "", nil
 }
 
 func flagValue(args []string, flag string) string {

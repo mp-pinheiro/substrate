@@ -16,31 +16,35 @@ type shArg struct {
 }
 
 type judge struct {
-	cfg        *config.Config
-	repoRoot   string
-	home       string
-	roots      map[string]bool
-	dirs       map[string]string
-	findings   []*finding
-	produced   *finding
-	sanctioned int
-	others     int
-	targets    []codeTarget
-	depth      int
+	cfg            *config.Config
+	repoRoot       string
+	home           string
+	roots          map[string]bool
+	dirs           map[string]string
+	findings       []*finding
+	produced       *finding
+	sanctioned     int
+	others         int
+	targets        []codeTarget
+	depth          int
+	baselineUpdate bool
+	vcsGuard       func(vcsInvocation) Decision
+	vcsDecision    Decision
 }
 
 func newJudge(cfg *config.Config, repoRoot string) *judge {
 	return &judge{cfg: cfg, repoRoot: repoRoot, home: os.Getenv("HOME"), roots: map[string]bool{}, dirs: map[string]string{}}
 }
 
-func judgeShell(cmd string, cfg *config.Config, repoRoot, cwd string) ([]*finding, bool) {
-	list, ok := parseShell(cmd)
+func judgeShell(in Input, cfg *config.Config, vcsGuard func(vcsInvocation) Decision) *judge {
+	list, ok := parseShell(in.Command)
 	if !ok {
-		return nil, false
+		return nil
 	}
-	j := newJudge(cfg, repoRoot)
-	j.list(list, newShEnv(cwd))
-	return j.findings, true
+	j := newJudge(cfg, in.RepoRoot)
+	j.vcsGuard = vcsGuard
+	j.list(list, newShEnv(EffectiveCwd(in.RepoRoot, in.Cwd)))
+	return j
 }
 
 func SanctionedSubstrateCommand(cmd string, cfg *config.Config, repoRoot, cwd string) bool {
@@ -79,8 +83,13 @@ func (j *judge) list(l *shList, env *shEnv) {
 	for _, p := range l.pipelines {
 		var upstream *finding
 		var upstreamText strings.Builder
+		cwd, state := env.cwd, env.state
+		isolate := p.background || len(p.cmds) > 1
 		for _, c := range p.cmds {
 			produced, text := j.command(c, env, upstream, upstreamText.String())
+			if isolate {
+				env.cwd, env.state = cwd, state
+			}
 			if produced != nil {
 				upstream = produced
 			}
@@ -131,11 +140,11 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		text.WriteString(argv[i].val.text)
 		text.WriteByte(' ')
 	}
-	argv = unwrapCommand(argv)
+	argv, scope := unwrapCommand(argv, env)
 	if len(argv) == 0 {
 		return nil, text.String()
 	}
-	return j.program(c, argv, env, upstream, upstreamText), text.String()
+	return j.program(c, argv, scope, upstream, upstreamText), text.String()
 }
 
 func (j *judge) assign(a shAssign, env *shEnv) {
@@ -274,9 +283,9 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case shInlineCode[name] != nil:
 		j.interpreter(c, name, args, flat, env, upstreamText)
 	case name == "xargs" || name == "parallel":
-		if rest := wrappedCommand(args); len(rest) > 0 && !readOnlyCommand(rest) {
+		if rest, scope := wrappedCommand(args, env); len(rest) > 0 && !readOnlyCommand(rest) {
 			j.add(upstream)
-			j.program(c, rest, env, nil, "")
+			j.program(c, rest, scope, nil, "")
 		}
 	case name == "find" || name == "fd":
 		return j.find(args, flat, env)
@@ -286,15 +295,19 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		}
 	case name == "awk" || name == "gawk" || name == "mawk":
 		j.awk(args, flat, env)
-	case name == "git":
-		return j.vcs(args, flat, env, gitValueFlags, nil, gitReadOnly, gitTreeSafe)
-	case name == "jj":
-		return j.vcs(args, flat, env, jjValueFlags, jjGroups, jjReadOnly, jjTreeSafe)
+	case name == "git" || name == "jj":
+		return j.vcs(name, args, flat, env)
 	case name == "tar":
 		j.tar(args, flat, env)
 	case name == "dd":
 		j.operands(args, env, false)
 	case name == "substrate" || name == "substrate-engine":
+		if name == "substrate" && len(flat) > 0 && flat[0] == "baseline" && (len(flat) == 1 || containsString(flat[1:], "--update")) {
+			j.baselineUpdate = true
+		}
+		if name == "substrate-engine" && len(flat) > 1 && flat[0] == "baseline" && flat[1] == "merge" {
+			j.add(&finding{level: LevelBlock, label: "baseline merge driver"})
+		}
 	case shNameProducers[name] || ((name == "grep" || name == "rg") && hasShortFlag(flat, 'l')):
 		produced := j.firstGoverned(args, env, name == "echo" || name == "printf")
 		if produced != nil {
@@ -439,15 +452,15 @@ func (j *judge) intoDirectory(dir string, sources []shArg, env *shEnv) {
 	}
 }
 
-func wrappedCommand(args []shArg) []shArg {
+func wrappedCommand(args []shArg, env *shEnv) ([]shArg, *shEnv) {
 	for i, a := range args {
 		head := a.val.first()
 		if strings.HasPrefix(head, "-") || (i > 0 && xargsValueFlags[args[i-1].val.first()]) {
 			continue
 		}
-		return unwrapCommand(args[i:])
+		return unwrapCommand(args[i:], env)
 	}
-	return nil
+	return nil, env
 }
 
 func readOnlyCommand(argv []shArg) bool {

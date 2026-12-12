@@ -51,7 +51,7 @@ func (j *judge) codeWrites(code string) {
 
 func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, upstreamText string) {
 	for i, a := range flat {
-		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.HasSuffix(a, "c") {
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'c') {
 			if i+1 < len(flat) {
 				j.nested(flat[i+1], env.clone())
 			}
@@ -136,10 +136,11 @@ func (j *judge) execCommand(args []shArg, flat []string, start int, env *shEnv) 
 	for end < len(flat) && flat[end] != ";" && flat[end] != "+" {
 		end++
 	}
-	if start >= end || readOnlyCommand(args[start:end]) {
+	command, scope := unwrapCommand(args[start:end], env)
+	if len(command) == 0 || readOnlyCommand(command) {
 		return end, true
 	}
-	j.program(&shCommand{}, args[start:end], env, nil, "")
+	j.program(&shCommand{}, command, scope, nil, "")
 	return end, false
 }
 
@@ -225,19 +226,87 @@ func (j *judge) namePattern(pattern string) *finding {
 	return j.classifyText(pattern)
 }
 
-func (j *judge) vcs(args []shArg, flat []string, env *shEnv, valueFlags, groups, readOnly, treeSafe map[string]bool) *finding {
-	sub, rest := subcommand(flat, valueFlags, groups)
-	if sub == "" {
+func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *finding {
+	cwd := ""
+	if env.state == cwdKnown {
+		cwd = env.cwd
+	}
+	v := readVCSArgv(name, args, flat, cwd)
+	if v.verb == "" {
 		return nil
 	}
-	scope := env
-	for _, flag := range [...]string{"-C", "-R", "--repository"} {
-		if dir := flagValue(flat, flag); dir != "" && valueFlags[flag] {
-			scope = env.clone()
-			j.chdir([]string{dir}, scope)
+	if j.depth < maxNestDepth {
+		if words, script := v.alias(); script != "" {
+			scope := env.clone()
+			dir := v.workTree
+			if dir == "" && v.gitDir == "" {
+				dir = vcsRoot(v.cwd, ".git")
+			}
+			if dir == "" {
+				dir = v.cwd
+			}
+			scope.cwd, scope.state = dir, cwdUnknown
+			if dir != "" {
+				scope.state = cwdKnown
+			}
+			return j.nested(aliasShellCommand(script, v.args), scope)
+		} else if len(words) != 0 {
+			j.depth++
+			defer func() { j.depth-- }()
+			expanded := make([]shArg, 0, len(args)-1+len(words))
+			expanded = append(expanded, args[:v.verbIndex]...)
+			expanded = literalVCSArgs(expanded, words)
+			expanded = append(expanded, args[v.verbIndex+1:]...)
+			values := make([]string, 0, len(expanded))
+			values = append(values, flat[:v.verbIndex]...)
+			values = append(values, words...)
+			values = append(values, v.args...)
+			return j.vcs(name, expanded, values, env)
 		}
 	}
-	operands := args[len(args)-len(rest):]
+	if j.vcsGuard != nil && j.vcsDecision.Level != LevelBlock {
+		j.vcsDecision = j.vcsGuard(v)
+	}
+	if v.commitForm() && governedVCSCommit(v, env) {
+		j.add(&finding{level: LevelBlock, label: "direct commit"})
+	}
+	readOnly, treeSafe := gitReadOnly, gitTreeSafe
+	sub, at := v.verb, v.verbIndex+1
+	scopedCwd := v.workTree
+	if name == "jj" {
+		scopedCwd = v.cwd
+		readOnly, treeSafe = jjReadOnly, jjTreeSafe
+		if v.subIndex >= 0 {
+			sub += "/" + v.subcommand
+			at = v.subIndex + 1
+		}
+		if sub == "util/exec" && j.depth < maxNestDepth {
+			if len(flat) > at && flat[at] == "--" {
+				at++
+			}
+			if command, scope := unwrapCommand(args[at:], env); len(command) != 0 {
+				if scope == env {
+					scope = env.clone()
+				}
+				if root := vcsRoot(v.cwd, ".jj"); root != "" {
+					scope.vars["JJ_WORKSPACE_ROOT"] = []string{root}
+				}
+				j.depth++
+				defer func() { j.depth-- }()
+				return j.program(&shCommand{}, command, scope, nil, "")
+			}
+			return nil
+		}
+	} else if scopedCwd == "" {
+		scopedCwd = v.cwd
+	}
+	scope := env
+	if scopedCwd != "" && scopedCwd != cwd {
+		scoped := *env
+		scoped.cwd, scoped.state = scopedCwd, cwdKnown
+		scope = &scoped
+	}
+	operands, rest := args[at:], flat[at:]
 	first := ""
 	if ops := operandsOf(rest); len(ops) > 0 {
 		first = ops[0]
@@ -255,6 +324,23 @@ func (j *judge) vcs(args []shArg, flat []string, env *shEnv, valueFlags, groups,
 		j.operands(operands, scope, false)
 	}
 	return nil
+}
+
+func governedVCSCommit(v vcsInvocation, env *shEnv) bool {
+	if v.target == "" {
+		return v.explicitTarget || env.state != cwdOutside
+	}
+	if vcsRoot(v.target, ".substrate/VERSION") != "" {
+		return true
+	}
+	if v.workTree == "" {
+		return false
+	}
+	gitDir := v.gitDir
+	if gitDir == "" {
+		gitDir = vcsRoot(v.cwd, ".git")
+	}
+	return vcsRoot(gitDir, ".substrate/VERSION") != ""
 }
 
 func (j *judge) tar(args []shArg, flat []string, env *shEnv) {

@@ -11,13 +11,14 @@ export SUBSTRATE_NO_USER_HARNESS=1
 
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(
-    ab-hooks-test ab-stop-test ast-grep-checks-test baseline-floor-test baseline-test battery-path-test bootstrap-test bunx-lock-test
+    ab-hooks-test ab-stop-test ast-grep-checks-test baseline-floor-test baseline-merge-test baseline-test battery-path-test bootstrap-test bunx-lock-test
     changed-scan-test
-    checkpoint-test claims-table-test comment-colon-test contract-drift-test doctor-attestation-test
+    checkout-receipts-test checkpoint-test claims-table-test claude-checkouts-test comment-colon-test commit-forms-test contract-drift-test doctor-attestation-test
     duplication-report-test engine-rollback-test forge-run-state-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test
     golden-ledger-test
     golden-vectors-test governed-scan-test import-linter-packaging-test init-idempotent-test kit-embed-test maintenance-test
     marker-scope-test
+    omp-checkouts-test
     parity-test
     path-exceptions-test profile-workspace-test ratchet-tolerance-test receipt-cross-engine-test receipt-test release-bump-test
     release-lane-test
@@ -26,6 +27,7 @@ SUITES=(
     advisory-reports-test author-policy-test blocked-outcome-test checkpoint-scope-test dependency-lock-test
     docs-extras-test docs-scan-test governance-asks-test owned-claim-test user-harness-test
     vendor-source-test
+    workspace-test
 )
 
 KEEP_GITLEAKS=" gitleaks-deep-test gitleaks-scope-test golden-vectors-test claims-table-test baseline-test "

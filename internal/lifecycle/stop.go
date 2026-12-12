@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/policy"
@@ -59,8 +60,11 @@ func evaluateStop(state *canonjson.Object, current *Snapshot, stopActive bool, c
 	}
 }
 
-func (d stopDecision) reasonText(session, autoNote string) string {
+func (d stopDecision) reasonText(session, autoNote, root string) string {
 	reason := "[substrate \u2014 completion blocked]"
+	if root != "" {
+		reason = "[substrate completion blocked]"
+	}
 	if len(d.Pending) > 0 {
 		reason += fmt.Sprintf(" Agent-owned pending paths: %s.", strings.Join(d.Pending, ", "))
 	}
@@ -77,9 +81,12 @@ func (d stopDecision) reasonText(session, autoNote string) string {
 		reason += fmt.Sprintf(" Inspection error: %s.", d.CurrentError)
 	}
 	reason += autoNote
-	reason += fmt.Sprintf(
-		" Run direct verification, then: substrate checkpoint --session %s --message 'type(scope): subject'. Never push.",
-		session)
+	if root == "" {
+		reason += " Run direct verification, then: "
+	} else {
+		reason += " Run direct verification in this checkout, then run "
+	}
+	reason += policy.SessionCheckpointCommand(root, session) + ". Never push."
 	return reason
 }
 
@@ -92,27 +99,113 @@ func stopSystemMessage(message string) Result {
 	return Result{Stdout: body, Code: 0}
 }
 
-func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
-	session, _ := sessionFromPayload(payload)
-	statePath := e.statePath(session)
-	state, present, err := e.loadLedgerOrBail(statePath)
-	if !present {
-		return Result{Code: 0}
+type stopOutcome struct {
+	text  string
+	code  int
+	plain bool
+}
+
+func (o stopOutcome) result() Result {
+	if o.text == "" {
+		return Result{Code: o.code}
 	}
+	if o.code == 0 {
+		return stopSystemMessage(o.text)
+	}
+	if o.plain {
+		return Result{Stderr: []byte(o.text + "\n"), Code: o.code}
+	}
+	doc := canonjson.NewObject().Set("decision", "block").Set("reason", o.text)
+	body, err := marshalLine(doc)
 	if err != nil {
 		return Result{Code: 2}
 	}
+	return Result{Stderr: body, Code: o.code}
+}
+
+func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
+	session, _ := sessionFromPayload(payload)
+	stopActive := stopHookActive(payload)
 	major := kitver.Major(e.paths.RepoRoot)
+	primary := e.stopCheckout(ctx, session, stopActive, major)
+	aggregate := major >= 1
+	root := checkout.Canonical(e.paths.RepoRoot)
+	checkouts, err := SessionCheckouts(e.metadataDir, session)
+	var messages []string
+	blocked := false
+	add := func(root string, o stopOutcome) {
+		if o.code != 0 {
+			blocked = true
+			if o.text == "" {
+				o.text = "Could not read session ownership."
+			}
+		}
+		if o.text != "" {
+			messages = append(messages, fmt.Sprintf("Checkout %s. %s", root, o.text))
+		}
+	}
+	if aggregate {
+		add(root, primary)
+	}
+	for _, c := range checkouts {
+		if c.Session != session || checkout.Canonical(c.Root) == root {
+			continue
+		}
+		major := kitver.Major(c.Root)
+		if major < 1 {
+			continue
+		}
+		if !aggregate {
+			aggregate = true
+			add(root, primary)
+		}
+		child, childErr := e.forCheckout(ctx, c)
+		if childErr != nil {
+			add(c.Root, stopOutcome{text: childErr.Error(), code: 2})
+			continue
+		}
+		add(c.Root, child.stopCheckout(ctx, session, stopActive, major))
+	}
+	if !aggregate {
+		return primary.result()
+	}
+	if err != nil {
+		blocked = true
+		messages = append(messages, "Could not read session checkouts. "+err.Error())
+	}
+	outcome := stopOutcome{text: strings.Join(messages, "\n")}
+	if blocked && !stopActive {
+		outcome.code = 2
+	}
+	return outcome.result()
+}
+
+func (e *Engine) stopCheckout(ctx context.Context, session string, stopActive bool, major int) stopOutcome {
+	statePath := e.statePath(session)
+	state, present, err := e.loadLedgerOrBail(statePath)
+	if !present {
+		return stopOutcome{}
+	}
+	if err != nil {
+		return stopOutcome{code: 2}
+	}
 	if _, present := state.Get(redKey); major >= 1 && present {
-		if outcome := e.consumeBlocked(ctx, session); outcome.Code != noBlockedOutcome {
+		if outcome := e.consumeBlocked(ctx, session); outcome.code != noBlockedOutcome {
 			return outcome
 		}
 	}
 	current := e.snapshot(ctx)
-	decision := evaluateStop(state, current, stopHookActive(payload), e.foreignClaims(session, current))
+	decision := evaluateStop(state, current, stopActive, e.foreignClaims(session, current))
+	if major >= 1 && decision.CleanExit {
+		return stopOutcome{}
+	}
 	cfg, _ := config.LoadConfig(e.paths.ConfigPath)
 	if err := policy.ConfigureVerifier(cfg, e.paths.SubstrateDir, major); err != nil {
-		return stopSystemMessage(fmt.Sprintf("[substrate — hand to user] %v", err))
+		message := fmt.Sprintf("[substrate — hand to user] %v", err)
+		if major >= 1 && !stopActive {
+			return stopOutcome{text: message, code: 2}
+		}
+		return stopOutcome{text: message}
 	}
 	uncommittable := 0
 	var handoff []string
@@ -127,12 +220,16 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 		}
 	}
 	if len(decision.Pending) > 0 && uncommittable == len(decision.Pending) {
-		return stopSystemMessage(fmt.Sprintf("[substrate — hand to user] pending paths are policy-protected and can never be agent-committed: %s. Ask the user to commit them; no checkpoint retry will succeed.", strings.Join(decision.Pending, ", ")))
+		message := fmt.Sprintf("[substrate — hand to user] pending paths are policy-protected and can never be agent-committed: %s. Ask the user to commit them; no checkpoint retry will succeed.", strings.Join(decision.Pending, ", "))
+		if major >= 1 && !stopActive {
+			return stopOutcome{text: message, code: 2}
+		}
+		return stopOutcome{text: message}
 	}
 
 	autoNote := ""
 	if decision.AttemptCheckpoint {
-		out, code, runErr := e.runAutoCheckpoint(ctx, session)
+		out, code, runErr := e.runAutoCheckpoint(ctx, session, major >= 1)
 		if runErr != nil {
 			out, code = runErr.Error(), -1
 		}
@@ -146,7 +243,7 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 				if len(handoff) > 0 {
 					message += fmt.Sprintf(" Left for the user to review and commit: %s.", strings.Join(handoff, ", "))
 				}
-				return stopSystemMessage(message)
+				return stopOutcome{text: message}
 			}
 		} else if valid {
 			autoNote = fmt.Sprintf(" %s %s: %s. %s Next: %s", report.Label(), report.Code, report.Summary, strings.Join(report.Details, " "), report.Next)
@@ -156,27 +253,26 @@ func (e *Engine) Stop(ctx context.Context, payload []byte) Result {
 	}
 
 	if decision.CleanExit {
-		return Result{Code: 0}
+		return stopOutcome{}
 	}
 
-	reason := decision.reasonText(session, autoNote)
+	root := ""
+	if major >= 1 {
+		root = e.paths.RepoRoot
+	}
+	reason := decision.reasonText(session, autoNote, root)
 
 	if decision.StopActive || (major < 1 && decision.AlreadyBlocked) {
-		return stopSystemMessage(reason)
+		return stopOutcome{text: reason}
 	}
 
 	if major < 1 {
 		state.Set("stopBlocked", true)
 		if err := e.writeLedger(statePath, state); err != nil {
-			return Result{Code: 2}
+			return stopOutcome{code: 2}
 		}
 	}
-	doc := canonjson.NewObject().Set("decision", "block").Set("reason", reason)
-	body, err := marshalLine(doc)
-	if err != nil {
-		return Result{Code: 2}
-	}
-	return Result{Stderr: body, Code: 2}
+	return stopOutcome{text: reason, code: 2}
 }
 
 func stopHookActive(payload []byte) bool {

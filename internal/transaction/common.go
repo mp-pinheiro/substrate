@@ -9,9 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -61,16 +65,57 @@ func sortLinesC(lines []string) []string {
 	return sorted
 }
 
-// Lock acquires a mkdir-based lock at the given path. Returns an error if
-// the lock is already held.
-func Lock(lockPath string) error {
-	if err := os.Mkdir(lockPath, 0700); err != nil {
-		if os.IsExist(err) {
+var lockWait = 10 * time.Minute
+
+const lockPoll = 200 * time.Millisecond
+
+func LockRepo(repoRoot, lockPath string) error {
+	if kitver.Major(repoRoot) >= 1 {
+		return acquireLock(lockPath, lockWait)
+	}
+	return acquireLock(lockPath, 0)
+}
+
+func acquireLock(lockPath string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	announced := false
+	for {
+		err := os.Mkdir(lockPath, 0700)
+		if err == nil {
+			if wait > 0 {
+				_ = os.WriteFile(filepath.Join(lockPath, "pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+			}
+			return nil
+		}
+		if !os.IsExist(err) {
+			return fmt.Errorf("cannot acquire lock %s: %w", lockPath, err)
+		}
+		if wait > 0 {
+			if pid, exited := lockHolderExited(lockPath); exited {
+				return fmt.Errorf("a substrate transaction lock was left by exited process %d; remove %s and retry", pid, lockPath)
+			}
+		}
+		if wait <= 0 || !time.Now().Before(deadline) {
 			return fmt.Errorf("another substrate transaction is in progress (%s exists)", lockPath)
 		}
-		return fmt.Errorf("cannot acquire lock %s: %w", lockPath, err)
+		if !announced {
+			logx.Err().Line("waiting for another substrate transaction to finish (%s exists)", lockPath)
+			announced = true
+		}
+		time.Sleep(lockPoll)
 	}
-	return nil
+}
+
+func lockHolderExited(lockPath string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(lockPath, "pid"))
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 // Unlock removes the lock directory.
