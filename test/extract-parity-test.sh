@@ -26,5 +26,8 @@ for policy in intent directives; do
     jq -c --argjson claims "$claims" '. + $claims' .substrate/langmap.json > "$T/langmap.json"
     mv "$T/langmap.json" .substrate/langmap.json
 done
-HOME="$T/omp-home" bun "$KIT_ROOT/test/lib/extract-parity-probe.ts" "$KIT_ROOT" "$T/intent" "$T/directives"
+git init -q -b main --template= "$T/attributes"
+cp -R "$T/directives/.substrate" "$T/attributes/"
+jq '.comment.doc_comments = "allowed"' "$T/directives/substrate.json" > "$T/attributes/substrate.json"
+HOME="$T/omp-home" bun "$KIT_ROOT/test/lib/extract-parity-probe.ts" "$KIT_ROOT" "$T/intent" "$T/directives" "$T/attributes"
 printf '%s passed\n' "$SUITE"

@@ -3,6 +3,7 @@ package vcs
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -19,6 +20,14 @@ func HasParentSegment(path string) bool {
 func (r *Repo) OutsideWorktreeScan(ctx context.Context, path string) bool {
 	args := []string{"check-ignore", "--quiet", "--", "./" + path}
 	if r.Kind == KindJJ {
+		if strings.ContainsRune(path, '/') {
+			if _, err := os.Stat(filepath.Join(r.Root, ".git")); err == nil {
+				indexed, err := xshell.RunInC(ctx, r.Root, "git", args...)
+				if err == nil && indexed.Code == 128 && r.underGitlink(ctx, path) {
+					return true
+				}
+			}
+		}
 		store, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "git", "root")
 		if err != nil || store.Code != 0 {
 			return false

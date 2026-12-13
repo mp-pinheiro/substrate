@@ -3,6 +3,7 @@ package comments
 import (
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
@@ -35,6 +36,23 @@ type commentLine struct {
 }
 
 func (c sourceComment) end() int { return c.start + len(c.lines) - 1 }
+
+func orderSourceTokens(lines []string, tokens []sourceToken) {
+	sort.Slice(tokens, func(i, j int) bool { return tokens[i].first < tokens[j].first })
+	row, offset, coveredEnd := 0, 0, 0
+	for i := range tokens {
+		t := &tokens[i]
+		t.covered = t.first < coveredEnd
+		if t.bareString {
+			coveredEnd = max(coveredEnd, t.last)
+		}
+		for t.first > offset+len(lines[row]) {
+			offset += len(lines[row]) + 1
+			row++
+		}
+		t.row = row
+	}
+}
 
 func extractSourceComments(name, source string, lines []string, entry config.LangEntry, matches []sgMatch) ([]sourceComment, []string) {
 	var tokens []sourceToken
@@ -179,10 +197,12 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 	if (ext == ".yml" || ext == ".yaml") && slices.Contains(entry.Markers, "#") {
 		return lexYAMLComments(lines)
 	}
+	if ext == ".sql" || entry.Profile == "sql" {
+		return lexSQLComments(source, lines, entry)
+	}
 	var tokens []sourceToken
 	var open sourceToken
-	var closeBlock, closeDollar string
-	var nestedSQLBlocks int
+	var closeBlock string
 	var quote byte
 	var quoteEscapes bool
 	var template []int
@@ -191,7 +211,6 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 	shell := shellSourceFile(name, entry)
 	zsh := strings.HasPrefix(ext, ".zsh") || entry.Heredoc && zshShebang(lines)
 	hcl := ext == ".tf" || ext == ".tfvars" || ext == ".hcl" || entry.Profile == "terraform"
-	sql := ext == ".sql" || entry.Profile == "sql"
 	offset := 0
 	for row, line := range lines {
 		start := offset
@@ -204,12 +223,7 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 		}
 		for col := 0; col < len(line) || col == 0 && closeBlock != ""; {
 			if closeBlock != "" {
-				var n int
-				if sql && closeBlock == "*/" {
-					n, nestedSQLBlocks = sqlBlockEnd(line[col:], nestedSQLBlocks)
-				} else {
-					n = strings.Index(line[col:], closeBlock)
-				}
+				n := strings.Index(line[col:], closeBlock)
 				if n == -1 {
 					break
 				}
@@ -217,15 +231,6 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				open.last = start + col
 				tokens = append(tokens, open)
 				closeBlock = ""
-				continue
-			}
-			if closeDollar != "" {
-				n := strings.Index(line[col:], closeDollar)
-				if n == -1 {
-					break
-				}
-				col += n + len(closeDollar)
-				closeDollar = ""
 				continue
 			}
 			if quote != 0 {
@@ -268,24 +273,11 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				continue
 			}
 			switch tail[0] {
-			case '$':
-				if sql && (col == 0 || !sqlIdentifierByte(line[col-1])) {
-					if closeDollar = sqlDollarDelimiter(tail); closeDollar != "" {
-						col += len(closeDollar)
-						continue
-					}
-				}
-			case 'E', 'e':
-				if sql && len(tail) > 1 && tail[1] == '\'' && (col == 0 || !sqlIdentifierByte(line[col-1])) {
-					quote, quoteEscapes = '\'', true
-					col += 2
-					continue
-				}
 			case '\'', '"', '`':
 				if hcl && tail[0] == '"' {
 					template = append(template, 0)
 				} else {
-					quote, quoteEscapes = tail[0], !sql && tail[0] != '\''
+					quote, quoteEscapes = tail[0], tail[0] != '\''
 				}
 				col++
 				continue
@@ -353,54 +345,6 @@ func validHashPosition(line string, col int, marker string, shell bool) bool {
 		return true
 	}
 	return shell && strings.ContainsRune(";&|()<>", rune(line[col-1]))
-}
-
-func sqlDollarDelimiter(s string) string {
-	if len(s) < 2 {
-		return ""
-	}
-	if s[1] == '$' {
-		return s[:2]
-	}
-	if !sqlIdentifierStart(s[1]) {
-		return ""
-	}
-	for i := 2; i < len(s); i++ {
-		if s[i] == '$' {
-			return s[:i+1]
-		}
-		if !sqlIdentifierByte(s[i]) {
-			break
-		}
-	}
-	return ""
-}
-
-func sqlIdentifierByte(c byte) bool {
-	return sqlIdentifierStart(c) || c >= '0' && c <= '9' || c == '$'
-}
-
-func sqlIdentifierStart(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
-}
-
-func sqlBlockEnd(s string, nested int) (int, int) {
-	for i := 0; i+1 < len(s); {
-		switch s[i : i+2] {
-		case "/*":
-			nested++
-		case "*/":
-			if nested == 0 {
-				return i, 0
-			}
-			nested--
-		default:
-			i++
-			continue
-		}
-		i += 2
-	}
-	return -1, nested
 }
 
 func zshShebang(lines []string) bool {

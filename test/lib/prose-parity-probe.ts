@@ -15,6 +15,10 @@ const technicalMessages = [
 	"feat(hook): flag the session as an AI agent",
 	"fix(router): pick the replica based on available information",
 	"docs(contributing): tell readers to feel free to open drafts",
+	"fix(router): pick the replica by latency\n\nThe router picks the replica with the lowest latency\nbased on available information from the health checks.",
+	"fix(router): pick the replica by latency\n\nThe router picks the replica with the lowest latency, based on available information from the health checks.",
+	"docs(contributing): explain drafts\n\nTell contributors that they can\nfeel free to open a draft pull request before review.",
+	"fix(hook): label the session\n\nThe extension runs the tool\nas an AI agent, so the read note names the policy.",
 ];
 
 type HookResult = { code: number | null; stdout: string; stderr: string };
@@ -177,7 +181,9 @@ if (scenario === "markdown") {
 			const convention = claude("enforce-conventional-commits", "Bash", input);
 			assert(convention.code === 0 && convention.stdout === "" && convention.stderr === "",
 				`message policy refused an ordinary commit: ${JSON.stringify(convention)}`);
-			pairedBlock(message, claude("protect-command", "Bash", input), await omp("bash", input), "checkpoint transaction");
+			const guard = claude("protect-command", "Bash", input);
+			assert(!guard.stderr.includes("prose/"), `command guard refused ordinary message wording: ${JSON.stringify(guard)}`);
+			pairedBlock(message, guard, await omp("bash", input), "checkpoint transaction");
 		}
 	}
 }

@@ -27,9 +27,10 @@ type rebuildFile struct {
 }
 
 type rebuildEvent struct {
-	Tool  string `json:"tool_name"`
-	Cwd   string `json:"cwd"`
-	Input struct {
+	Tool     string `json:"tool_name"`
+	Cwd      string `json:"cwd"`
+	Resolved bool   `json:"substrate_resolved_target"`
+	Input    struct {
 		rebuildReplacement
 		Cwd             string               `json:"cwd"`
 		Path            string               `json:"path"`
@@ -78,12 +79,17 @@ func rebuildEdit(path string, raw []byte, preview bool, origin *rebuildOrigin) (
 		return before, before, false
 	}
 	declared := in.FilePath
-	if (event.Tool == "write" || event.Tool == "edit") && in.Path != "" {
+	ompOperand := (event.Tool == "write" || event.Tool == "edit") && in.Path != ""
+	if ompOperand {
 		declared = in.Path
 	}
 	source := resolveRebuildPath(cwd, declared)
 	if !preview {
-		source = WriteTargetPath(cwd, declared)
+		if ompOperand && !event.Resolved {
+			source = ompEditTargetPath(cwd, declared)
+		} else {
+			source = WriteTargetPath(cwd, declared)
+		}
 	}
 	if write {
 		if in.Content == nil || !preview && source != "" && source != path {
@@ -126,7 +132,7 @@ func rebuildEdit(path string, raw []byte, preview bool, origin *rebuildOrigin) (
 			if edit.Rename == "" {
 				continue
 			}
-			dest := WriteTargetPath(cwd, edit.Rename)
+			dest := ompEditTargetPath(cwd, edit.Rename)
 			if dest == "" || move != "" && dest != move {
 				return before, before, false
 			}
@@ -276,8 +282,8 @@ func patchCreateText(diff string) string {
 var editMarker = regexp.MustCompile(`\bgate:allow-[\w-]+`)
 
 type MarkerEditText struct {
-	Before, After                 string
-	Whole, Precise, IsInstruction bool
+	Before, After, Op                  string
+	Whole, Precise, IsInstruction, All bool
 }
 
 func MarkerInstructionTokens(text string) []string {
@@ -296,9 +302,9 @@ func UncertainMarkerEdits(path string, raw []byte, before string) []MarkerEditTe
 		return nil
 	}
 	var out []MarkerEditText
-	add := func(old, next string) {
-		if strings.Contains(next, "gate:allow-") {
-			out = append(out, MarkerEditText{Before: old, After: next})
+	add := func(edit MarkerEditText) {
+		if strings.Contains(edit.After, "gate:allow-") {
+			out = append(out, edit)
 		}
 	}
 	in := event.Input
@@ -310,7 +316,7 @@ func UncertainMarkerEdits(path string, raw []byte, before string) []MarkerEditTe
 			return
 		}
 		if *edit.New != "" {
-			add(*edit.Old, *edit.New)
+			add(MarkerEditText{Before: *edit.Old, After: *edit.New, Op: "replace", All: edit.All})
 		}
 		if project {
 			projected, project = rebuildOneEdit(projected, edit, false, false)
@@ -323,7 +329,7 @@ func UncertainMarkerEdits(path string, raw []byte, before string) []MarkerEditTe
 		}
 	case "NotebookEdit":
 		if in.NewSource != nil {
-			add("", *in.NewSource)
+			add(MarkerEditText{After: *in.NewSource})
 		}
 	case "Edit", "MultiEdit", "edit", "apply_patch":
 		cwd := EffectiveCwd(event.Cwd, in.Cwd)
@@ -333,11 +339,8 @@ func UncertainMarkerEdits(path string, raw []byte, before string) []MarkerEditTe
 		}
 		if patch != "" && strings.Contains(patch, "gate:allow-") {
 			if sloppy, _ := visitSloppyEdits(patch, func(file, op, old, next string, _ bool) bool {
-				if WriteTargetPath(cwd, file) == path {
-					if op != "rep" && op != "repn" {
-						old = ""
-					}
-					add(old, next)
+				if ompEditTargetPath(cwd, file) == path {
+					add(MarkerEditText{Before: old, After: next, Op: op})
 				}
 				return true
 			}); sloppy {
@@ -351,31 +354,31 @@ func UncertainMarkerEdits(path string, raw []byte, before string) []MarkerEditTe
 			}
 			rows := strings.Split(strings.TrimPrefix(patch, "\uFEFF"), "\n")
 			visitRebuildSections(rows, false, func(section rebuildSection) {
-				if section.moveTo != "" && WriteTargetPath(cwd, section.moveTo) != path ||
-					section.moveTo == "" && WriteTargetPath(cwd, section.source) != path {
+				if section.moveTo != "" && ompEditTargetPath(cwd, section.moveTo) != path ||
+					section.moveTo == "" && ompEditTargetPath(cwd, section.source) != path {
 					return
 				}
 				if section.op == "hashline" {
-					add("", hashlineEditText(section.body))
+					add(MarkerEditText{After: hashlineEditText(section.body)})
 				} else {
 					old, next := editDiffText(section.body)
-					add(old, next)
+					add(MarkerEditText{Before: old, After: next})
 				}
 			})
 		}
 		replace(in.rebuildReplacement)
 		for _, edit := range in.Edits {
-			if edit.Rename != "" && WriteTargetPath(cwd, edit.Rename) != path {
+			if edit.Rename != "" && ompEditTargetPath(cwd, edit.Rename) != path {
 				continue
 			}
 			if edit.New != nil && edit.Old != nil {
 				replace(edit)
 			} else if edit.Diff != nil && strings.Contains(*edit.Diff, "gate:allow-") {
 				if edit.Op == "create" {
-					add("", patchCreateText(*edit.Diff))
+					add(MarkerEditText{After: patchCreateText(*edit.Diff)})
 				} else {
 					old, next := editDiffText(strings.Split(*edit.Diff, "\n"))
-					add(old, next)
+					add(MarkerEditText{Before: old, After: next})
 				}
 			}
 		}
@@ -633,7 +636,7 @@ func rebuildSloppy(path, cwd, before, patch string) (string, bool, bool) {
 	}
 	var edits []placement
 	sloppy, valid := visitSloppyEdits(patch, func(file, op, old, next string, deletion bool) bool {
-		if WriteTargetPath(cwd, file) != path {
+		if ompEditTargetPath(cwd, file) != path {
 			return true
 		}
 		start := sloppyExactStart(before, old, op == "repn")

@@ -48,10 +48,19 @@ func startsAfter(text string, start int, punct string, guardDigit bool) bool {
 	prefix := linePrefix(text, start)
 	trimmed := strings.TrimRight(prefix, " \t")
 	if trimmed == "" {
-		return true
+		lineBreak := start - len(prefix) - 1
+		if lineBreak < 0 {
+			return true
+		}
+		trimmed = strings.TrimRight(linePrefix(text, lineBreak), " \t\r")
+		if trimmed == "" {
+			return true
+		}
+	} else if len(trimmed) == len(prefix) {
+		return false
 	}
 	last := len(trimmed) - 1
-	return len(trimmed) != len(prefix) && strings.IndexByte(punct, trimmed[last]) >= 0 &&
+	return strings.IndexByte(punct, trimmed[last]) >= 0 &&
 		(!guardDigit || last == 0 || trimmed[last-1] < '0' || trimmed[last-1] > '9')
 }
 

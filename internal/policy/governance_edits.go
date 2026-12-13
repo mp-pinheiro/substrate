@@ -51,7 +51,7 @@ func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool
 		if destination {
 			source := resolveRebuildPath(cwd, section.source)
 			if !preview {
-				source = WriteTargetPath(cwd, section.source)
+				source = ompEditTargetPath(cwd, section.source)
 			}
 			if source == "" || !preview && file.exists {
 				return file.text, false
@@ -144,7 +144,7 @@ func magicMarkerText(patch, path, cwd string) (string, bool) {
 		line, patch, _ = strings.Cut(patch, "\n")
 		if !fenced {
 			if header := magicFileHeader.FindStringSubmatch(line); header != nil {
-				matching = WriteTargetPath(cwd, header[1]) == path
+				matching = ompEditTargetPath(cwd, header[1]) == path
 				continue
 			}
 		}
@@ -284,6 +284,11 @@ func WriteTargetPath(cwd, name string) string {
 	if path := FileURLPath(name); path != "" {
 		name = path
 	}
+	path, _ := readlinkF(resolveRebuildPath(cwd, name))
+	return path
+}
+
+func ompEditTargetPath(cwd, name string) string {
 	if path, ok := strings.CutPrefix(name, ":"); ok &&
 		(strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")) {
 		name = path
@@ -291,12 +296,22 @@ func WriteTargetPath(cwd, name string) string {
 	if strings.HasPrefix(name, "@/") || strings.HasPrefix(name, "@~/") || name == "@~" {
 		name = name[1:]
 	}
-	if name == "~" || strings.HasPrefix(name, "~/") {
+	name = strings.Map(func(ch rune) rune {
+		if ch == '\u00a0' || ch >= '\u2000' && ch <= '\u200a' || ch == '\u202f' || ch == '\u205f' || ch == '\u3000' {
+			return ' '
+		}
+		return ch
+	}, name)
+	if strings.HasPrefix(name, "~") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return ""
 		}
-		name = filepath.Join(home, name[1:])
+		if strings.HasPrefix(name, "~\\") {
+			name = home + name[1:]
+		} else {
+			name = filepath.Join(home, name[1:])
+		}
 	}
 	if os.Getenv("WSL_INTEROP") != "" || os.Getenv("WSL_DISTRO_NAME") != "" {
 		drive := strings.TrimSpace(name)
@@ -305,8 +320,7 @@ func WriteTargetPath(cwd, name string) string {
 			name = filepath.Join("/mnt", strings.ToLower(drive[:1]), tail)
 		}
 	}
-	path, _ := readlinkF(resolveRebuildPath(cwd, name))
-	return path
+	return WriteTargetPath(cwd, name)
 }
 
 const (
@@ -319,7 +333,7 @@ func rebuildPathMatch(path, cwd, name string, preview bool) int {
 	switch {
 	case name == "":
 		return noRebuildPathMatch
-	case !preview && WriteTargetPath(cwd, name) == path, preview && resolveRebuildPath(cwd, name) == path:
+	case !preview && ompEditTargetPath(cwd, name) == path, preview && resolveRebuildPath(cwd, name) == path:
 		return exactRebuildPathMatch
 	case preview && !filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name):
 		return suffixRebuildPathMatch

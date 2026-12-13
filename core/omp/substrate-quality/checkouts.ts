@@ -214,6 +214,7 @@ function ompOperand(path: string): string | null {
 	const header = HASHLINE_HEADER.exec(path.trimEnd());
 	path = header?.[1] ?? header?.[2] ?? path;
 	path = path.replace(/^:(?=[/~]|\.\.?\/|[a-z]:)/i, "").replace(/^@(?=\/|~(?:\/|$)|[a-z][a-z0-9+.-]*:\/)/i, "");
+	path = path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
 	if (OMP_URL.test(path)) {
 		if (!/^file:\/\//i.test(path)) return null;
 		try {
@@ -222,7 +223,10 @@ function ompOperand(path: string): string | null {
 			return null;
 		}
 	}
-	if (path === "~" || path.startsWith("~/")) path = join(homedir(), path.slice(1));
+	if (path.startsWith("~")) {
+		const home = homedir();
+		path = path.startsWith("~/") || path.startsWith("~\\") ? home + path.slice(1) : join(home, path.slice(1));
+	}
 	if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) {
 		const drive = /^([a-z]):[/\\](.*)$/i.exec(path.trim());
 		if (drive) return join("/mnt", drive[1].toLowerCase(), resolve("/", drive[2].replace(/\\/g, "/")));

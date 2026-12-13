@@ -158,12 +158,16 @@ func uncertainWriteMarkers(ctx context.Context, cfg *config.Config, lm *config.L
 			continue
 		}
 		var markers []slop.Marker
+		var inContext []slop.Marker
 		if edit.IsInstruction {
 			for _, token := range policy.MarkerInstructionTokens(edit.After) {
 				markers = append(markers, slop.Marker{Token: token})
 			}
 		} else {
 			oldText := edit.Before
+			if edit.Op == "before" || edit.Op == "after" {
+				oldText = ""
+			}
 			if !edit.Whole && kind == slop.KindSource && slopWriteClaim(cfg, lm, rel, nil) == slop.KindNone && bytes.HasPrefix(original, []byte("#!")) {
 				row, _, _ := bytes.Cut(original, []byte{'\n'})
 				after = []byte(string(row) + "\n" + edit.After)
@@ -172,28 +176,29 @@ func uncertainWriteMarkers(ctx context.Context, cfg *config.Config, lm *config.L
 			if kind == slop.KindSource && scanner == nil {
 				scanner = slop.NewScanner(cfg)
 			}
-			next, err := slop.Scan(ctx, scanner, cfg, lm, rel, kind, after)
-			if err != nil || next.Comments.Malformed {
-				continue
-			}
-			var old slop.Result
-			if strings.Contains(oldText, "gate:allow-") {
-				old, err = slop.Scan(ctx, scanner, cfg, lm, rel, kind, []byte(oldText))
-				if err != nil {
-					continue
+			if old, next, ok := markerEditProjection(before, edit); ok {
+				if found, parsed := scanAddedMarkers(ctx, scanner, cfg, lm, rel, kind, []byte(old), []byte(next)); parsed {
+					if len(found) == 0 {
+						continue
+					}
+					inContext = found
 				}
 			}
-			markers = slop.NewMarkers(next, old)
-		}
-		if len(markers) == 0 {
-			continue
+			markers, _ = scanAddedMarkers(ctx, scanner, cfg, lm, rel, kind, []byte(oldText), after)
+			if len(inContext) != 0 {
+				markers = slices.DeleteFunc(markers, func(marker slop.Marker) bool { return !hasMarkerToken(inContext, marker.Token) })
+				inContext = slices.DeleteFunc(inContext, func(marker slop.Marker) bool { return hasMarkerToken(markers, marker.Token) })
+			}
 		}
 		if edit.Precise {
-			markers = slices.DeleteFunc(markers, func(marker slop.Marker) bool { return slices.Contains(seen, marker.Token) })
-			if len(markers) != 0 {
-				questions = append(questions, writeMarkerQuestions(rel, markers))
+			inContext, markers = markers, nil
+		}
+		inContext = slices.DeleteFunc(inContext, func(marker slop.Marker) bool { return slices.Contains(seen, marker.Token) })
+		if len(inContext) != 0 {
+			questions = append(questions, writeMarkerQuestions(rel, inContext))
+			for _, marker := range inContext {
+				seen = append(seen, marker.Token)
 			}
-			continue
 		}
 		for _, marker := range markers {
 			if slices.Contains(seen, marker.Token) {
@@ -211,6 +216,102 @@ func uncertainWriteMarkers(ctx context.Context, cfg *config.Config, lm *config.L
 		return allow
 	}
 	return writeMarkerDecision(cannotAsk, strings.Join(questions, "\n"))
+}
+
+func hasMarkerToken(markers []slop.Marker, token string) bool {
+	return slices.ContainsFunc(markers, func(marker slop.Marker) bool { return marker.Token == token })
+}
+
+func scanAddedMarkers(ctx context.Context, scanner *comments.Scanner, cfg *config.Config, lm *config.LangMap, rel string, kind slop.Kind, before, after []byte) ([]slop.Marker, bool) {
+	next, err := slop.Scan(ctx, scanner, cfg, lm, rel, kind, after)
+	if err != nil || next.Comments.Malformed {
+		return nil, false
+	}
+	var old slop.Result
+	if bytes.Contains(before, []byte("gate:allow-")) {
+		old, err = slop.Scan(ctx, scanner, cfg, lm, rel, kind, before)
+		if err != nil {
+			return nil, false
+		}
+	}
+	return slop.NewMarkers(next, old), true
+}
+
+func markerEditProjection(before string, edit policy.MarkerEditText) (string, string, bool) {
+	if edit.Op == "" || edit.Before == "" {
+		return "", "", false
+	}
+	before = strings.ReplaceAll(before, "\r\n", "\n")
+	old := strings.ReplaceAll(edit.Before, "\r\n", "\n")
+	next := strings.ReplaceAll(edit.After, "\r\n", "\n")
+	if edit.Op == "replace" && edit.All && strings.Contains(before, old) {
+		return before, strings.ReplaceAll(before, old, next), true
+	}
+	start := strings.Index(before, old)
+	end := start + len(old)
+	if start < 0 && edit.Op != "replace" && !strings.Contains(old, "…") && !strings.Contains(next, "…") {
+		start, end = markerWhitespaceMatch(before, old)
+	} else if start >= 0 && strings.Contains(before[start+1:], old) {
+		return "", "", false
+	}
+	if start < 0 {
+		return "", "", false
+	}
+	lineStart := strings.LastIndexByte(before[:start], '\n') + 1
+	switch edit.Op {
+	case "before":
+		start, end = lineStart, lineStart
+		next += "\n"
+	case "after":
+		if end > 0 && before[end-1] == '\n' {
+			end--
+		} else if n := strings.IndexByte(before[end:], '\n'); n >= 0 {
+			end += n
+		} else {
+			end = len(before)
+		}
+		start = end
+		next = "\n" + next
+	case "rep", "repn":
+		if next != strings.TrimLeft(next, " \t") && strings.Trim(before[lineStart:start], " \t") == "" {
+			start = lineStart
+		}
+	}
+	return before, before[:start] + next + before[end:], true
+}
+
+func markerWhitespaceMatch(content, anchor string) (int, int) {
+	space := func(ch rune) bool { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' }
+	strip := func(ch rune) rune {
+		if space(ch) {
+			return -1
+		}
+		return ch
+	}
+	needle := strings.Map(strip, anchor)
+	if needle == "" {
+		return -1, -1
+	}
+	haystack := strings.Map(strip, content)
+	offset := strings.Index(haystack, needle)
+	if offset < 0 || strings.Contains(haystack[offset+1:], needle) {
+		return -1, -1
+	}
+	last := offset + len(needle) - 1
+	start, count := -1, 0
+	for i := range len(content) {
+		if space(rune(content[i])) {
+			continue
+		}
+		if count == offset {
+			start = i
+		}
+		if count == last {
+			return start, i + 1
+		}
+		count++
+	}
+	return -1, -1
 }
 
 func invalidWritePolicy(err error) policy.Decision {

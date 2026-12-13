@@ -313,6 +313,11 @@ func TestTechnicalCommitMessages(t *testing.T) {
 		"docs(contributing): tell readers to feel free to open drafts",
 		"fix(parser): record when the client prints Certainly!",
 		"fix(Certainly!): check the parenthesis delimiter",
+		"fix(router): pick the replica by latency\n\nThe router picks the replica with the lowest latency\nbased on available information from the health checks.",
+		"fix(router): pick the replica by latency\n\nThe router picks the replica with the lowest latency, based on available information from the health checks.",
+		"fix(router): pick the replica by latency\n\nThe router picks the replica with the lowest latency,\nbased on available information from the health checks.",
+		"docs(contributing): explain drafts\n\nTell contributors that they can\nfeel free to open a draft pull request before review.",
+		"fix(hook): label the session\n\nThe extension runs the tool\nas an AI agent, so the read note names the policy.",
 	} {
 		if got := CheckText("message", text, CommitMessage, cfg); len(got) != 0 {
 			t.Errorf("%q: matched ordinary commit wording: %v", text, got)
@@ -332,6 +337,11 @@ func TestTechnicalCommitMessages(t *testing.T) {
 		{"fix: keep retries\n\nAs an AI model, I do not have access to the logs.", "assistant-identity"},
 		{"fix: keep retries\n\nIf you have any questions, feel free to reach out.", "offer"},
 		{"fix: keep retries\n\nThe timeout, based on available information, is 30 seconds.", "availability"},
+		{"fix: keep retries\n\nIf you have any questions,\nfeel free to reach out.", "offer"},
+		{"fix: keep retries\n\nThe reader checks the length.\t\r\n  Feel free to ask for a revision.", "offer"},
+		{"fix: keep retries\n\nWhich output was saved?\nAs an AI assistant, I cannot read the logs.", "assistant-identity"},
+		{"fix: keep retries\n\nSkip malformed entries!\nBased on available information, the parser stopped.", "availability"},
+		{"fix: keep retries\n\nPass an alternate path\n \t\nFeel free to ask for a revision.", "offer"},
 	}
 	for _, tc := range cases {
 		got := CheckText("message", tc.text, CommitMessage, cfg)

@@ -367,6 +367,77 @@ expect(matchingBlock(claude("Write", markedWrite, filename, "dontAsk"),
 expect(claude("Write", write, "vendor/dep/inside.yml").exitCode === 0 &&
 	(await omp("write", { ...write, path: "vendor/dep/inside.yml" })).blocks.length === 0, "a submodule was scanned as a parent repository file");
 
+const protectedWrite = { content: "{}\n" };
+expect(matchingBlock(claude("Write", protectedWrite, "protected.yml"),
+	await omp("write", { ...protectedWrite, path: "~repo/protected.yml" })), "the ~name spelling bypassed a protected path");
+for (const target of ["substrate.json", "answer.yml"]) {
+	const ask = claudeAskReason(claude("Write", protectedWrite, target));
+	expect(Boolean(ask) && (await omp("write", { ...protectedWrite, path: `~repo/${target}` })).asks[0] === ask,
+		`the ~name spelling bypassed the ask for ${target}`);
+}
+for (const space of ["\u00A0", "\u2009", "\u3000"]) {
+	expect(matchingBlock(claude("Write", protectedWrite, "legal notice.md"),
+		await omp("write", { ...protectedWrite, path: `legal${space}notice.md` })), "a Unicode space bypassed a protected path");
+}
+const spacedName = "work sheet.yml";
+writeFileSync(join(repo, spacedName), original);
+try {
+	const expected = claude("Edit", replace, spacedName);
+	for (const input of [sloppy("work\u00a0sheet.yml", authored), sloppy(`~repo/${spacedName}`, authored)]) {
+		expect(matchingBlock(expected, await omp("edit", input)), "a normalized freeform edit was not rebuilt at its real path");
+	}
+	const literalName = "work\u00a0sheet.yml";
+	writeFileSync(join(repo, literalName), original);
+	try {
+		const fileURI = new URL(join(repo, literalName), "file:///").href;
+		expect(matchingBlock(claude("Edit", replace, literalName), await omp("edit", { ...replace, path: fileURI })),
+			"a file URL with an escaped Unicode space lost its literal path");
+	} finally {
+		unlinkSync(join(repo, literalName));
+	}
+} finally {
+	unlinkSync(join(repo, spacedName));
+}
+
+const anchor = " * Retry policy for the export client.";
+const fuzzyAnchor = anchor.replace("export ", "export  ");
+const markerRow = " * Keep the retry gate:allow-comment";
+for (const [target, opener, eol] of [["block.js", "/*", "\n"], ["crlf.js", "/*", "\r\n"], ["doc.ts", "/**", "\n"]]) {
+	const blockPath = join(repo, target);
+	const content = [opener, anchor, " */", "function run() {}", ""].join(eol);
+	writeFileSync(blockPath, content);
+	try {
+		const edit = { old_string: anchor, new_string: `${anchor}${eol}${markerRow}` };
+		const denied = claude("Edit", edit, target, "dontAsk");
+		const actual = await omp("edit", sloppy(target, markerRow, fuzzyAnchor), headless);
+		expect(denied.stderr.includes(`Approve the new gate:allow-comment at ${target}:3`) && matchingBlock(denied, actual),
+			`an uncertain edit in ${target} missed the block marker: ${hookOutput(denied)} / ${JSON.stringify(actual)}`);
+		const ask = claudeAskReason(claude("Edit", edit, target));
+		const confirmed = await omp("edit", sloppy(target, markerRow, fuzzyAnchor));
+		expect(Boolean(ask) && confirmed.asks.length === 1 && confirmed.asks[0] === ask && confirmed.blocks.length === 0,
+			`an uncertain edit in ${target} did not ask for the same marker approval`);
+		if (eol === "\r\n") {
+			expect(matchingBlock(denied, await omp("edit", { ...edit, path: target }, headless)),
+				"an uncertain replace edit in a CRLF block comment did not match Claude");
+		}
+	} finally {
+		unlinkSync(blockPath);
+	}
+}
+const template = "template.ts";
+const templatePath = join(repo, template);
+const templateAnchor = "render the sample";
+writeFileSync(templatePath, "const sample = `\n" + templateAnchor + "\n`;\n");
+try {
+	const text = "// gate:allow-comment";
+	const edit = { old_string: templateAnchor, new_string: `${templateAnchor}\n${text}` };
+	expect(claude("Edit", edit, template, "dontAsk").exitCode === 0 &&
+		(await omp("edit", sloppy(template, text, "render the  sample"), headless)).blocks.length === 0,
+		"marker-looking text inside a template string asked for approval");
+} finally {
+	unlinkSync(templatePath);
+}
+
 for (const [target, text] of [["unscanned/new.yml", marked], ["data.json", marked], [filename, 'marker = "gate:allow-comment"']]) {
 	const input = { old_string: "not present", new_string: text };
 	expect(claude("Edit", input, target, "dontAsk").exitCode === 0 &&
@@ -422,7 +493,6 @@ const downgradedWrite = claude("Write", write);
 expect(downgradedWrite.stderr.trim() === refusal && matchingBlock(downgradedWrite, await omp("write", { ...write, path: filename })),
 	"a working-copy downgrade disabled the committed 1.x write refusal");
 writeFileSync(version, "1.0.0\n");
-assert(failures.length === 0, failures.join("\n"));
 
 function finishLegacyEdit(label: string) {
 	const file = join(legacy, filename);
@@ -449,6 +519,11 @@ if (Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: repo })) {
 		assert(result.exitCode === 0, `jj ${args.join(" ")}: ${decoder.decode(result.stderr)}`);
 	};
 	jj("git", "init", "--colocate");
+	const submodule = "vendor/dep/inside.yml";
+	const claudeSubmodule = claude("Write", write, submodule);
+	const ompSubmodule = await omp("write", { ...write, path: submodule });
+	expect(claudeSubmodule.exitCode === 0 && claudeSubmodule.stderr === "" &&
+		ompSubmodule.blocks.length === 0 && ompSubmodule.asks.length === 0, "a jj-colocated submodule was scanned as a parent repository file");
 	jj("bookmark", "create", "shared-base", "-r", "@-");
 	writeFileSync(join(repo, "first-parent"), "first parent\n");
 	jj("bookmark", "create", "strict-parent", "-r", "@");
@@ -486,3 +561,4 @@ if (Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: repo })) {
 		observed.warnings.length === 1 && observed.warnings[0] === expectedContext,
 		`Claude and omp differed on pre-tool warning context: ${hookOutput(warning)} / ${JSON.stringify(observed)}`);
 }
+assert(failures.length === 0, failures.join("\n"));

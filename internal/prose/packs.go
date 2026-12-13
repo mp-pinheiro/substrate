@@ -67,7 +67,7 @@ var patterns = []pattern{
 	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:please )?feel free to\b`, listClauseStart),
 	rule(config.PackChatbotVoice, "offer", `(?i)(?:fique à vontade para|me avise se|se quiser,? posso)`, latinBounds),
 	rule(config.PackChatbotVoice, "availability", `(?i)\b(?:while|although) specific details (?:are|remain) (?:limited|scarce)\b`),
-	rule(config.PackChatbotVoice, "availability", `(?i)\bbased on (?:the )?available information\b`, clauseStart),
+	rule(config.PackChatbotVoice, "availability", `(?i)\bbased on (?:the )?available information\b`, clauseStart, availabilityTail),
 
 	rule(vocabularyPack, "ai-word", `(?i)(?:delv(?:ing|ed|es|e)|tapestr(?:ies|y)|testaments?|pivotal|vibrant|meticulous(?:ly)?|intricac(?:ies|y)|intricate(?:ly)?|interplay|bolster(?:s|ed|ing)?|garner(?:s|ed|ing)?|showcas(?:ing|ed|es|e)|foster(?:s|ed|ing)?|enduring|groundbreaking|renowned|nestled|unwavering|indelible|multifaceted|seamless(?:ly)?|leverag(?:ing|ed|es|e)|crucial(?:ly)?|enhanc(?:ing|ed|es|e)|empower(?:s|ed|ing)?|paramount|transformative|holistic(?:ally)?|synerg(?:ies|istic|y)|game[- ]?chang(?:ers|er|ing)|cutting[- ]edge|ever[- ](?:evolving|changing))`, vocabularyBounds),
 	rule(vocabularyPack, "inflation", `(?i)\b(?:(?:stands?|serves?|functions?) as (?:a|an|the)|is a (?:testament|reminder)|plays? (?:a|an) (?:crucial|pivotal|vital|significant|key|central|important|essential|major) role|(?:crucial|pivotal|vital|key|significant|defining) (?:moment|turning point)|underscor(?:e|es|ed|ing) (?:the |its |their |how |why |that )|highlight(?:s|ed|ing)? (?:the |its |their )?(?:importance|significance|need|value|role)|reflect(?:s|ed|ing)? (?:a |the )?broader|(?:sets?|setting) the stage|mark(?:s|ed|ing)? a (?:shift|turning point|milestone|new era)|(?:evolving|ever-changing|shifting|dynamic|digital|modern|competitive) landscape|indelible mark|deeply rooted|focal point|rich (?:history|heritage|tradition|culture|cultural)|diverse (?:array|range)|in the heart of|natural beauty|commitment to|boasts? (?:a|an|over|more)|(?:valuable|key|deeper|actionable) insights?|resonat(?:e|es|ed|ing) with|a wide (?:array|range|variety) of)\b`),
@@ -217,6 +217,10 @@ func vocabularyBounds(text string, start, end int) bool {
 	before, after := runeBefore(text, start), runeAfter(text, end)
 	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
 	return !word(before) && !word(after) && !strings.ContainsRune("`/.-", before) && !strings.ContainsRune("`/-", after)
+}
+
+func availabilityTail(text string, _, end int) bool {
+	return end < len(text) && strings.IndexByte(",.;", text[end]) >= 0
 }
 
 func spaceOrEnd(text string, _, end int) bool {

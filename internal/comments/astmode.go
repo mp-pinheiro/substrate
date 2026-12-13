@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -56,20 +55,7 @@ func astSourceTokens(lines []string, matches []sgMatch) []sourceToken {
 			dynamicImport: match.Meta.Single.DynamicImport != nil,
 		})
 	}
-	sort.Slice(tokens, func(i, j int) bool { return tokens[i].first < tokens[j].first })
-	row, offset, coveredEnd := 0, 0, 0
-	for i := range tokens {
-		t := &tokens[i]
-		t.covered = t.first < coveredEnd
-		if t.bareString {
-			coveredEnd = max(coveredEnd, t.last)
-		}
-		for t.first > offset+len(lines[row]) {
-			offset += len(lines[row]) + 1
-			row++
-		}
-		t.row = row
-	}
+	orderSourceTokens(lines, tokens)
 	return tokens
 }
 
@@ -448,9 +434,8 @@ const pythonStatementUtils = `
   single-expression:
     kind: expression_statement
     not: {has: {nthChild: {position: 2, ofRule: {not: {kind: comment}}}}}
-  doc-position:
+  primary-doc-position:
     all:
-      - matches: single-expression
       - nthChild: {position: 1, ofRule: {not: {kind: comment}}}
       - any:
           - inside: {kind: module}
@@ -459,28 +444,87 @@ const pythonStatementUtils = `
               inside:
                 any: [{kind: function_definition}, {kind: class_definition}]
                 field: body
-                has: {field: name, pattern: $DECL}`
-
-const pythonStringRules = "\n---\nid: doc\nlanguage: python\nutils:" + pythonStatementUtils + `
+                has: {field: name, pattern: $DECL}
+  class-body:
+    inside:
+      kind: block
+      inside: {kind: class_definition, field: body}
+  simple-assignment:
+    kind: assignment
+    not: {has: {field: right, kind: assignment}}
+  instance-parameter:
+    nthChild: {position: 1, ofRule: {not: {kind: comment}}}
+    any:
+      - {kind: identifier, pattern: $INSTANCE}
+      - {kind: typed_parameter, has: {kind: identifier, pattern: $INSTANCE}}
+      - any: [{kind: default_parameter}, {kind: typed_default_parameter}]
+        has: {field: name, kind: identifier, pattern: $INSTANCE}
+  initializer:
+    kind: function_definition
+    all:
+      - has: {field: name, regex: '^__init__$'}
+      - has: {field: parameters, has: {matches: instance-parameter}}
+      - inside:
+          stopBy: {not: {kind: decorated_definition}}
+          kind: block
+          inside: {kind: class_definition, field: body}
+  attribute-doc-position:
+    any:
+      - all:
+          - any: [{inside: {kind: module}}, {matches: class-body}]
+          - follows:
+              stopBy: {nthChild: n, not: {kind: comment}}
+              kind: expression_statement
+              has:
+                matches: simple-assignment
+                has: {field: left, kind: identifier, pattern: $DECL}
+      - all:
+          - inside:
+              kind: block
+              inside: {field: body, matches: initializer}
+          - follows:
+              stopBy: {nthChild: n, not: {kind: comment}}
+              kind: expression_statement
+              has:
+                matches: simple-assignment
+                has:
+                  field: left
+                  kind: attribute
+                  all:
+                    - has: {field: object, kind: identifier, pattern: $INSTANCE}
+                    - has: {field: attribute, kind: identifier, pattern: $DECL}
+  doc-position:
+    all:
+      - matches: single-expression
+      - any: [{matches: primary-doc-position}, {matches: attribute-doc-position}]
   doc-literal:
     kind: string
     has: {kind: string_start, regex: '^[rRuU]?["'']'}
+  text-literal:
+    any:
+      - matches: doc-literal
+      - kind: concatenated_string
+        pattern: $JOINED
+        not:
+          has:
+            kind: string
+            not: {matches: doc-literal}`
+
+const pythonStringRules = "\n---\nid: doc\nlanguage: python\nutils:" + pythonStatementUtils + `
 rule:
   all:
-    - any:
-        - matches: doc-literal
-        - kind: concatenated_string
-          pattern: $JOINED
-          not:
-            has:
-              kind: string
-              not: {matches: doc-literal}
+    - matches: text-literal
     - inside: {matches: doc-position, stopBy: {not: {kind: parenthesized_expression}}}
 ` + "\n---\nid: " + bareStringRuleID + "\nlanguage: python\nutils:" + pythonStatementUtils + `
 rule:
   all:
     - matches: single-expression
-    - not: {matches: doc-position}
+    - not:
+        any:
+          - matches: primary-doc-position
+          - all:
+              - matches: attribute-doc-position
+              - has: {matches: text-literal, stopBy: {not: {kind: parenthesized_expression}}}
     - has:
         stopBy: {not: {kind: parenthesized_expression}}
         pattern: $LITERAL

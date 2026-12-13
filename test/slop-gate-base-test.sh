@@ -372,6 +372,82 @@ export_ignored_checkpoint() (
     [ "$(git diff --name-only)" = target.sh ] || fail 'the scoped checkpoint lost the unrelated edit'
 )
 
+tighten_before_adoption() (
+    local comparison="$1"
+    fixture "$T/tighten-before-adoption-$comparison" 1.0.0 intent
+    mkdir -p docs vendor
+    printf 'printf "first\\n"\n# Driver retries use exponential backoff.\nprintf "second\\n"\n' > y.sh
+    printf 'The log contains %s after the label.\n' "$artifact" > docs/existing.md
+    printf '# The vendored scheduler batches updates.\nprintf "seed\\n"\n' > vendor/helper.sh
+    jq '.unscanned += ["vendor/**"]' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    git add y.sh docs vendor substrate.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed text outside the stricter policy'
+    jq '.comment.policy = "directives" | .prose.include += ["docs/**"]
+        | .unscanned -= ["vendor/**"]' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    git add substrate.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: widen the comment and prose policy'
+    if [ "$comparison" = origin ]; then git update-ref refs/remotes/origin/main HEAD; fi
+    printf 'printf "pending\\n"\n' > target.sh
+    expect 0 'checkpoint complete:' checkpoint --path target.sh
+    jq -e '.metrics | (has("comments:y.sh") or has("prose:docs/existing.md") or has("comments:vendor/helper.sh")) | not' \
+        substrate-baseline.json >/dev/null || fail 'tightening froze a missing slop key before adoption'
+    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
+    jq -e '.metrics["comments:y.sh"] == 1 and .metrics["prose:docs/existing.md"] == 1
+        and .metrics["comments:vendor/helper.sh"] == 1' substrate-baseline.json >/dev/null \
+        || fail 'adoption did not record the newly governed debt'
+)
+
+accept_counts() (
+    local comparison="$1" selection="$2" reason='Keep the reviewed comments and prose after enabling directives'
+    local -a compare=()
+    fixture "$T/accept-counts-$comparison-$selection" 1.0.0 intent
+    printf '# Driver timeout is in milliseconds.\nprintf "a\\n"\n# The API drops the first request after deploy.\nprintf "b\\n"\n' > source.sh
+    printf '# The old parser shares its cache across requests.\nprintf "fixture\\n"\n' > unrecorded.sh
+    printf 'The log shows %s after the label.\n\nThe report retains %s in the next paragraph.\n' "$artifact" "$artifact" > guide.md
+    jq --arg comparison "$comparison" '.comment.policy = "directives"
+        | if $comparison == "first-push" then
+            .ratchet.tolerance["comments:source.sh"] = 1 | .budgets["prose:guide.md"] = 5
+          else . end' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    git add source.sh unrecorded.sh guide.md substrate.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: commit the stricter policy with existing debt'
+    if [ "$comparison" = first-push ]; then
+        git update-ref refs/remotes/origin/main HEAD
+        push_event "$zeros" "$(git rev-parse HEAD)"
+        compare=(ci push)
+    fi
+    expect 1 'comments:source.sh: 2 (best 1)' "${compare[@]}" substrate-engine gate
+    local accept=--accept-regression
+    if [ "$selection" = keyed ]; then
+        accept='--accept-regression=comments:source.sh,comments:unrecorded.sh,prose:guide.md'
+    fi
+    expect 0 'gate: all checks passed' "${compare[@]}" "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"
+    jq -e --arg why "$reason" '. as $ledger | .metrics["comments:source.sh"] == 2 and .metrics["comments:unrecorded.sh"] == 1
+        and .metrics["prose:guide.md"] == 2
+        and all(["comments:source.sh","comments:unrecorded.sh","prose:guide.md"][];
+            . as $key | $ledger.accepted[$key].reason == $why)' substrate-baseline.json >/dev/null \
+        || fail 'reviewed slop acceptance did not record all real counts and reasons'
+    expect 0 'gate: all checks passed' "${compare[@]}" substrate-engine gate
+    if [ "$comparison" = local ]; then
+        printf '# Retry once more on failure.\n' >> source.sh
+        expect 1 'source.sh:5: authored-comment:' "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"
+        jq -e '.metrics["comments:source.sh"] == 2' substrate-baseline.json >/dev/null \
+            || fail 'accepting counts raised a ceiling for introduced text'
+    fi
+)
+
+accept_initial_counts() (
+    fixture "$T/accept-initial-counts"
+    rm substrate-baseline.json
+    local reason='Record the reviewed comment and prose debt already present'
+    expect 0 'gate: all checks passed' "$KIT_ROOT/bin/substrate" baseline --accept-regression --reason "$reason"
+    jq -e --arg why "$reason" '.metrics["comments:source.sh"] == 1 and .metrics["prose:guide.md"] == 1
+        and .accepted["comments:source.sh"].reason == $why and .accepted["prose:guide.md"].reason == $why' \
+        substrate-baseline.json >/dev/null || fail 'initial reviewed acceptance did not record counts and reasons'
+)
+
 shallow_push
 symlinks
 ratchet
@@ -382,5 +458,11 @@ first_push
 local_head_count
 adopt_recognized_rename
 export_ignored_checkpoint
+tighten_before_adoption local
+tighten_before_adoption origin
+accept_counts local plain
+accept_counts first-push plain
+accept_counts first-push keyed
+accept_initial_counts
 
 printf 'slop-gate-base-test: checkpoint, merge, CI and receipt cases passed\n'

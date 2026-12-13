@@ -112,8 +112,16 @@ out=$(cd "$live" && HOME="$home" "$KIT_ROOT/bin/substrate" doctor 2>&1)
 grep -Fq 'PostToolUse hook registration missing or malformed: substrate-engine hook read-note' <<< "$out" \
     || fail 'doctor did not report the missing 1.x Read hook'
 
+map_repo="$T/committed-invalid-map"
+git -C "$live" worktree add -q --detach "$map_repo"
+printf '{".sh":{"mode":"broken"}}\n' > "$map_repo/.substrate/langmap.json"
+git -C "$map_repo" add .substrate/langmap.json
+git -C "$map_repo" -c user.name=substrate -c user.email=substrate@localhost commit -qm 'chore: record broken claims'
+printf '{".sh":{"mode":"line","markers":["#"]}}\n' > "$map_repo/.substrate/langmap.json"
+printf '{"comment":{"policy":"intent"}}\n' > "$map_repo/substrate.json"
+
 probe=$(HOME="$home" bun "$KIT_ROOT/test/lib/read-note-probe.ts" \
-    "$home/.omp/agent/extensions/substrate-quality.ts" "$live" "$legacy") || fail 'omp read note probe failed'
+    "$home/.omp/agent/extensions/substrate-quality.ts" "$live" "$legacy" "$map_repo") || fail 'omp read note probe failed'
 jq -e --arg note "$note" '.first == ("\n[substrate comment debt]\n" + $note) and
     .child == .first and .second == null and .legacy == null' <<< "$probe" || fail "unexpected omp read results: $probe"
 

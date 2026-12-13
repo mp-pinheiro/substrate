@@ -187,6 +187,79 @@ func TestExtractSQLDollarQuotes(t *testing.T) {
 	}
 }
 
+func TestExtractSQLRoutineBodies(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "sql")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	dash := "-" + "-"
+	note := dash + " Now we retry the request."
+	for _, tc := range []struct {
+		name, source string
+		want         []int
+	}{
+		{"function", "CREATE OR REPLACE FUNCTION public.retry(message text DEFAULT $data$" + dash + " Default data$data$)\n" +
+			"RETURNS void AS $fn$\nBEGIN\n  " + note + "\n  PERFORM $inner$" + dash + " Literal payload$inner$;\nEND;\n" +
+			"$fn$ LANGUAGE 'plpgsql' SET application_name TO language VOLATILE;\n", []int{4}},
+		{"procedure", "CREATE PROCEDURE retry() LANGUAGE plpgsql SET application_name = $data$" + dash + " GUC value$data$\n" +
+			"AS $$\nBEGIN\n  " + fixtureSlash + "* The scheduler retains this state. */\n  NULL;\nEND;\n$$;\n", []int{4}},
+		{"sql-language", "CREATE FUNCTION f() RETURNS int LANGUAGE SQL AS $$\n  " + note + "\n  SELECT 1;\n$$;\n", []int{2}},
+		{"anonymous-default", "DO $$\nBEGIN\n  " + note + "\n  NULL;\nEND;\n$$;\n", []int{3}},
+		{"anonymous-language-first", "DO LANGUAGE \"plpgsql\" $code$\nBEGIN\n  " + note + "\n  NULL;\nEND;\n$code$;\n", []int{3}},
+		{"inline-boundary", "DO $$BEGIN NULL; END; " + note + " $$ LANGUAGE PLPGSQL; " + dash + " Outside the body\n", []int{1, 1}},
+		{"non-sql-and-data", "CREATE FUNCTION f() RETURNS int AS $$lib" + dash + "old$$, $$symbol" + dash + "old$$ LANGUAGE c;\n" +
+			"DO $py$value = a" + dash + "b$py$ LANGUAGE plpython3u;\n" +
+			"SELECT $$" + dash + " Literal data$$; " + dash + " Outside the data\n", []int{3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "retry.sql", tc.source), tc.want...)
+		})
+	}
+}
+
+func TestExtractPythonAttributeDocstrings(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "python")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	scanner.cfg.Comment.DocComments = config.DocCommentsAllowed
+	source := strings.Join([]string{
+		"GLOBAL_TIMEOUT = 30",
+		`"""Global fallback delay."""`,
+		"class Config:",
+		"    timeout: int = 30",
+		`    (r"Request " "timeout in seconds.")`,
+		"    @trace",
+		"    def __init__(config: 'Config'):",
+		"        config.transport = make_transport()",
+		`        """`,
+		"        Socket transport selected for this request.",
+		`        """`,
+		"        other.transport = None",
+		`        "Not the instance's own attribute."`,
+		"        local = 1",
+		`        "Local variable, not an attribute."`,
+		"    def reset(self):",
+		"        self.transport = None",
+		`        "Not in the initializer."`,
+		"if enabled:",
+		"    conditional = 1",
+		`    "Not at module level."`,
+		"left = right = 1",
+		`"Not a single-target assignment."`,
+		"binary = b'payload'",
+		`b"Bytes are not an attribute docstring."`,
+		"label = 'payload'",
+		`f"Formatted text is not an attribute docstring."`,
+	}, "\n") + "\n"
+	got := scanCommentFixture(t, scanner, lm, "config.py", source)
+	want := []DocSpan{
+		{Start: 2, End: 2, TextLine: 2, Text: "Global fallback delay.", Decl: "GLOBAL_TIMEOUT"},
+		{Start: 5, End: 5, TextLine: 5, Text: "Request timeout in seconds.", Decl: "timeout"},
+		{Start: 9, End: 11, TextLine: 10, Text: "Socket transport selected for this request.", Decl: "transport"},
+	}
+	if !slices.Equal(got.Docs, want) {
+		t.Errorf("docstrings = %+v, want %+v", got.Docs, want)
+	}
+	assertAuthoredLines(t, got, 13, 15, 18, 21, 23, 25, 27)
+}
+
 func TestExtractBareStringStatements(t *testing.T) {
 	for _, tc := range []struct{ profile, path, source string }{
 		{"python", "bare.py", "def f():\n    value = 1\n    \"\"\"Now we parse the header.\"\"\"\n    return value\n"},

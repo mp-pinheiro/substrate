@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bootProbe } from "./pi-probe";
 
-const [extension, live, legacy] = process.argv.slice(2);
+const [extension, live, legacy, mapRepo] = process.argv.slice(2);
 const probe = await bootProbe(extension);
 const original = { type: "text", text: readFileSync(join(live, "src", "debt.sh"), "utf8") };
 const input = { path: "debt.sh:1-3" };
@@ -51,9 +51,9 @@ async function sessionPrompt(context: typeof liveContext, systemPrompt = ["Probe
 	return systemPrompt;
 }
 
-function claudeSessionPrompt(): string {
+function claudeSessionPrompt(root = live): string {
 	const result = Bun.spawnSync(["substrate-engine", "hook", "agent-lifecycle", "start"], {
-		cwd: live, stdout: "pipe", stderr: "pipe", stdin: new TextEncoder().encode('{"session_id":"parity-claude-start"}'),
+		cwd: root, stdout: "pipe", stderr: "pipe", stdin: new TextEncoder().encode('{"session_id":"parity-claude-start"}'),
 	});
 	assert(result.exitCode === 0, `Claude SessionStart failed: ${new TextDecoder().decode(result.stderr)}`);
 	return JSON.parse(new TextDecoder().decode(result.stdout)).hookSpecificOutput.additionalContext;
@@ -73,12 +73,12 @@ await showRuntime.handler("", liveContext);
 const configPath = join(live, "substrate.json");
 const savedConfig = readFileSync(configPath, "utf8");
 const versionPath = join(live, ".substrate", "VERSION");
-function claudeReadNote(session: string): string {
+function claudeReadNote(session: string, root = live): string {
 	const result = Bun.spawnSync(["substrate-engine", "hook", "read-note"], {
-		cwd: live, stdout: "pipe", stderr: "pipe",
+		cwd: root, stdout: "pipe", stderr: "pipe",
 		stdin: new TextEncoder().encode(JSON.stringify({
-			cwd: live, session_id: session, tool_name: "Read", hook_event_name: "PostToolUse",
-			tool_input: { file_path: join(live, "src", "debt.sh") },
+			cwd: root, session_id: session, tool_name: "Read", hook_event_name: "PostToolUse",
+			tool_input: { file_path: join(root, "src", "debt.sh") },
 		})),
 	});
 	const stdout = new TextDecoder().decode(result.stdout);
@@ -115,5 +115,15 @@ try {
 } finally {
 	writeFileSync(configPath, savedConfig);
 }
+
+const repairContext = probe.context(join(mapRepo, "src"), approval, "repair-map");
+const repairPrompt = await sessionPrompt(repairContext);
+assert(repairPrompt.at(-1) === intent && claudeSessionPrompt(mapRepo).endsWith(intent),
+	"an invalid committed language map kept the old session policy in Claude or omp");
+const repairNote = claudeReadNote("repair-map-claude", mapRepo);
+const repairRead = await probe.runTool({ ...readEvent, toolCallId: "repair-map-read" }, repairContext) as typeof first;
+assert(repairNote.includes("grandfathered comment finding(s)") &&
+	repairRead?.content?.[1]?.text === `\n[substrate comment debt]\n${repairNote}`,
+	"the read note did not describe the candidate policy when the committed language map was invalid");
 
 console.log(JSON.stringify({ first: first.content[1].text, child: child?.content?.[1]?.text, second, legacy: legacyRead }));

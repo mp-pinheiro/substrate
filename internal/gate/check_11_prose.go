@@ -29,6 +29,7 @@ type slopGateInputs struct {
 	baseline      *config.Baseline
 	hasBaseline   bool
 	adoptBaseline bool
+	acceptCounts  bool
 	policy        SlopPolicy
 	metricRules   [slop.KindMarkdown + 1]map[string]slopMetricRule
 	baseCapsOnce  sync.Once
@@ -269,7 +270,7 @@ func checkScopedSlop(ctx context.Context, files []string, kind slop.Kind, env ma
 			rules[key] = rule
 		}
 		if base.Tree == "" {
-			if in.hasBaseline && count > allowance {
+			if !in.acceptCounts && in.hasBaseline && count > allowance {
 				for _, f := range current.Comments.Findings {
 					if f.Mode == config.ModeBlock {
 						findings = append(findings, f.String())

@@ -137,29 +137,20 @@ func newDirectiveScan(name string, entry config.LangEntry, source string, lines,
 }
 
 func (d directiveScan) exemptions(span sourceComment, doc DocSpan, directivesOnly bool) []bool {
-	var exempt []bool
-	mark := func(first, last int) {
-		if exempt == nil {
-			exempt = make([]bool, len(span.lines))
-		}
-		for i := first; i <= last; i++ {
-			exempt[i] = true
-		}
-	}
+	exempt := licenseHeaderLines(span, d.firstCode)
+	lineCount := len(span.lines)
 	if span.pythonDoc && d.generator == "protobuf" && span.start == d.firstCode && doc.Text == "Generated protocol buffer code." {
-		mark(0, len(span.lines)-1)
-		return exempt
+		return markDirectiveLines(exempt, lineCount, 0, lineCount-1)
 	}
 	js := d.javascript()
 	if js && eslintEnvBlock(span) {
-		mark(0, len(span.lines)-1)
-		return exempt
+		return markDirectiveLines(exempt, lineCount, 0, lineCount-1)
 	}
-	for i := 0; i < len(span.lines); i++ {
+	for i := 0; i < lineCount; i++ {
 		line := span.lines[i]
 		n := span.start + i
 		if scopedMarkerExempts(line) {
-			mark(i, i)
+			exempt = markDirectiveLines(exempt, lineCount, i, i)
 			continue
 		}
 		if span.pythonDoc || span.bareString {
@@ -167,7 +158,7 @@ func (d directiveScan) exemptions(span sourceComment, doc DocSpan, directivesOnl
 		}
 		goKind := d.goKind(n)
 		if goKind == goCgoPreamble {
-			mark(i, i)
+			exempt = markDirectiveLines(exempt, lineCount, i, i)
 			continue
 		}
 		if line.body == "" {
@@ -175,26 +166,28 @@ func (d directiveScan) exemptions(span sourceComment, doc DocSpan, directivesOnl
 		}
 		if js && span.doc {
 			if end := jsDocTypeEnd(span.lines, i); end >= 0 {
-				mark(i, end)
+				exempt = markDirectiveLines(exempt, lineCount, i, end)
 				i = end
 				continue
 			}
 		}
 		if module := d.moduleDirectiveAt(span, i); module == moduleRetract {
-			mark(i, i)
+			exempt = markDirectiveLines(exempt, lineCount, i, i)
 			continue
 		} else if (module == moduleName || goKind == goDocComment) && (i == 0 || span.lines[i-1].body == "") && strings.HasPrefix(line.body, "Deprecated:") {
 			end := i
-			for end+1 < len(span.lines) && span.lines[end+1].body != "" {
-				end++
+			if directivesOnly {
+				for end+1 < lineCount && span.lines[end+1].body != "" {
+					end++
+				}
 			}
-			mark(i, end)
+			exempt = markDirectiveLines(exempt, lineCount, i, end)
 			i = end
 			continue
 		}
 		if n == d.scriptLine {
 			if end, authored := scriptMetadataEnd(d.lines[n-1 : span.end()]); end > 0 {
-				mark(i, i+end)
+				exempt = markDirectiveLines(exempt, lineCount, i, i+end)
 				for _, row := range authored {
 					exempt[i+row] = false
 				}
@@ -203,8 +196,18 @@ func (d directiveScan) exemptions(span sourceComment, doc DocSpan, directivesOnl
 			}
 		}
 		if d.machineLine(span, i) && (!directivesOnly || !d.hasDetachedProse(line.body)) {
-			mark(i, i)
+			exempt = markDirectiveLines(exempt, lineCount, i, i)
 		}
+	}
+	return exempt
+}
+
+func markDirectiveLines(exempt []bool, lineCount, first, last int) []bool {
+	if exempt == nil {
+		exempt = make([]bool, lineCount)
+	}
+	for i := first; i <= last; i++ {
+		exempt[i] = true
 	}
 	return exempt
 }
@@ -218,7 +221,7 @@ func (d directiveScan) machineLine(span sourceComment, row int) bool {
 	if n == 1 && (d.lang == "bash" || d.lang == "python" || d.lang == "lua" || js) && shebang.MatchString(strings.TrimSuffix(d.lines[0], "\r")) {
 		return true
 	}
-	if header && (d.licenseLine(span, row) || generatedLine.MatchString(body) || protoHeaderLine.MatchString(body)) {
+	if header && (generatedLine.MatchString(body) || protoHeaderLine.MatchString(body)) {
 		return true
 	}
 	if header && span.start <= d.generatorLine && n > d.generatorLine && (d.generator == "protobuf" && protoAuxiliary.MatchString(body) || d.generator == "sqlc" && sqlcHeaderLine(body)) ||
@@ -378,23 +381,6 @@ func (d directiveScan) jsDirective(span sourceComment, row int, header bool) boo
 		return true
 	}
 	return false
-}
-
-func (d directiveScan) licenseLine(span sourceComment, row int) bool {
-	line := span.lines[row]
-	if row == 0 && strings.HasPrefix(line.raw, "/*!") {
-		body := strings.TrimSpace(strings.TrimPrefix(line.body, "!"))
-		if body != "" {
-			return licenseNoticeLine(body)
-		}
-		for i, row := range span.lines[1:] {
-			if span.start+i+1 < d.firstCode && row.full && licenseNoticeLine(row.body) {
-				return true
-			}
-		}
-		return false
-	}
-	return licenseNoticeLine(line.body)
 }
 
 func luaCheckDirective(body string) bool {
@@ -694,6 +680,10 @@ func luaAnnotation(raw, body string) bool {
 		return luaNamedType.MatchString(strings.TrimSpace(strings.TrimPrefix(value, "(key) ")))
 	case "@diagnostic":
 		return luaDiagnostics.MatchString(value)
+	case "@version":
+		return luaLSVersion.MatchString(value)
+	case "@operator":
+		return luaLSOperator(value)
 	case "@meta":
 		return !ok || luaLiteral.MatchString(value)
 	case "@module":

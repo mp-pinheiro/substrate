@@ -25,7 +25,17 @@ type PreflightFlags struct {
 	AcceptReason      string
 	JSON              bool
 	nativeSkipMetrics map[string]MetricRecord
+	slopV1            bool
+	slopWithoutBase   bool
 	slopMetrics       map[string]slopMetricRule
+}
+
+func (f PreflightFlags) adoptsBaseline() bool {
+	return f.UpdateBaseline && !f.TightenBaseline && !f.AcceptRegression
+}
+
+func (f PreflightFlags) acceptsInitialDebt() bool {
+	return f.slopV1 && f.AcceptRegression && !f.TightenBaseline
 }
 
 func ResolveRoots() (subDir, repoRoot string, err error) {

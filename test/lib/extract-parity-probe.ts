@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createProbe } from "./pi-probe";
 
-const [kit, intent, directives] = process.argv.slice(2);
+const [kit, intent, directives, attributes] = process.argv.slice(2);
 const probe = createProbe();
 const extension = await import(join(kit, "core/omp/substrate-quality.ts"));
 extension.default(Object.assign(probe.pi, {
@@ -122,6 +122,35 @@ const dollarQuoted = `SELECT $Label$It's ${dash} literal\n$label$Another ${dash}
 await assertDecision(directives, "literal.sql", { content: `${dollarQuoted}$Label$;\n` }, "");
 const sqlNote = `$Label$; ${dash} The result is consumed by older clients.`;
 await assertDecision(directives, "literal.sql", { content: `${dollarQuoted}${sqlNote}\n` }, authored("literal.sql", 3, sqlNote));
+
+const routineNote = `  ${dash} Now we retry the request.`;
+for (const [path, head, tail] of [
+	["function.sql", "CREATE FUNCTION retry() RETURNS void AS $$", "$$ LANGUAGE plpgsql;"],
+	["procedure.sql", "CREATE PROCEDURE retry() LANGUAGE plpgsql AS $body$", "$body$;"],
+	["anonymous.sql", "DO $code$", "$code$;"],
+] as const) {
+	const content = `${head}\nBEGIN\n${routineNote}\n  NULL;\nEND;\n${tail}\n`;
+	await assertDecision(directives, path, { content }, authored(path, 3, routineNote));
+}
+
+const attributeDoc = [
+	"GLOBAL_TIMEOUT = 30",
+	'"""Global fallback delay."""',
+	"class Config:",
+	"    timeout: int = 30",
+	'    """Request timeout in seconds."""',
+	"    def __init__(self):",
+	"        self.transport = make_transport()",
+	'        """The transport used for retries."""',
+].join("\n") + "\n";
+await assertDecision(attributes, "config.py", { content: attributeDoc }, "");
+const otherString = '    """Narration after a local assignment."""';
+await assertDecision(attributes, "local.py", { content: `def f():\n    value = 1\n${otherString}\n` }, authored("local.py", 3, otherString));
+await assertDecision(attributes, "artifact.py", { content: 'timeout = 30\n"""See oaicite."""\n' }, [
+	"substrate: this edit adds sentences the prose policy refuses",
+	"artifact.py:2: prose/artifacts: chat-citation: oaicite",
+	"Rewrite these sentences in plain language.",
+].join("\n"));
 
 const prologues = "'use strict';\n'use client';\n'implementation directive';\nfunction f() { 'use server'; use(); }\n";
 await assertDecision(directives, "prologues.ts", { content: prologues }, "");

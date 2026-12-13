@@ -111,6 +111,17 @@ post_parity 2 'new gate:allow-comment at source.sh:4'
 grep -Fq 'source.sh:3: authored-comment:' "$T/claude-err" || fail 'post-tool scan omitted the blocker beside the marker warning'
 ! grep -Fq 'new gate:allow-comment at source.sh:1' "$T/claude-err" || fail 'the marker warning repeated after editing the same file'
 
+fixture "$T/nested-repo-scan"
+git init -q -b main --template= tools/linter
+printf '# This comment belongs to a different repository.\nprintf "lint\\n"\n' > tools/linter/run.sh
+git -C tools/linter add run.sh
+tree=$(git -C tools/linter write-tree)
+tip=$(printf 'chore: seed nested linter\n' | git -C tools/linter -c user.name=substrate -c user.email=substrate@localhost commit-tree "$tree")
+git -C tools/linter update-ref refs/heads/main "$tip"
+post_parity 0 ''
+swap_findings
+post_parity 2 "$comment_finding"
+
 fixture "$T/allow-tag" 1.0.0 intent
 jq '.comment.allow_tags = ["Note:"]' substrate.json > "$T/config.json"
 mv "$T/config.json" substrate.json

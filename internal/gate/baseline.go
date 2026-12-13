@@ -29,8 +29,9 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 
 	var newBaseline map[string]interface{}
 
-	if flags.TightenBaseline || (flags.UpdateBaseline && fileExists(baselinePath)) || (flags.AcceptRegression && flags.AcceptKeys != "") {
-		oldMetrics, oldDir, err := loadBaseline(baselinePath)
+	baselineExists := fileExists(baselinePath)
+	if flags.TightenBaseline || (flags.UpdateBaseline && baselineExists) || (flags.AcceptRegression && (flags.slopV1 || flags.AcceptKeys != "")) {
+		oldMetrics, oldDir, err := loadBaseline(baselinePath, flags.acceptsInitialDebt())
 		if err != nil {
 			warn("baseline: cannot load existing baseline: %v", err)
 			return 1
@@ -39,15 +40,25 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 		delete(oldMetrics, "max_file_lines")
 		delete(oldDir, "max_file_lines")
 
-		toleratedSet := make(map[string]bool, len(tolerated))
-		for _, k := range tolerated {
-			toleratedSet[k] = true
-		}
-		acceptSet := make(map[string]bool)
-		for _, k := range strings.Split(flags.AcceptKeys, ",") {
-			k = strings.TrimSpace(k)
-			if k != "" && !toleratedSet[k] {
-				acceptSet[k] = true
+		var acceptSet map[string]bool
+		if flags.slopV1 {
+			if len(acceptedNow) != 0 {
+				acceptSet = make(map[string]bool, len(acceptedNow))
+				for _, key := range acceptedNow {
+					acceptSet[key] = true
+				}
+			}
+		} else if flags.AcceptKeys != "" {
+			toleratedSet := make(map[string]bool, len(tolerated))
+			for _, k := range tolerated {
+				toleratedSet[k] = true
+			}
+			acceptSet = make(map[string]bool)
+			for _, k := range strings.Split(flags.AcceptKeys, ",") {
+				k = strings.TrimSpace(k)
+				if k != "" && !toleratedSet[k] {
+					acceptSet[k] = true
+				}
 			}
 		}
 
@@ -62,6 +73,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 			}
 		}
 
+		slopTightenOnly := flags.slopV1 && !flags.adoptsBaseline()
 		for k, cur := range currentMetrics {
 			if acceptSet[k] {
 				continue
@@ -75,6 +87,11 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 			}
 			old, hadOld := oldMetrics[k]
 			if !hadOld {
+				if slopTightenOnly && isSlopMetric(k) {
+					delete(currentMetrics, k)
+					delete(currentDir, k)
+					continue
+				}
 				old = cur
 			}
 			if dir == "hi" {
@@ -88,7 +105,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 
 		existing, _ := os.ReadFile(baselinePath)
 		var oldDoc map[string]interface{}
-		if err := json.Unmarshal(existing, &oldDoc); err == nil {
+		if err := json.Unmarshal(existing, &oldDoc); err == nil || (flags.acceptsInitialDebt() && !baselineExists) {
 			oldAccepted, _ := oldDoc["accepted"].(map[string]interface{})
 			acceptedEntries := make(map[string]interface{})
 			if oldAccepted != nil {

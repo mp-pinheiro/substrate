@@ -26,6 +26,10 @@ type slopMetricRule struct {
 	adopting     bool
 }
 
+func isSlopMetric(name string) bool {
+	return strings.HasPrefix(name, "comments:") || strings.HasPrefix(name, "prose:")
+}
+
 func moveSlopCeilings(metrics map[string]Number, dirs map[string]string, rules map[string]slopMetricRule) {
 	for _, rule := range rules {
 		if rule.source != "" {
@@ -76,13 +80,13 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		return result, 1
 	}
 
-	if _, err := os.Stat(baselinePath); os.IsNotExist(err) {
+	if _, err := os.Stat(baselinePath); os.IsNotExist(err) && !flags.acceptsInitialDebt() {
 		total := len(currentMetrics)
 		warn("ratchet: no baseline yet (%d metric(s) pending) — run --update-baseline on a green run to grandfather current debt", total)
 		return result, 0
 	}
 
-	baseMetrics, baseDir, err := loadBaseline(baselinePath)
+	baseMetrics, baseDir, err := loadBaseline(baselinePath, flags.acceptsInitialDebt())
 	if err != nil {
 		detail := "ratchet: cannot read baseline metrics"
 		warn("%s", detail)
@@ -138,6 +142,12 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		curF := cur.Float64()
 		baseF := base.Float64()
 		budget := budgets[name]
+		if flags.slopWithoutBase && isSlopMetric(name) {
+			slack = 0
+			if budget > 0 && curF <= budget {
+				budget = 0
+			}
+		}
 		regressed := false
 		drifted := false
 		capMsg := ""
@@ -387,8 +397,11 @@ func metricProfileOwner(name string) string {
 	}
 }
 
-func loadBaseline(path string) (map[string]Number, map[string]string, error) {
+func loadBaseline(path string, allowMissing bool) (map[string]Number, map[string]string, error) {
 	data, err := os.ReadFile(path)
+	if allowMissing && os.IsNotExist(err) {
+		return make(map[string]Number), make(map[string]string), nil
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("read baseline: %w", err)
 	}

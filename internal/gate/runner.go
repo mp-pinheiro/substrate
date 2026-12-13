@@ -160,7 +160,10 @@ func Run(ctx context.Context, args []string, version string) int {
 	}
 	var nativeCtx context.Context
 	if slopInputs != nil {
-		slopInputs.adoptBaseline = flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression
+		flags.slopV1 = true
+		flags.slopWithoutBase = slopInputs.base.Tree == ""
+		slopInputs.adoptBaseline = flags.adoptsBaseline()
+		slopInputs.acceptCounts = flags.AcceptRegression
 		nativeCtx = context.WithValue(ctx, gateBaseKey{}, slopInputs)
 	}
 

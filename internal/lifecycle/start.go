@@ -8,7 +8,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/slop"
+	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -80,14 +80,14 @@ func CommentPolicyConfig(ctx context.Context, paths config.Paths, repo *vcs.Repo
 	if err != nil {
 		return candidate
 	}
-	effective, err := slop.BaseConfig(func(path string) ([]byte, bool, error) {
+	effective, err := gate.LoadSlopPolicy(func(path string) ([]byte, bool, error) {
 		content, found := repo.BaseContent(ctx, path, revision)
 		return []byte(content), found, nil
-	}, candidate)
+	}, candidate, nil, 1)
 	if err != nil {
 		return nil
 	}
-	return effective
+	return effective.Config
 }
 
 func (e *Engine) reportRefreshWarning(ctx context.Context) string {

@@ -105,8 +105,12 @@ func (b Base) ReadFile(ctx context.Context, rel string) ([]byte, bool, error) {
 }
 
 func ReadWorktreeFile(root, rel string) ([]byte, bool, error) {
-	if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
+	file, directory := strings.CutSuffix(rel, "/")
+	if !filepath.IsLocal(file) || filepath.Clean(file) != file {
 		return nil, false, fmt.Errorf("not a repository-relative file: %q", rel)
+	}
+	if directory {
+		return nil, false, nil
 	}
 	path := root
 	for rest := rel; rest != ""; {
