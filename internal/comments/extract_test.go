@@ -215,6 +215,72 @@ func TestExtractSQLRoutineBodies(t *testing.T) {
 	}
 }
 
+func TestExtractSQLDialectBodies(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "sql")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	dash := "-" + "-"
+	note := "  " + dash + " Now we retry the request."
+	pgBody := "CREATE FUNCTION retry() RETURNS void AS $$\nBEGIN\n" + note + "\n  PERFORM 1;\nEND;\n$$ LANGUAGE plpgsql;\n"
+	for _, tc := range []struct {
+		name, source string
+		line         int
+	}{
+		{"mysql-dollar-delimiter", "DELIMITER $$\nCREATE PROCEDURE retry()\nBEGIN\n" + note + "\n  SELECT 1;\nEND$$\nDELIMITER ;\n", 4},
+		{"mysql-quoted-delimiter", "delimiter '//'\nCREATE PROCEDURE retry()\nBEGIN\n  SELECT 'O\\'Brien //';\n" + note + "\nEND//\nDELIMITER ;\n", 5},
+		{"psql-set", "\\set ON_ERROR_STOP on\n\n" + pgBody, 5},
+		{"psql-connect", "\\connect app\n" + pgBody, 4},
+		{"psql-variable", "\\set schema app\nSET search_path TO :schema;\n" + pgBody, 5},
+		{"psql-resume", "\\echo starting \\\\ " + pgBody, 3},
+		{"snowflake-execute-immediate", "EXECUTE IMMEDIATE $$\nBEGIN\n" + note + "\n  RETURN 1;\nEND;\n$$;\n", 3},
+		{"snowflake-execute-expression", "EXECUTE IMMEDIATE 'BEGIN RETURN 1; ' || $$\n" + note + "\nEND;\n$$;\n", 2},
+		{"snowflake-parenthesized-execute", "DECLARE result RESULTSET;\nBEGIN\n  result := (EXECUTE IMMEDIATE $$\n" + note + "\nSELECT 1;\n$$);\n  RETURN TABLE(result);\nEND;\n", 4},
+		{"unclassified-dollar-body", "$code$\nBEGIN\n" + note + "\nEND;\n$code$;\n", 3},
+		{"supabase", "create or replace function public.retry()\nreturns void\nlanguage plpgsql\nsecurity definer set search_path = ''\nas $$\nbegin\n" + note + "\n  perform 1;\nend;\n$$;\n", 7},
+		{"pg-dump-tag", "CREATE FUNCTION public.retry() RETURNS trigger\n    LANGUAGE plpgsql\n    AS $_$\nBEGIN\n" + note + "\n  RETURN NEW;\nEND;\n$_$;\n", 5},
+		{"returns-table", "CREATE FUNCTION retry() RETURNS TABLE (id int) AS $$\n" + note + "\n  SELECT 1;\n$$ LANGUAGE sql STABLE;\n", 2},
+		{"transaction", "BEGIN;\n" + pgBody + "COMMIT;\n", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "dialect.sql", tc.source), tc.line)
+		})
+	}
+}
+
+func TestExtractSQLDollarDataContexts(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "sql")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	dash := "-" + "-"
+	value := "$s$" + dash + " literal data$s$"
+	source := strings.Join([]string{
+		"SELECT DISTINCT ON (id) " + value + ", " + value + " FROM events;",
+		"SELECT CASE WHEN true THEN " + value + " ELSE " + value + " END;",
+		"INSERT INTO events VALUES (" + value + "), (" + value + ");",
+		"UPDATE events SET message = " + value + " WHERE message LIKE " + value + ";",
+		"CALL log_event(" + value + ");",
+		"COMMENT ON TABLE events IS " + value + ";",
+		"SET application_name TO " + value + ";",
+		"SELECT",
+		"\\set local_name '" + value + "'",
+		value + ";",
+		"DO $body$",
+		"BEGIN",
+		"  COMMENT ON TABLE events IS " + value + ";",
+		"  PERFORM " + value + ", " + value + ";",
+		"  RAISE NOTICE 'Value: %', " + value + ";",
+		"  ASSERT true, " + value + ";",
+		"  EXECUTE 'SELECT $1' USING " + value + ";",
+		"END;",
+		"$body$;",
+		"CREATE FUNCTION labels() RETURNS SETOF text LANGUAGE plpgsql AS $fn$",
+		"BEGIN",
+		"  RETURN NEXT " + value + ";",
+		"END;",
+		"$fn$;",
+		"SELECT 1; " + dash + " Actual comment",
+	}, "\n") + "\n"
+	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "literal.sql", source), strings.Count(source, "\n"))
+}
+
 func TestExtractPythonAttributeDocstrings(t *testing.T) {
 	scanner, lm, _ := profileScanner(t, "python")
 	scanner.cfg.Comment.Policy = config.PolicyDirectives

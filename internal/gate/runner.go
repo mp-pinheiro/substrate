@@ -163,7 +163,21 @@ func Run(ctx context.Context, args []string, version string) int {
 		flags.slopV1 = true
 		flags.slopWithoutBase = slopInputs.base.Tree == ""
 		slopInputs.adoptBaseline = flags.adoptsBaseline()
-		slopInputs.acceptCounts = flags.AcceptRegression
+		if flags.slopWithoutBase && flags.AcceptRegression {
+			if flags.AcceptKeys == "" {
+				slopInputs.acceptAll = true
+			} else {
+				for _, key := range strings.Split(flags.AcceptKeys, ",") {
+					key = strings.TrimSpace(key)
+					if isSlopMetric(key) {
+						if slopInputs.acceptKeys == nil {
+							slopInputs.acceptKeys = make(map[string]bool)
+						}
+						slopInputs.acceptKeys[key] = true
+					}
+				}
+			}
+		}
 		nativeCtx = context.WithValue(ctx, gateBaseKey{}, slopInputs)
 	}
 

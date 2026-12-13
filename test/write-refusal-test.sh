@@ -30,6 +30,9 @@ git -C "$T/dep" -c user.name=fixture -c user.email=fixture@example.net -c core.h
 git -c protocol.file.allow=always submodule add -q "$T/dep" vendor/dep
 git -c core.autocrlf=false add .gitignore .substrate substrate.json substrate-baseline.json project.yml crlf.yml job.py rename-scanned.yml unscanned/rename-hidden.yml
 git add -f scratch/retained.yml
+mkdir -p tracked/linter tools/linter
+cp project.yml tracked/linter/inside.yml
+git add tracked/linter/inside.yml
 git -c user.name=fixture -c user.email=fixture@example.net -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm fixture
 git worktree add -q --detach "$T/legacy"
 printf '0.4.7\n' > "$T/legacy/.substrate/VERSION"
@@ -37,5 +40,11 @@ git -C "$T/legacy" add .substrate/VERSION
 git -C "$T/legacy" -c user.name=fixture -c user.email=fixture@example.net -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm legacy
 export JJ_CONFIG="$T/jj-config.toml"
 printf '[user]\nname = "Fixture"\nemail = "fixture@example.net"\n' > "$JJ_CONFIG"
+for nested in tools/linter tracked/linter; do
+    git init -q -b main "$nested"
+    cp project.yml "$nested/inside.yml"
+    git -C "$nested" add inside.yml
+    git -C "$nested" -c user.name=fixture -c user.email=fixture@example.net -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm nested
+done
 env -u WSL_INTEROP -u WSL_DISTRO_NAME HOME="$T" bun "$KIT_ROOT/test/lib/write-refusal-probe.ts" "$KIT_ROOT" "$PWD" "$T/legacy"
 printf '%s passed\n' "$SUITE"

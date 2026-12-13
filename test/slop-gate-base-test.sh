@@ -421,6 +421,13 @@ accept_counts() (
     expect 1 'comments:source.sh: 2 (best 1)' "${compare[@]}" substrate-engine gate
     local accept=--accept-regression
     if [ "$selection" = keyed ]; then
+        expect 1 'source.sh:3: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=dup_pct "--reason=$reason"
+        grep -Fq 'guide.md:3: prose/artifacts:' "$T/out" || fail 'an unrelated acceptance hid a prose finding'
+        grep -Fq 'FAIL 11-prose.sh' "$T/out" || fail 'an unrelated acceptance marked the prose check green'
+        expect 1 'source.sh:3: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=prose:guide.md "--reason=$reason"
+        grep -Fq 'FAIL 10-comments.sh' "$T/out" || fail 'a prose-only acceptance marked the comment check green'
+        expect 1 'unrecorded.sh:1: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=comments:source.sh "--reason=$reason"
+        ! grep -Fq 'source.sh:3: authored-comment:' "$T/out" || fail 'the accepted comment key still reported findings'
         accept='--accept-regression=comments:source.sh,comments:unrecorded.sh,prose:guide.md'
     fi
     expect 0 'gate: all checks passed' "${compare[@]}" "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"

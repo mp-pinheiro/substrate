@@ -62,15 +62,18 @@ var conventionalSubject = regexp.MustCompile(`^[a-z][a-z0-9-]*(?:\([^\r\n)]+\))?
 
 func CheckText(name, text string, ctx Context, cfg *config.Config) []Finding {
 	text = stripInline(text, false, nil, false).text
+	lines := indexLines(text)
 	c := newChecker(ctx, cfg)
 	var src syntax
 	if ctx == CommitMessage {
 		if loc := conventionalSubject.FindStringIndex(text); loc != nil {
 			src.subjectStart = loc[1]
 		}
+		if len(lines) != 0 {
+			src.bodyStart = lines[0]
+		}
 	}
 	found := c.matches(text, nil, src)
-	lines := indexLines(text)
 	blank := false
 	for line := range len(lines) + 1 {
 		start, end := lines.bounds(text, line)

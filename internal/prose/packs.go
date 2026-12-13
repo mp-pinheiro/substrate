@@ -123,6 +123,7 @@ type syntax struct {
 	linkStarts   []int
 	listLabel    bool
 	subjectStart int
+	bodyStart    int
 }
 
 func (s syntax) exemptsColon(p pattern, text string, start, end int) bool {
@@ -146,7 +147,9 @@ func (c checker) matches(text string, out []match, src syntax) []match {
 				}
 				if p.accept != nil {
 					origin := 0
-					if loc[0] >= src.subjectStart {
+					if src.bodyStart != 0 && loc[0] >= src.bodyStart {
+						origin = src.bodyStart
+					} else if loc[0] >= src.subjectStart {
 						origin = src.subjectStart
 					}
 					if !p.accept(text[origin:], loc[0]-origin, loc[1]-origin) {

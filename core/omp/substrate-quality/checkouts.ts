@@ -213,7 +213,7 @@ const PATCH_FILE = /^\*\*\*[ \t]+(?:Add|Update|Delete|Edit)[ \t]+File:[ \t]*(.+)
 function ompOperand(path: string): string | null {
 	const header = HASHLINE_HEADER.exec(path.trimEnd());
 	path = header?.[1] ?? header?.[2] ?? path;
-	path = path.replace(/^:(?=[/~]|\.\.?\/|[a-z]:)/i, "").replace(/^@(?=\/|~(?:\/|$)|[a-z][a-z0-9+.-]*:\/)/i, "");
+	path = path.replace(/^:(?=[/\\~]|\.\.?[/\\]|[a-z]:)/i, "").replace(/^@(?=[/\\]|~(?:\/|$)|[a-z]:[/\\]|[a-z][a-z0-9+.-]+:\/)/i, "");
 	path = path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
 	if (OMP_URL.test(path)) {
 		if (!/^file:\/\//i.test(path)) return null;

@@ -5,25 +5,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 //go:embed license-notices.txt
 var licenseNotices string
 
 var (
-	licenseTitle         = regexp.MustCompile(`(?i)^(?:MIT License|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[0-4]|[234]-Clause))? License|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|ISC License)$`)
-	licensedUnder        = regexp.MustCompile(`(?i)^licensed under (?:the )?(?:MIT License|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[234]-Clause|style))? License|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|ISC License)\.?$`)
-	licenseURL           = regexp.MustCompile(`(?i)^https?://(?:(?:www\.)?apache\.org/licenses/LICENSE-2\.0(?:\.txt)?|(?:www\.)?mozilla\.org/MPL/2\.0/?|(?:www\.)?gnu\.org/licenses/(?:gpl|lgpl|agpl)(?:-[123]\.0)?(?:\.html)?/?)[.]?$`)
-	copyrightPrefix      = regexp.MustCompile(`(?i)^(?:copyright\b|SPDX-FileCopyrightText:)[ \t]+`)
-	copyrightSymbol      = regexp.MustCompile(`(?i)^(?:\(c\)|©)[ \t]*`)
-	copyrightYears       = regexp.MustCompile(`^[0-9]{4}(?:[ \t]*[-–][ \t]*[0-9]{2,4})?(?:[ \t]*,[ \t]*[0-9]{4}(?:[ \t]*[-–][ \t]*[0-9]{2,4})?)*(?:[ \t]*,[ \t]*|[ \t]+|\.?$)`)
-	copyrightHandle      = regexp.MustCompile(`^@?[\pL\pN_][\pL\pN._-]*(?:/[\pL\pN_][\pL\pN._-]*)*$`)
-	copyrightEmail       = regexp.MustCompile(`^[\pL\pN._%+\-]+@[\pL\pN][\pL\pN.-]*$`)
-	copyrightURL         = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://[\pL\pN\[][^\s<>]*$`)
-	copyrightHolderChars = regexp.MustCompile(`^[\pL\pN][\pL\pN \t'’._,&()\-]*$`)
-	spdxToken            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*(?::LicenseRef-[A-Za-z0-9.-]+)?\+?`)
+	licenseTitle  = regexp.MustCompile(`(?i)^(?:(?:the )?MIT License(?: \((?:MIT|Expat)\))?|MIT No Attribution|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[0-4]|[234]-Clause))? License|Open Source License \(BSD [234]-Clause\)|The three[- ]clause BSD license \(https?://en\.wikipedia\.org/wiki/BSD_licenses\)|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|(?:the )?ISC License(?: \(ISC\))?):?$`)
+	licensedUnder = regexp.MustCompile(`(?i)^licensed under (?:the )?(?:MIT License|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[234]-Clause|style))? License|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|ISC License)\.?$`)
+	licenseURL    = regexp.MustCompile(`(?i)^https?://(?:(?:www\.)?apache\.org/licenses/LICENSE-2\.0(?:\.txt)?|(?:www\.)?mozilla\.org/MPL/2\.0/?|(?:www\.)?gnu\.org/licenses/(?:gpl|lgpl|agpl)(?:-[123]\.0)?(?:\.html)?/?|(?:www\.)?opensource\.org/licenses/(?:MIT|mit-license\.php)/?)[.]?$`)
+	spdxToken     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*(?::LicenseRef-[A-Za-z0-9.-]+)?\+?`)
 
 	licenseTypography = strings.NewReplacer("``", `"`, "''", `"`, "“", `"`, "”", `"`, "https://", "http://")
 	licenseStarts     = indexLicenseNotices()
@@ -34,19 +25,27 @@ func indexLicenseNotices() map[string][][]string {
 	for _, text := range strings.Split(licenseNotices, "\n\n===\n\n") {
 		var words []string
 		for _, line := range strings.Split(text, "\n") {
-			words = append(words, licenseWords(line)...)
+			for _, raw := range licenseWords(line) {
+				words = append(words, licenseWordValue(raw))
+			}
 		}
 		for i, word := range words {
-			starts[word] = append(starts[word], words[i:])
+			if options, variable := strings.CutPrefix(word, "{{"); variable {
+				options = strings.TrimSuffix(options, "}}")
+				if options == "holder" || options == "provider" {
+					continue
+				}
+				for _, choice := range strings.Split(options, "|") {
+					if first, _, _ := strings.Cut(choice, "_"); first != "" {
+						starts[first] = append(starts[first], words[i:])
+					}
+				}
+			} else {
+				starts[word] = append(starts[word], words[i:])
+			}
 		}
 	}
 	return starts
-}
-
-type licenseRow struct {
-	words []string
-	size  int
-	blank bool
 }
 
 func licenseHeaderLines(span sourceComment, firstCode int) []bool {
@@ -55,65 +54,76 @@ func licenseHeaderLines(span sourceComment, firstCode int) []bool {
 		return nil
 	}
 	var exempt []bool
-	rows := make([]licenseRow, limit)
-	bang := strings.HasPrefix(span.lines[0].raw, "/*!")
+	var words []licenseWord
+	blankOpener := false
 	for i, line := range span.lines[:limit] {
 		if !line.full {
+			words = append(words, licenseWord{row: i})
 			continue
 		}
 		body := line.body
-		if i == 0 && bang {
+		if i == 0 && strings.HasPrefix(line.raw, "/*!") {
 			body = strings.TrimSpace(strings.TrimPrefix(body, "!"))
+			blankOpener = body == ""
 		}
 		if body == "" {
-			rows[i].blank = true
 			continue
 		}
 		if licenseNoticeLine(body) {
 			exempt = markDirectiveLines(exempt, len(span.lines), i, i)
+			if i+1 < limit && span.lines[i+1].full && copyrightRoleContinuation(body, span.lines[i+1].body) {
+				exempt[i+1] = true
+			}
 		}
-		words := licenseWords(gnuWorkName(body))
-		size := 0
-		for _, word := range words {
-			size += len(word) + 1
-		}
-		rows[i].words, rows[i].size = words, size
-	}
-	for i := 0; i < len(rows); i++ {
-		if len(rows[i].words) == 0 {
-			continue
-		}
-		if end := lastLicenseRow(rows, i); end >= i {
-			exempt = markDirectiveLines(exempt, len(span.lines), i, end)
-			i = end
+		for _, raw := range licenseWords(gnuWorkName(body)) {
+			words = append(words, licenseWord{raw: raw, value: licenseWordValue(raw), row: i})
 		}
 	}
-	if exempt != nil && bang && rows[0].blank {
+	for i := 0; i < len(words); {
+		row := words[i].row
+		if end := lastLicenseWord(words[i:]); end > 0 {
+			i += end
+			exempt = markDirectiveLines(exempt, len(span.lines), row, words[i-1].row)
+		} else {
+			for i < len(words) && words[i].row == row {
+				i++
+			}
+		}
+	}
+	if exempt != nil && blankOpener {
 		exempt[0] = true
 	}
+	markLicenseDividers(exempt, span.lines[:limit])
 	return exempt
 }
 
-func lastLicenseRow(rows []licenseRow, start int) int {
-	last := start - 1
-	for _, candidate := range licenseStarts[rows[start].words[0]] {
-		rest, size := candidate, 0
-		for i := start; i < len(rows); i++ {
-			row := rows[i]
-			if row.blank {
-				continue
+func copyrightRoleContinuation(body, next string) bool {
+	rights := copyrightRights.FindStringIndex(next)
+	return rights != nil && copyrightCollective.MatchString(strings.TrimSuffix(next[:rights[0]], ".")) &&
+		copyrightPrefix.MatchString(body) && copyrightNotice(body+" "+next)
+}
+
+func markLicenseDividers(exempt []bool, lines []commentLine) {
+	if exempt == nil {
+		return
+	}
+	for i, line := range lines {
+		text := line.body
+		if exempt[i] || !line.full || len(text) < 3 || !strings.ContainsRune("-=_", rune(text[0])) || strings.Trim(text, text[:1]) != "" {
+			continue
+		}
+		for _, step := range [...]int{-1, 1} {
+			for j := i + step; j >= 0 && j < len(lines); j += step {
+				if lines[j].body != "" {
+					exempt[i] = exempt[j]
+					break
+				}
 			}
-			if len(row.words) == 0 || len(row.words) > len(rest) || !slices.Equal(row.words, rest[:len(row.words)]) {
+			if exempt[i] {
 				break
-			}
-			rest = rest[len(row.words):]
-			size += row.size
-			if size-1 >= 15 {
-				last = max(last, i)
 			}
 		}
 	}
-	return last
 }
 
 func licenseWords(text string) []string {
@@ -123,11 +133,27 @@ func licenseWords(text string) []string {
 	} else if len(text) >= 3 && text[0] >= '1' && text[0] <= '4' && (text[1] == '.' || text[1] == ')') && isSpaceByte(text[2]) {
 		text = text[3:]
 	}
-	words := strings.Fields(strings.ToLower(licenseTypography.Replace(text)))
-	for i, word := range words {
-		words[i] = strings.TrimRight(word, ".,:;")
+	return strings.Fields(licenseTypography.Replace(text))
+}
+
+func licenseWordValue(text string) string {
+	return strings.ToLower(strings.Trim(text, `"'().,:;`))
+}
+
+func licenseTextPrefix(text string) bool {
+	words := licenseWords(text)
+	if len(words) < 2 {
+		return false
 	}
-	return words
+	for i, word := range words {
+		words[i] = licenseWordValue(word)
+	}
+	for _, candidate := range licenseStarts[words[0]] {
+		if len(words) <= len(candidate) && slices.Equal(words, candidate[:len(words)]) {
+			return true
+		}
+	}
+	return false
 }
 
 func gnuWorkName(text string) string {
@@ -154,71 +180,10 @@ func licenseNoticeLine(text string) bool {
 		notice = strings.TrimSpace(notice)
 		return notice == "" || licenseTitle.MatchString(notice) || validSPDXExpression(notice)
 	}
-	if prefix := copyrightPrefix.FindString(text); prefix != "" {
-		holder := text[len(prefix):]
-		holder = holder[len(copyrightSymbol.FindString(holder)):]
-		if name, rest, ok := strings.Cut(holder, ". Licensed under "); ok && licensedUnder.MatchString("Licensed under "+rest) {
-			holder = name
-		}
-		holder = strings.TrimSuffix(holder, " All rights reserved.")
-		if date := copyrightYears.FindString(holder); date != "" {
-			holder = strings.TrimPrefix(holder[len(date):], "by ")
-		}
-		return legalHolder(holder)
-	}
 	if project, ok := strings.CutPrefix(text, "This file is part of "); ok {
 		return legalHolder(project)
 	}
-	return false
-}
-
-func legalHolder(text string) bool {
-	text = strings.TrimSuffix(strings.TrimSpace(text), ".")
-	if i := strings.LastIndexAny(text, " \t"); i < 0 {
-		return copyrightHandle.MatchString(text) || copyrightContact(text)
-	} else if copyrightContact(text[i+1:]) {
-		text = strings.TrimRight(text[:i], " \t,")
-		if copyrightHandle.MatchString(text) {
-			return true
-		}
-	}
-	if !copyrightHolderChars.MatchString(text) {
-		return false
-	}
-	words := strings.Fields(text)
-	named := false
-	for i, word := range words {
-		first, width := utf8.DecodeRuneInString(word)
-		if strings.HasSuffix(word, ".") && i < len(words)-1 && width+1 != len(word) {
-			switch word {
-			case "Jr.", "Sr.", "St.":
-			case "Inc.", "Corp.", "Co.", "Ltd.", "LLC.", "S.A.", "L.L.C.":
-				if words[i+1] != "and" {
-					return false
-				}
-			default:
-				return false
-			}
-		}
-		if unicode.IsLetter(first) && !unicode.IsLower(first) || unicode.IsDigit(first) {
-			named = true
-			continue
-		}
-		switch strings.TrimRight(word, ".,") {
-		case "of", "to", "the", "and", "for", "da", "de", "der", "van", "von", "&", "(other)",
-			"authors", "contributors", "maintainers", "developers", "owners", "team", "project":
-		default:
-			return false
-		}
-	}
-	return named
-}
-
-func copyrightContact(text string) bool {
-	if len(text) > 1 && text[0] == '<' && text[len(text)-1] == '>' {
-		text = text[1 : len(text)-1]
-	}
-	return copyrightEmail.MatchString(strings.TrimPrefix(text, "mailto:")) || copyrightURL.MatchString(text)
+	return copyrightNotice(text)
 }
 
 func validSPDXExpression(text string) bool {

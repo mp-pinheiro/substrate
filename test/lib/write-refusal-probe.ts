@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { ompOperand } from "../../core/omp/substrate-quality/checkouts";
 import { createProbe } from "./pi-probe";
 
 const [kit, repo, legacy] = process.argv.slice(2);
@@ -198,7 +199,7 @@ const sloppy = (target: string, text: string, anchor = "beta") =>
 const bareHashline = (target: string, text: string) => ({ input: `[${target}#0063]\nPUT >$:\n+${text}\n` });
 const hashlineBareBody = (target: string, text: string) => ({ input: `[${target}#0063]\nPUT >$:\n${text}\n` });
 const opaqueClaude = (text: string) => ({ edits: [
-	{ old_string: "beta", new_string: "" },
+	{ old_string: "not in the file", new_string: "" },
 	{ old_string: "alpha", new_string: `alpha\n${text}` },
 ] });
 for (const [name, form] of [["sloppy", sloppy], ["unwrapped hashline", bareHashline], ["hashline with a bare body row", hashlineBareBody]] as const) {
@@ -358,6 +359,26 @@ for (const [tool, input, target] of [
 	const expected = target === filename ? claude("Edit", replace) : claude("Write", { content: "{}\n" }, target);
 	expect(matchingBlock(expected, await omp(tool, input)), `drive-letter target bypassed policy: ${JSON.stringify(input)}`);
 }
+for (const target of ["C:\\Users\\x\\repo\\project.yml", "\\\\server\\share\\project.yml", "\\rooted\\project.yml"]) {
+	const file = join(repo, target);
+	writeFileSync(file, original);
+	try {
+		const expected = claude("Edit", replace, target);
+		const alias = `@${target}`;
+		expect(matchingBlock(expected, await omp("edit", { ...replace, path: alias })) &&
+			matchingBlock(expected, await omp("edit", sloppy(alias, authored))),
+			`a Windows absolute path with @ missed the target for ${JSON.stringify(target)}`);
+	} finally {
+		unlinkSync(file);
+	}
+}
+process.env.WSL_DISTRO_NAME = "fixture";
+try {
+	expect(ompOperand("@C:\\Users\\x\\repo\\unused\\..\\.substrate\\VERSION") === "/mnt/c/Users/x/repo/.substrate/VERSION",
+		"a Windows drive operand escaped WSL target routing");
+} finally {
+	delete process.env.WSL_DISTRO_NAME;
+}
 const fileURL = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
 expect(matchingBlock(claude("Write", write), await omp("write", { ...write, path: fileURL })),
 	"file URI bypassed write-time slop policy");
@@ -366,6 +387,20 @@ expect(matchingBlock(claude("Write", markedWrite, filename, "dontAsk"),
 	await omp("write", { ...markedWrite, path: fileURL }, headless)), "file URI bypassed headless marker policy");
 expect(claude("Write", write, "vendor/dep/inside.yml").exitCode === 0 &&
 	(await omp("write", { ...write, path: "vendor/dep/inside.yml" })).blocks.length === 0, "a submodule was scanned as a parent repository file");
+
+async function expectNestedWriteParity(label: string) {
+	const nested = "tools/linter/inside.yml";
+	const actual = await omp("write", { ...write, path: nested });
+	const expected = claude("Write", write, nested);
+	expect(expected.exitCode === 0 && !expected.stdout && !expected.stderr &&
+		!actual.blocks.length && !actual.asks.length && !actual.warnings.length,
+		`${label}: a write inside an untracked Git repository was scanned by its parent`);
+	for (const tracked of ["tracked/linter/inside.yml", "tracked/linter/new.yml"]) {
+		expect(matchingBlock(claude("Write", write, tracked), await omp("write", { ...write, path: tracked })),
+			`${label}: .git inside a directory tracked by the parent hid ${tracked}`);
+	}
+}
+await expectNestedWriteParity("git");
 
 const protectedWrite = { content: "{}\n" };
 expect(matchingBlock(claude("Write", protectedWrite, "protected.yml"),
@@ -408,37 +443,90 @@ for (const [target, opener, eol] of [["block.js", "/*", "\n"], ["crlf.js", "/*",
 	writeFileSync(blockPath, content);
 	try {
 		const edit = { old_string: anchor, new_string: `${anchor}${eol}${markerRow}` };
-		const denied = claude("Edit", edit, target, "dontAsk");
-		const actual = await omp("edit", sloppy(target, markerRow, fuzzyAnchor), headless);
-		expect(denied.stderr.includes(`Approve the new gate:allow-comment at ${target}:3`) && matchingBlock(denied, actual),
-			`an uncertain edit in ${target} missed the block marker: ${hookOutput(denied)} / ${JSON.stringify(actual)}`);
-		const ask = claudeAskReason(claude("Edit", edit, target));
-		const confirmed = await omp("edit", sloppy(target, markerRow, fuzzyAnchor));
-		expect(Boolean(ask) && confirmed.asks.length === 1 && confirmed.asks[0] === ask && confirmed.blocks.length === 0,
-			`an uncertain edit in ${target} did not ask for the same marker approval`);
+		await expectEditMarkerAsk("exact block edit", target, "Edit", edit, sloppy(target, markerRow, anchor), `at ${target}:3`);
+		await expectEditMarkerAsk("whitespace-fuzzy block edit", target, "Edit", { ...edit, old_string: fuzzyAnchor },
+			sloppy(target, markerRow, fuzzyAnchor), `in ${target}`);
 		if (eol === "\r\n") {
-			expect(matchingBlock(denied, await omp("edit", { ...edit, path: target }, headless)),
+			expect(matchingBlock(claude("Edit", edit, target, "dontAsk"), await omp("edit", { ...edit, path: target }, headless)),
 				"an uncertain replace edit in a CRLF block comment did not match Claude");
 		}
 	} finally {
 		unlinkSync(blockPath);
 	}
 }
+
+async function expectEditMarkerAsk(label: string, target: string, tool: "Edit" | "MultiEdit", edit: object, input: object, location: string) {
+	const denied = claude(tool, edit, target, "dontAsk");
+	const actual = await omp("edit", input, headless);
+	expect(denied.stderr.includes(`Approve the new gate:allow-comment ${location}?`) && matchingBlock(denied, actual),
+		`${label}: expected the same marker refusal: ${hookOutput(denied)} / ${JSON.stringify(actual)}`);
+	const expectedAsk = claudeAskReason(claude(tool, edit, target));
+	const asked = await omp("edit", input);
+	expect(Boolean(expectedAsk) && asked.asks.length === 1 && asked.asks[0] === expectedAsk && !asked.blocks.length,
+		`${label}: expected the same marker approval`);
+}
+const fuzzyFile = "fuzzy.js";
+const fuzzyPath = join(repo, fuzzyFile);
+const typoAnchor = anchor.replace("export", "exprot");
+writeFileSync(fuzzyPath, `/*\n${anchor}\n */\nfunction run() {}\n`);
+try {
+	for (const [label, old, input] of [
+		["replace whitespace", fuzzyAnchor, { old_string: fuzzyAnchor, new_string: `${anchor}\n${markerRow}`, path: fuzzyFile }],
+		["sloppy typo after", typoAnchor, sloppy(fuzzyFile, markerRow, typoAnchor)],
+		["sloppy typo replace", typoAnchor, { input: sloppy(fuzzyFile, `${anchor}\n${markerRow}`, typoAnchor).input.replace("@@:after", "@@:rep") }],
+	] as const) {
+		await expectEditMarkerAsk(label, fuzzyFile, "Edit", { old_string: old, new_string: `${anchor}\n${markerRow}` }, input, `in ${fuzzyFile}`);
+	}
+} finally {
+	unlinkSync(fuzzyPath);
+}
+
+const batchFile = "marker-batch.ts";
+const batchPath = join(repo, batchFile);
+const batchAnchor = "Usage: run";
+const batchMarker = "// keep gate:allow-comment";
+const uncomment = "const help = `";
+const misSpaced = "Usage:  run";
+const convert = [
+	{ old_string: uncomment, new_string: "/*" },
+	{ old_string: "`;", new_string: "*/" },
+];
+try {
+	writeFileSync(batchPath, `${uncomment}\n${batchAnchor}\n\`;\nfunction run() {}\n`);
+	const fuzzyBatch = { edits: [...convert, { old_string: misSpaced, new_string: `${batchAnchor}\n${batchMarker}` }] };
+	const patch = sloppy(batchFile, batchMarker, misSpaced).input.replace("@@:find", `${convert.map(
+		({ old_string, new_string }) => `@@:find\n${old_string}\n@@:rep\n${new_string}\n`,
+	).join("")}@@:find`);
+	await expectEditMarkerAsk("sloppy batch changes a string to a comment", batchFile, "MultiEdit", fuzzyBatch, { input: patch }, `in ${batchFile}`);
+
+	const changedAnchor = "Usage: run once";
+	writeFileSync(batchPath, `${uncomment}\r\n${batchAnchor}\r\n\`;\r\nfunction run() {}\r\n`);
+	const edits = [{ old_string: batchAnchor, new_string: changedAnchor },
+		{ old_string: changedAnchor, new_string: `${changedAnchor}\r\n${batchMarker}` }];
+	const exactBatch = { edits: [...convert, ...edits] };
+	await expectEditMarkerAsk("exact cumulative CRLF batch", batchFile, "MultiEdit", exactBatch, { ...exactBatch, path: batchFile }, `at ${batchFile}:3`);
+	const literalBatch = { edits };
+	assertClaudeAllowed("exact cumulative batch in a template string", claude("MultiEdit", literalBatch, batchFile, "dontAsk"));
+	assertOmpAllowed("same cumulative batch in an omp template string", await omp("edit", { ...literalBatch, path: batchFile }, headless));
+} finally {
+	unlinkSync(batchPath);
+}
 const template = "template.ts";
 const templatePath = join(repo, template);
 const templateAnchor = "render the sample";
-writeFileSync(templatePath, "const sample = `\n" + templateAnchor + "\n`;\n");
+writeFileSync(templatePath, `const sample = \`\r\n${templateAnchor}\r\n\`;\r\n`);
 try {
 	const text = "// gate:allow-comment";
-	const edit = { old_string: templateAnchor, new_string: `${templateAnchor}\n${text}` };
-	expect(claude("Edit", edit, template, "dontAsk").exitCode === 0 &&
-		(await omp("edit", sloppy(template, text, "render the  sample"), headless)).blocks.length === 0,
-		"marker-looking text inside a template string asked for approval");
+	const edit = { old_string: templateAnchor, new_string: `${templateAnchor}\r\n${text}` };
+	assertClaudeAllowed("exact marker text inside a template string", claude("Edit", edit, template, "dontAsk"));
+	assertOmpAllowed("same marker text inside an omp template string", await omp("edit", sloppy(template, text, templateAnchor), headless));
+	await expectEditMarkerAsk("unplaced marker with unknown template context", template, "Edit", { ...edit, old_string: "render the  sample" },
+		sloppy(template, text, "render the  sample"), `in ${template}`);
 } finally {
 	unlinkSync(templatePath);
 }
 
-for (const [target, text] of [["unscanned/new.yml", marked], ["data.json", marked], [filename, 'marker = "gate:allow-comment"']]) {
+for (const [target, text] of [["unscanned/new.yml", marked], ["data.json", marked]]) {
 	const input = { old_string: "not present", new_string: text };
 	expect(claude("Edit", input, target, "dontAsk").exitCode === 0 &&
 		(await omp("edit", sloppy(target, text, input.old_string), headless)).blocks.length === 0,
@@ -524,6 +612,7 @@ if (Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: repo })) {
 	const ompSubmodule = await omp("write", { ...write, path: submodule });
 	expect(claudeSubmodule.exitCode === 0 && claudeSubmodule.stderr === "" &&
 		ompSubmodule.blocks.length === 0 && ompSubmodule.asks.length === 0, "a jj-colocated submodule was scanned as a parent repository file");
+	await expectNestedWriteParity("jj");
 	jj("bookmark", "create", "shared-base", "-r", "@-");
 	writeFileSync(join(repo, "first-parent"), "first parent\n");
 	jj("bookmark", "create", "strict-parent", "-r", "@");

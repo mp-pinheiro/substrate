@@ -53,7 +53,10 @@ func startsAfter(text string, start int, punct string, guardDigit bool) bool {
 			return true
 		}
 		trimmed = strings.TrimRight(linePrefix(text, lineBreak), " \t\r")
-		if trimmed == "" {
+		if trimmed == "" || strings.HasSuffix(trimmed, ":") {
+			return true
+		}
+		if _, item := listWidth(strings.TrimLeft(trimmed, " \t")); item {
 			return true
 		}
 	} else if len(trimmed) == len(prefix) {

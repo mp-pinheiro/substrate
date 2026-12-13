@@ -30,23 +30,51 @@ func (r *Repo) OutsideWorktreeScan(ctx context.Context, path string) bool {
 		}
 		store, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "git", "root")
 		if err != nil || store.Code != 0 {
-			return false
+			return r.underUntrackedGitRepo(ctx, path)
 		}
 		args = []string{"--git-dir=" + strings.TrimSpace(string(store.Stdout)), "--work-tree=" + r.Root,
 			"check-ignore", "--no-index", "--quiet", "--", "./" + path}
 	}
 	res, err := xshell.RunInC(ctx, r.Root, "git", args...)
-	if err == nil && res.Code == 128 && r.Kind == KindGit {
-		return r.underGitlink(ctx, path)
+	if err == nil && res.Code == 128 && r.Kind == KindGit && r.underGitlink(ctx, path) {
+		return true
 	}
 	if err != nil || res.Code != 0 {
-		return false
+		return r.underUntrackedGitRepo(ctx, path)
 	}
 	if r.Kind == KindJJ {
-		files, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "file", "list", "-r", "@", "-T", `"tracked"`, JJFilePatterns([]string{path})[0])
-		return err == nil && files.Code == 0 && len(files.Stdout) == 0
+		return r.jjUntracked(ctx, "@", JJFilePatterns([]string{path})[0])
 	}
 	return true
+}
+
+func (r *Repo) jjUntracked(ctx context.Context, revision, pattern string) bool {
+	files, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "file", "list", "-r", revision, "-T", `"tracked"`, pattern)
+	return err == nil && files.Code == 0 && len(files.Stdout) == 0
+}
+
+func (r *Repo) underUntrackedGitRepo(ctx context.Context, path string) bool {
+	for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+		metadata := filepath.Join(dir, ".git")
+		if _, err := os.Stat(filepath.Join(r.Root, metadata)); err != nil {
+			continue
+		}
+		repo, err := xshell.RunInC(ctx, r.Root, "git", "rev-parse", "--resolve-git-dir", "./"+metadata)
+		if err != nil || repo.Code != 0 {
+			continue
+		}
+		if r.Kind == KindJJ {
+			pattern := JJPrefixPatterns([]string{dir})[0]
+			if !r.jjUntracked(ctx, "@", pattern) {
+				return false
+			}
+			parent, err := r.JJFirstWorkingParent(ctx)
+			return err == nil && r.jjUntracked(ctx, parent, pattern)
+		}
+		files, err := xshell.RunInC(ctx, r.Root, "git", "--literal-pathspecs", "ls-files", "-z", "--", dir)
+		return err == nil && files.Code == 0 && len(files.Stdout) == 0
+	}
+	return false
 }
 
 func (r *Repo) underGitlink(ctx context.Context, path string) bool {

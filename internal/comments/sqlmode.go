@@ -14,6 +14,7 @@ const (
 	sqlQuoted
 	sqlDollar
 	sqlSymbol
+	sqlBoundary
 )
 
 type sqlAtom struct {
@@ -31,22 +32,31 @@ func (a sqlAtom) symbol(symbol byte) bool {
 }
 
 func (a sqlAtom) statementEnd() bool {
-	return a.kind == sqlEOF || a.symbol(';')
+	return a.kind == sqlEOF || a.kind == sqlBoundary
 }
 
-func (a sqlAtom) sqlLanguage() bool {
+func (a sqlAtom) nonSQLImplementation() bool {
+	name := a.text
 	if a.kind == sqlWord {
-		return strings.EqualFold(a.text, "plpgsql") || strings.EqualFold(a.text, "sql")
+		name = strings.ToLower(name)
 	}
-	return a.text == "plpgsql" || a.text == "sql"
+	switch name {
+	case "c", "internal", "plpython3u", "plpython2u", "plpythonu", "plperl", "plperlu", "pltcl", "pltclu":
+		return true
+	default:
+		return false
+	}
 }
 
 type sqlLexer struct {
-	source string
-	base   int
-	offset int
-	entry  config.LangEntry
-	out    *[]sourceToken
+	source    string
+	base      int
+	offset    int
+	delimiter string
+	mysql     bool
+	started   bool
+	entry     config.LangEntry
+	out       *[]sourceToken
 }
 
 func lexSQLComments(source string, lines []string, entry config.LangEntry) []sourceToken {
@@ -59,10 +69,13 @@ func lexSQLComments(source string, lines []string, entry config.LangEntry) []sou
 func scanSQLComments(source string, base int, entry config.LangEntry, out *[]sourceToken) {
 	l := sqlLexer{source: source, base: base, entry: entry, out: out}
 	for t := l.top(); t.kind != sqlEOF; t = l.top() {
-		body := l.statementBody(t)
-		if body.kind == sqlDollar && body.first != body.limit {
-			scanSQLComments(source[body.first:body.limit], base+body.first, entry, out)
-		}
+		l.scanStatement(t)
+	}
+}
+
+func (l *sqlLexer) scanDollar(a sqlAtom) {
+	if a.kind == sqlDollar && a.first != a.limit {
+		scanSQLComments(l.source[a.first:a.limit], l.base+a.first, l.entry, l.out)
 	}
 }
 
@@ -70,13 +83,30 @@ func (l *sqlLexer) next() sqlAtom {
 	for l.offset < len(l.source) {
 		tail := l.source[l.offset:]
 		c := tail[0]
-		switch {
-		case isSpaceByte(c):
+		if isSpaceByte(c) {
 			l.offset++
 			continue
-		case l.comment(tail):
+		}
+		if l.comment(tail) {
 			continue
-		case c == '$':
+		}
+		if l.base == 0 {
+			if handled, boundary := l.clientCommand(tail); handled {
+				if boundary {
+					l.started = false
+					return sqlAtom{kind: sqlBoundary}
+				}
+				continue
+			}
+		}
+		if n := l.delimiterLen(tail); n != 0 {
+			l.offset += n
+			l.started = false
+			return sqlAtom{kind: sqlBoundary}
+		}
+		l.started = true
+		switch {
+		case c == '$' && !l.mysql:
 			if delimiter := sqlDollarTag(tail); delimiter != "" {
 				first := l.offset + len(delimiter)
 				end := strings.Index(l.source[first:], delimiter)
@@ -89,19 +119,19 @@ func (l *sqlLexer) next() sqlAtom {
 				return sqlAtom{kind: sqlDollar, text: l.source[first:limit], first: first, limit: limit}
 			}
 		case c == '\'' || c == '"' || c == '`':
-			return l.quoted(tail, false)
+			return l.quoted(tail, l.mysql && c != '`')
 		case (c == 'E' || c == 'e') && len(tail) > 1 && tail[1] == '\'':
 			l.offset++
 			return l.quoted(tail[1:], true)
 		case sqlWordStart(c):
 			n := 1
-			for n < len(tail) && sqlWordByte(tail[n]) {
+			for n < len(tail) && sqlWordByte(tail[n]) && !l.customDelimiter(tail[n:]) {
 				n++
 			}
 			l.offset += n
 			return sqlAtom{kind: sqlWord, text: tail[:n]}
 		case c >= '0' && c <= '9':
-			n := sqlNumericLen(tail)
+			n := sqlNumericLen(tail, l.delimiter)
 			l.offset += n
 			return sqlAtom{kind: sqlSymbol, text: tail[:n]}
 		}
@@ -109,6 +139,116 @@ func (l *sqlLexer) next() sqlAtom {
 		return sqlAtom{kind: sqlSymbol, text: tail[:1]}
 	}
 	return sqlAtom{}
+}
+
+func (l *sqlLexer) delimiterLen(tail string) int {
+	if l.customDelimiter(tail) {
+		return len(l.delimiter)
+	}
+	if l.delimiter == "" && tail[0] == ';' {
+		return 1
+	}
+	return 0
+}
+
+func (l *sqlLexer) customDelimiter(tail string) bool {
+	return l.delimiter != "" && strings.HasPrefix(tail, l.delimiter)
+}
+
+func (l *sqlLexer) clientCommand(tail string) (handled, boundary bool) {
+	if tail[0] == '\\' {
+		line := sqlLine(tail)
+		if l.mysql && !l.started && len(line) > 2 && line[1] == 'd' && isSpaceByte(line[2]) && l.setDelimiter(line[2:]) {
+			l.offset += len(line)
+			return true, true
+		}
+		n, resets := psqlCommand(line)
+		l.offset += n
+		return true, resets
+	}
+	const command = "delimiter"
+	if l.started || len(tail) <= len(command) || (tail[0] != 'd' && tail[0] != 'D') ||
+		!isSpaceByte(tail[len(command)]) || !strings.EqualFold(tail[:len(command)], command) {
+		return false, false
+	}
+	lineStart := strings.LastIndexByte(l.source[:l.offset], '\n') + 1
+	if hasNonSpace(l.source[lineStart:l.offset]) {
+		return false, false
+	}
+	line := sqlLine(tail)
+	if !l.setDelimiter(line[len(command):]) {
+		return false, false
+	}
+	l.offset += len(line)
+	return true, true
+}
+
+func (l *sqlLexer) setDelimiter(args string) bool {
+	delimiter := trimLeadingSpace(args)
+	if delimiter == "" {
+		return false
+	}
+	switch delimiter[0] {
+	case '\'', '"', '`':
+		quote := delimiter[:1]
+		end := scanQuote(delimiter, 1, quote[0], true)
+		if end < 0 {
+			return false
+		}
+		delimiter = delimiter[1 : end-1]
+		if strings.ContainsRune(delimiter, '\\') {
+			delimiter = strings.ReplaceAll(delimiter, `\`+quote, quote)
+		}
+	default:
+		if i := strings.IndexAny(delimiter, " \t"); i >= 0 {
+			delimiter = delimiter[:i]
+		}
+	}
+	if delimiter == "" {
+		return false
+	}
+	if delimiter == ";" {
+		delimiter = ""
+	}
+	l.delimiter, l.mysql = delimiter, true
+	return true
+}
+
+func psqlCommand(line string) (int, bool) {
+	reset := false
+	for i := 0; i < len(line); {
+		switch c := line[i]; c {
+		case '\\':
+			if i+1 < len(line) && line[i+1] == '\\' {
+				return i + 2, reset
+			}
+			start := i + 1
+			i = start
+			for i < len(line) && !isSpaceByte(line[i]) && !strings.ContainsRune("\\'\"`(", rune(line[i])) {
+				i++
+			}
+			switch line[start:i] {
+			case "g", "G", "gx", "gset", "gexec", "watch", "r":
+				reset = true
+			}
+		case '\'', '"', '`':
+			end := scanQuote(line, i+1, c, c == '\'')
+			if end < 0 {
+				return len(line), reset
+			}
+			i = end
+		default:
+			i++
+		}
+	}
+	return len(line), reset
+}
+
+func sqlLine(s string) string {
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 func (l *sqlLexer) comment(tail string) bool {
@@ -127,11 +267,7 @@ func (l *sqlLexer) comment(tail string) bool {
 	}
 	for _, marker := range l.entry.Markers {
 		if marker != "" && strings.HasPrefix(tail, marker) {
-			n := strings.IndexAny(tail, "\r\n")
-			if n < 0 {
-				n = len(tail)
-			}
-			l.emit(n)
+			l.emit(len(sqlLine(tail)))
 			return true
 		}
 	}
@@ -164,18 +300,37 @@ func (l *sqlLexer) quoted(tail string, escapes bool) sqlAtom {
 }
 
 func (l *sqlLexer) top() sqlAtom {
+	return l.group(false)
+}
+
+func (l *sqlLexer) group(codeOperand bool) sqlAtom {
 	a := l.next()
 	if a.symbol('(') || a.symbol('[') {
+		before, previous := sqlAtom{}, a
+		executingDepth := 0
+		if codeOperand && a.symbol('(') {
+			executingDepth = 1
+		}
 		for depth := 1; depth > 0; {
 			t := l.next()
 			switch {
-			case t.kind == sqlEOF:
+			case t.statementEnd():
 				return t
 			case t.symbol('(') || t.symbol('['):
 				depth++
 			case t.symbol(')') || t.symbol(']'):
+				if executingDepth == depth {
+					executingDepth = 0
+				}
 				depth--
+			case t.keyword("immediate") && previous.keyword("execute") && before.symbol('('):
+				executingDepth = depth
+			case t.keyword("using") && executingDepth == depth:
+				executingDepth = 0
+			case t.kind == sqlDollar && (executingDepth == depth || previous.keyword("execute") && before.symbol('(')):
+				l.scanDollar(t)
 			}
+			before, previous = previous, t
 		}
 	}
 	return a
@@ -189,14 +344,91 @@ func (l *sqlLexer) after(a sqlAtom) sqlAtom {
 }
 
 func (l *sqlLexer) finish(t sqlAtom) {
+	var context sqlValueContext
 	for !t.statementEnd() {
-		t = l.top()
+		if t.kind == sqlDollar && (context.executing || !context.expectsValue()) {
+			l.scanDollar(t)
+		}
+		context.see(t)
+		t = l.group(context.codeOperand())
 	}
 }
 
-func (l *sqlLexer) statementBody(t sqlAtom) sqlAtom {
+type sqlValueContext struct {
+	previous, before sqlAtom
+	list             bool
+	comment, setting bool
+	executing        bool
+}
+
+func (c *sqlValueContext) codeOperand() bool {
+	p := c.previous
+	return c.executing && (p.keyword("execute") || p.keyword("immediate") || p.symbol('|'))
+}
+
+func (c *sqlValueContext) expectsValue() bool {
+	if c.list {
+		return true
+	}
+	p := c.previous
+	switch p.kind {
+	case sqlSymbol:
+		if len(p.text) != 1 {
+			return false
+		}
+		return strings.ContainsRune("=<>+-*/%&|^~!", rune(p.text[0]))
+	case sqlWord:
+		switch strings.ToLower(p.text) {
+		case "return", "default", "where", "having", "and", "or", "not", "like", "ilike", "rlike", "between",
+			"escape", "limit", "offset", "when", "if", "elsif", "elseif", "while", "until", "case":
+			return true
+		case "next":
+			return c.before.keyword("return")
+		case "is":
+			return c.comment
+		case "to":
+			return c.setting || c.before.keyword("similar")
+		case "by":
+			return c.before.keyword("order") || c.before.keyword("group") || c.before.keyword("partition")
+		case "from":
+			return c.before.keyword("distinct")
+		}
+	}
+	return false
+}
+
+func (c *sqlValueContext) see(t sqlAtom) {
+	p := c.previous
+	if p.kind == sqlEOF || p.symbol(';') || p.keyword("begin") || p.keyword("atomic") ||
+		p.keyword("then") || p.keyword("else") || p.keyword("query") && c.before.keyword("return") {
+		c.comment = t.keyword("comment")
+		c.setting = t.keyword("set")
+		c.executing = c.executing || t.keyword("execute")
+		if t.keyword("raise") || t.keyword("assert") {
+			c.list = true
+		}
+	}
+	switch {
+	case t.keyword("select"), t.keyword("perform"), t.keyword("values"), t.keyword("returning"):
+		c.list = true
+	case t.keyword("from"), t.keyword("into"), t.keyword("where"), t.keyword("having"), t.keyword("group"),
+		t.keyword("order"), t.keyword("qualify"), t.keyword("union"), t.symbol(';'):
+		c.list = false
+	}
+	switch {
+	case t.keyword("using") && c.executing:
+		c.list = true
+		c.executing = false
+	case t.symbol(';'):
+		c.executing = false
+	}
+	c.before, c.previous = c.previous, t
+}
+
+func (l *sqlLexer) scanStatement(t sqlAtom) {
 	if t.keyword("do") {
-		return l.routineOptions(l.top(), true)
+		l.routineOptions(l.top(), true)
+		return
 	}
 	if t.keyword("create") {
 		t = l.top()
@@ -204,21 +436,21 @@ func (l *sqlLexer) statementBody(t sqlAtom) sqlAtom {
 			t = l.top()
 			if !t.keyword("replace") {
 				l.finish(t)
-				return sqlAtom{}
+				return
 			}
 			t = l.top()
 		}
 		if t.keyword("function") || t.keyword("procedure") {
 			for t = l.top(); !t.statementEnd() && !t.symbol('('); t = l.top() {
 			}
-			return l.routineOptions(l.after(t), false)
+			l.routineOptions(l.after(t), false)
+			return
 		}
 	}
 	l.finish(t)
-	return sqlAtom{}
 }
 
-func (l *sqlLexer) routineOptions(t sqlAtom, anonymous bool) sqlAtom {
+func (l *sqlLexer) routineOptions(t sqlAtom, anonymous bool) {
 	var body, language sqlAtom
 	for !t.statementEnd() {
 		switch {
@@ -254,15 +486,15 @@ func (l *sqlLexer) routineOptions(t sqlAtom, anonymous bool) sqlAtom {
 			}
 		case !anonymous && (t.keyword("return") || t.keyword("begin")):
 			l.finish(t)
-			return sqlAtom{}
+			return
 		default:
+			l.scanDollar(t)
 			t = l.top()
 		}
 	}
-	if language.kind == sqlEOF || language.sqlLanguage() {
-		return body
+	if !language.nonSQLImplementation() {
+		l.scanDollar(body)
 	}
-	return sqlAtom{}
 }
 
 func (l *sqlLexer) afterName(t sqlAtom) sqlAtom {
@@ -328,9 +560,12 @@ func sqlWordStart(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
 }
 
-func sqlNumericLen(s string) int {
+func sqlNumericLen(s, delimiter string) int {
 	i := 1
 	for i < len(s) {
+		if delimiter != "" && strings.HasPrefix(s[i:], delimiter) {
+			break
+		}
 		c := s[i]
 		if sqlWordByte(c) || c == '.' || (c == '+' || c == '-') && (s[i-1] == 'e' || s[i-1] == 'E') {
 			i++

@@ -133,6 +133,14 @@ for (const [path, head, tail] of [
 	await assertDecision(directives, path, { content }, authored(path, 3, routineNote));
 }
 
+for (const [path, content, row] of [
+	["mysql.sql", `DELIMITER $$\nCREATE PROCEDURE retry()\nBEGIN\n${routineNote}\n  SELECT 1;\nEND$$\nDELIMITER ;\n`, 4],
+	["psql.sql", `\\set ON_ERROR_STOP on\n\nCREATE FUNCTION retry() RETURNS void AS $$\nBEGIN\n${routineNote}\n  NULL;\nEND;\n$$ LANGUAGE plpgsql;\n`, 5],
+	["snowflake.sql", `EXECUTE IMMEDIATE $$\nBEGIN\n${routineNote}\n  RETURN 1;\nEND;\n$$;\n`, 3],
+] as const) {
+	await assertDecision(directives, path, { content }, authored(path, row, routineNote));
+}
+
 const attributeDoc = [
 	"GLOBAL_TIMEOUT = 30",
 	'"""Global fallback delay."""',

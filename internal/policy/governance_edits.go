@@ -15,7 +15,7 @@ import (
 )
 
 func governanceEditNotes(path string, raw []byte) string {
-	before, after, _ := rebuildEdit(path, raw, true, nil)
+	before, after, _ := rebuildEdit(path, raw, rebuildPreview, nil)
 	return addedGovernanceContent(before, after)
 }
 
@@ -279,6 +279,7 @@ func FileURLPath(name string) string {
 }
 
 var windowsDrivePath = regexp.MustCompile(`^[A-Za-z]:[/\\]`)
+var ompColonAlias = regexp.MustCompile(`^(?:[/\\~]|\.\.?[/\\]|[A-Za-z]:)`)
 
 func WriteTargetPath(cwd, name string) string {
 	if path := FileURLPath(name); path != "" {
@@ -289,12 +290,12 @@ func WriteTargetPath(cwd, name string) string {
 }
 
 func ompEditTargetPath(cwd, name string) string {
-	if path, ok := strings.CutPrefix(name, ":"); ok &&
-		(strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")) {
+	if path, ok := strings.CutPrefix(name, ":"); ok && ompColonAlias.MatchString(path) {
 		name = path
 	}
-	if strings.HasPrefix(name, "@/") || strings.HasPrefix(name, "@~/") || name == "@~" {
-		name = name[1:]
+	if path, ok := strings.CutPrefix(name, "@"); ok && (strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") ||
+		path == "~" || strings.HasPrefix(path, "~/") || windowsDrivePath.MatchString(path)) {
+		name = path
 	}
 	name = strings.Map(func(ch rune) rune {
 		if ch == '\u00a0' || ch >= '\u2000' && ch <= '\u200a' || ch == '\u202f' || ch == '\u205f' || ch == '\u3000' {

@@ -31,6 +31,14 @@ func rebuildPayload(t *testing.T, tool, cwd, path string, fields editFields) []b
 	return data
 }
 
+func TestOMPAtPrefixedWindowsDrive(t *testing.T) {
+	t.Setenv("WSL_DISTRO_NAME", "fixture")
+	const want = "/mnt/c/substrate-path-probe/.substrate/VERSION"
+	if got := ompEditTargetPath(t.TempDir(), `@C:\substrate-path-probe\unused\..\.substrate\VERSION`); got != want {
+		t.Fatalf("prefixed drive target: got %q, want %q", got, want)
+	}
+}
+
 func TestRebuildEdit(t *testing.T) {
 	const (
 		file  = "sample.yml"

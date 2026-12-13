@@ -21,6 +21,12 @@ const technicalMessages = [
 	"fix(hook): label the session\n\nThe extension runs the tool\nas an AI agent, so the read note names the policy.",
 ];
 
+const boundaryMessages: [string, string][] = [
+	["fix: keep retries\n\n- adjust the retry count\nCertainly! The parser now handles tabs.", "prose/chatbot-voice: opener"],
+	["fix: keep retries\n\nNotes for reviewers:\nFeel free to ask for a revision.", "prose/chatbot-voice: offer"],
+	["fix: keep retries\nAs an AI assistant, I cannot run the tests.", "prose/chatbot-voice: assistant-identity"],
+];
+
 type HookResult = { code: number | null; stdout: string; stderr: string };
 type OmpOutcome = { blocks: unknown[]; warnings: unknown[]; asks: string[] };
 
@@ -134,13 +140,18 @@ if (scenario === "markdown") {
 	async function own(i: number) {
 		await probe.runTool(probe.writeEvent(`checkpoint-${i}`, path), context, () => writeFileSync(path, `printf "pair-${i}\\n"\n`));
 	}
-	const rejected = "fix(parser)!: Certainly! The parser has a length limit.";
+	const rejected: [string, string][] = [
+		["fix(parser)!: Certainly! The parser has a length limit.", "prose/chatbot-voice: opener: Certainly!"],
+		...boundaryMessages,
+	];
 	await own(0);
-	const hook = run(["checkpoint", "--message", rejected, "--path", "target.sh"]);
-	assert(hook.code === 2 && hook.stderr.includes("prose/chatbot-voice: opener: Certainly!"), `CLI checkpoint did not refuse the CI subject: ${JSON.stringify(hook)}`);
-	const request = await probe.tools.substrate_checkpoint.execute("blocked", { message: rejected }, undefined, undefined, context);
-	const text = Array.isArray(request.content) ? request.content[0]?.text : undefined;
-	assert(request.isError === true && text === hook.stderr.trimEnd(), `checkpoint refusal differs: ${JSON.stringify({ hook, request })}`);
+	for (const [i, [message, detail]] of rejected.entries()) {
+		const hook = run(["checkpoint", "--message", message, "--path", "target.sh"]);
+		assert(hook.code === 2 && hook.stderr.includes(detail), `CLI checkpoint did not refuse ${JSON.stringify(message)}: ${JSON.stringify(hook)}`);
+		const request = await probe.tools.substrate_checkpoint.execute(`blocked-${i}`, { message }, undefined, undefined, context);
+		const text = Array.isArray(request.content) ? request.content[0]?.text : undefined;
+		assert(request.isError === true && text === hook.stderr.trimEnd(), `checkpoint refusal differs: ${JSON.stringify({ hook, request })}`);
+	}
 	for (let i = 0; i < technicalMessages.length; i++) {
 		await own(i + 1);
 		const result = await probe.tools.substrate_checkpoint.execute(`allowed-${i}`, { message: technicalMessages[i] }, undefined, undefined, context);
@@ -167,6 +178,7 @@ if (scenario === "markdown") {
 			["fix: keep retries\n\nAs an AI model, I do not have access to the logs.", "prose/chatbot-voice: assistant-identity"],
 			["fix: keep retries\n\nIf you have any questions, feel free to reach out.", "prose/chatbot-voice: offer"],
 			["fix: keep retries\n\nThe timeout, based on available information, is 30 seconds.", "prose/chatbot-voice: availability"],
+			...boundaryMessages,
 		];
 	for (const [message, detail] of messages) {
 		const input = inspect(message);

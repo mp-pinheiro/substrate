@@ -342,6 +342,11 @@ func TestTechnicalCommitMessages(t *testing.T) {
 		{"fix: keep retries\n\nWhich output was saved?\nAs an AI assistant, I cannot read the logs.", "assistant-identity"},
 		{"fix: keep retries\n\nSkip malformed entries!\nBased on available information, the parser stopped.", "availability"},
 		{"fix: keep retries\n\nPass an alternate path\n \t\nFeel free to ask for a revision.", "offer"},
+		{"fix: keep retries\n\n- adjust the retry count\nCertainly! The parser now handles tabs.", "opener"},
+		{"fix: keep retries\n\n  1. adjust the retry count\r\nCertainly! The parser now handles tabs.", "opener"},
+		{"fix: keep retries\n\nNotes for reviewers:\nFeel free to ask for a revision.", "offer"},
+		{"fix: keep retries\nAs an AI assistant, I cannot run the tests.", "assistant-identity"},
+		{"Keep retries\nAs an AI assistant, I cannot run the tests.", "assistant-identity"},
 	}
 	for _, tc := range cases {
 		got := CheckText("message", tc.text, CommitMessage, cfg)
