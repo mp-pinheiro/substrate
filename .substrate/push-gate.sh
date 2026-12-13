@@ -9,15 +9,20 @@ cd "$REPO_ROOT" || exit 2
 source "$SUBSTRATE_DIR/receipt-lib.sh"
 source "$SUBSTRATE_DIR/status.sh"
 
-if [ "$#" -gt 0 ] && substrate_kit_major_at_least_one; then
-    author_policy=$(jq -c '.codeowners_authors // false' substrate.json) || exit 2
-    if [[ $author_policy != false ]]; then
-        "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" author-policy push "$@" || exit 2
+kit_v1=false
+if substrate_kit_major_at_least_one; then
+    kit_v1=true
+    unset SUBSTRATE_DEPENDENCY_BASE SUBSTRATE_DEPENDENCY_TREE SUBSTRATE_CHECKPOINT_CANDIDATE SUBSTRATE_FILE_LIST GITHUB_EVENT_NAME GITHUB_EVENT_PATH
+    if [ "$#" -gt 0 ]; then
+        author_policy=$(jq -c '.codeowners_authors // false' substrate.json) || exit 2
+        if [[ $author_policy != false ]]; then
+            "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" author-policy push "$@" || exit 2
+        fi
     fi
 fi
 
 push_receipt_matches() {
-    if substrate_kit_major_at_least_one; then
+    if "$kit_v1"; then
         substrate-engine receipt matches >/dev/null 2>&1
         return
     fi
@@ -27,7 +32,7 @@ push_receipt_matches() {
 }
 
 record_push_receipt() {
-    if substrate_kit_major_at_least_one; then
+    if "$kit_v1"; then
         substrate-engine receipt write push "$@"
     else
         write_gate_receipt push "$@"
