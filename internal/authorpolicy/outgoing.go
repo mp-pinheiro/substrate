@@ -75,6 +75,9 @@ func (p *Policy) checkCI(ctx context.Context, root string, args []string) error 
 		}
 		return nil
 	}
+	if !zeroID(base) && !ancestorCommit(ctx, root, base, head) {
+		base = strings.Repeat("0", len(base))
+	}
 	var known []string
 	if zeroID(base) && len(args) == 3 {
 		if trunk := ciTrunkBase(ctx, root, args[2]); trunk != "" {
@@ -82,6 +85,11 @@ func (p *Policy) checkCI(ctx context.Context, root string, args []string) error 
 		}
 	}
 	return p.checkRanges(ctx, root, "", []update{{old: base, new: head}}, known)
+}
+
+func ancestorCommit(ctx context.Context, root, ancestor, commit string) bool {
+	_, err := gitOutput(ctx, root, "", "merge-base", "--is-ancestor", ancestor+"^{commit}", commit+"^{commit}")
+	return err == nil
 }
 
 func ciTrunkBase(ctx context.Context, root, updatedRef string) string {

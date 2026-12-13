@@ -201,7 +201,12 @@ printf '%s\n' 'raise SystemExit("project Python module must not run")' > "$T/pyt
 PYTHONPATH="$T/pythonpath" expect_green
 rm -- bunfig.toml untrusted-preload.js .env
 GITHUB_EVENT_NAME=pull_request expect_green
-printf '{"before":"%040d"}\n' 0 > "$GITHUB_EVENT_PATH"
+printf '{"before":"%040d","repository":{"default_branch":"main"}}\n' 0 > "$GITHUB_EVENT_PATH"
+GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
+printf '{"before":"%040d","repository":{"default_branch":"main"}}\n' 1 > "$GITHUB_EVENT_PATH"
+GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
+rewritten=$(git commit-tree "$base^{tree}" -m 'chore: rewritten tip')
+printf '{"before":"%s","repository":{"default_branch":"main"}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
 GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
 
 git commit -qm locks

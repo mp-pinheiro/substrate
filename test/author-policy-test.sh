@@ -124,7 +124,8 @@ expect block "$rejected" substrate-engine author-policy ci "$zero" "$bad" refs/h
 expect block "$rejected" substrate-engine author-policy ci "$zero" "$good"
 clean_root=$(printf 'feat: authorised initial history\n' | GIT_AUTHOR_EMAIL="$allowed" git commit-tree "$published^{tree}")
 expect pass '' substrate-engine author-policy ci "$zero" "$clean_root"
-expect block 'cannot inspect outgoing range' substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$good" refs/heads/separate
+expect pass '' substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$good" refs/heads/separate
+expect block "$rejected" substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$bad" refs/heads/separate
 expect block 'valid event base and head object IDs' substrate-engine author-policy ci malformed "$good" refs/heads/separate
 expect pass '' substrate-engine author-policy ci "$bad" "$zero" refs/heads/separate
 git symbolic-ref --delete refs/remotes/origin/HEAD

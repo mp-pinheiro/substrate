@@ -12,7 +12,7 @@ dependency_ci_base() {
             base=$(jq -er '.before | strings | select(test("^[a-f0-9]{40,64}$"))' "$event") || return 1 ;;
         *) return 1 ;;
     esac
-    if [[ "$base" =~ ^0+$ ]]; then
+    if [[ "$base" =~ ^0+$ ]] || { [ "${GITHUB_EVENT_NAME:-}" = push ] && ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; }; then
         dependency_empty_tree
     else
         printf '%s\n' "$base"
