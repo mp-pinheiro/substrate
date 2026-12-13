@@ -15,7 +15,6 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/policy"
-	"github.com/mp-pinheiro/substrate/internal/receipt"
 	"github.com/mp-pinheiro/substrate/internal/recovery"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/workspace"
@@ -32,7 +31,7 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		return code
 	}
 
-	repoRoot, err := resolveRepoRoot()
+	repoRoot, err := checkpointRoot(opts.message)
 	if err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
@@ -207,6 +206,7 @@ type checkpointOpts struct {
 
 	authorPolicy                     *authorpolicy.Policy
 	authorEmail, publicationBookmark string
+	comparisonTree                   string
 }
 
 type checkpointRed struct {
@@ -311,7 +311,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		gateArgs = append(gateArgs, "--accept-regression="+strings.Join(opts.accept, ","))
 		gateArgs = append(gateArgs, "--reason="+opts.reason)
 	}
-	dependencyEnv, err := checkpointDependencyEnv(ctx, repo, normalized)
+	dependencyEnv, err := checkpointDependencyEnv(ctx, repo, normalized, &opts.comparisonTree)
 	if err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
@@ -324,7 +324,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 
 	commitPaths := make([]string, len(normalized))
 	copy(commitPaths, normalized)
-	baseRevision, baseErr := CurrentGateRevision(ctx, repo)
+	baseRevision, baseErr := checkpointRevision(ctx, repo)
 	if baseErr != nil {
 		return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.bookmark-ambiguous", Owner: "user", Retry: "terminal", Summary: "checkpoint base revision unavailable", Details: []string{baseErr.Error()}, Next: "resolve the repository revision and rerun checkpoint"})
 	}
@@ -376,7 +376,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		}, 1)
 	}
 
-	verifyOut, err := runGate(ctx, repoRoot, nil)
+	verifyOut, err := runGate(ctx, repoRoot, dependencyEnv)
 	if err != nil {
 		logx.Out().Line("%s", verifyOut)
 		details := []string{fmt.Sprintf("commit: %s", commit), "failed phase: post-commit gate verification"}
@@ -397,14 +397,12 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 }
 
 func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir string, normalized, leftover, handoff []string, opts checkpointOpts, baselinePath string) int {
-	for _, p := range leftover {
-		if p == "substrate-baseline.json" {
-			logx.Err().Line("checkpoint blocked: substrate-baseline.json carries changes outside agent ownership — resolve it before a path-scoped checkpoint")
-			return ExitPreflight
-		}
+	if err := validateCheckpointScope(ctx, repo, leftover); err != nil {
+		logx.Err().Line("checkpoint blocked: %v", err)
+		return ExitPreflight
 	}
 
-	base, err := CurrentGateRevision(ctx, repo)
+	base, err := checkpointRevision(ctx, repo)
 	if err != nil || base == "" {
 		logx.Err().Line("checkpoint blocked: cannot resolve the checked revision")
 		return ExitPreflight
@@ -425,6 +423,7 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 		return ExitPreflight
 	}
 	defer candidate.Cleanup()
+	opts.comparisonTree = candidate.dependencyBase
 
 	gateArgs := []string{"--tighten"}
 	if len(opts.accept) > 0 {
@@ -519,8 +518,7 @@ func resolveRepoRoot() (string, error) {
 	return dir, nil
 }
 func finishCheckpoint(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir, commit, publicationBookmark string, handoff []string, opts checkpointOpts) int {
-	acceptCSV := strings.Join(opts.accept, ",")
-	receiptJSON, err := receipt.WriteWithPublicationBookmark(ctx, repoRoot, "checkpoint", commit, string(repo.Kind), opts.session, acceptCSV, publicationBookmark)
+	receiptJSON, err := writeCheckpointReceipt(ctx, repo, repoRoot, commit, publicationBookmark, opts)
 	if err != nil {
 		return emitCheckpointFailure(opts, recovery.Report{
 			Status: "incomplete", Code: "checkpoint.incomplete", Owner: "user", Retry: "terminal",
@@ -675,11 +673,11 @@ func commitGit(ctx context.Context, repoRoot, message string, paths []string) (s
 	if addErr != nil || addRes.Code != 0 {
 		return "", string(addRes.Stderr), fmt.Errorf("git could not stage the owned paths")
 	}
-	commitArgs := append([]string{"--literal-pathspecs", "commit", "--only", "-m", message, "--"}, paths...)
+	commitArgs, merging := gitCheckpointCommitArgs(ctx, repoRoot, message, paths)
 	commitRes, commitErr := xshell.RunIn(ctx, repoRoot, "git", commitArgs...)
 	output := string(commitRes.Stdout)
 	if err := xshell.ExitErr(commitRes, commitErr); err != nil {
-		_, _ = xshell.RunIn(ctx, repoRoot, "git", append([]string{"--literal-pathspecs", "reset", "--quiet", "--"}, paths...)...)
+		resetCheckpointIndex(ctx, repoRoot, paths, merging)
 		return "", output + string(commitRes.Stderr), fmt.Errorf("git commit rejected the transaction: %w", err)
 	}
 	revRes, revErr := xshell.RunIn(ctx, repoRoot, "git", "rev-parse", "HEAD")

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mp-pinheiro/substrate/internal/gate"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/receipt"
 )
@@ -369,7 +371,7 @@ func RunMaintenance(ctx context.Context, args []string) int {
 			return ExitPreflight
 		}
 
-		if _, err := receipt.Write(ctx, c.RepoRoot, "maintenance", commit, c.VCS, "", ""); err != nil {
+		if err := writeCandidateGateReceipt(ctx, c, commit); err != nil {
 			logx.Err().Line("maintenance: commit succeeded but the gate receipt write failed — push will rerun the gate: %v", err)
 		}
 	}
@@ -385,6 +387,23 @@ func RunMaintenance(ctx context.Context, args []string) int {
 
 	_ = FinishOutput(ctx)
 	return externalRC
+}
+
+func writeCandidateGateReceipt(ctx context.Context, c *Context, commit string) error {
+	if kitver.Major(c.RepoRoot) < 1 {
+		if _, err := receipt.Write(ctx, c.RepoRoot, "maintenance", commit, c.VCS, "", ""); err != nil {
+			return fmt.Errorf("%w", err)
+		}
+		return nil
+	}
+	tree, err := gate.ResolveBaseTree(ctx, c.CandidateDir, dependencyBaseRef)
+	if err != nil {
+		return fmt.Errorf("resolve the checked base tree: %w", err)
+	}
+	if _, err := receipt.WriteWithBaseTree(ctx, c.RepoRoot, "maintenance", commit, c.VCS, "", "", "", tree); err != nil {
+		return fmt.Errorf("write the gate receipt: %w", err)
+	}
+	return nil
 }
 
 func mapToJSONString(m map[string]string) string {

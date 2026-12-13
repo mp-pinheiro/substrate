@@ -59,17 +59,18 @@ guard_vendor_downgrade() {
     fi
 }
 seed_config() {
-    local profiles_json="$1" staged major docs=false entrypoints='[]'
+    local profiles_json="$1" staged version v1=false docs=false entrypoints='[]'
     repo_path_safe substrate.json "substrate configuration" || die "unsafe substrate.json destination"
-    major=$(<"$KIT_ROOT/VERSION")
-    major=${major%%.*}
-    case "$major" in ''|*[!0-9]*) major=0 ;; esac
-    if [ "$((10#$major))" -ge 1 ] && jq -e 'index("docs") != null' <<< "$profiles_json" >/dev/null; then
-        docs=true
-        [ ! -f README.md ] || entrypoints='["README.md"]'
+    version=$(<"$KIT_ROOT/VERSION")
+    if [[ $version =~ ^0*[1-9][0-9]*(\.|$) ]]; then
+        v1=true
+        if jq -e 'index("docs") != null' <<< "$profiles_json" >/dev/null; then
+            docs=true
+            [ ! -f README.md ] || entrypoints='["README.md"]'
+        fi
     fi
     staged=$(mktemp substrate.json.XXXXXX) || die "substrate.json staging failed"
-    if ! jq -n --argjson profiles "$profiles_json" --argjson docs "$docs" --argjson entrypoints "$entrypoints" '{
+    if ! jq -n --argjson profiles "$profiles_json" --argjson v1 "$v1" --argjson docs "$docs" --argjson entrypoints "$entrypoints" '{
         version: 1,
         profiles: $profiles,
         inventory: "auto",
@@ -82,7 +83,7 @@ seed_config() {
             "substrate-report.md"
         ],
         protected_paths: [],
-        comment: { allow_tags: ["SAFETY:", "WHY:", "PERF:", "HACK:"] },
+        comment: (if $v1 then { policy: "directives" } else { allow_tags: ["SAFETY:", "WHY:", "PERF:", "HACK:"] } end),
         budgets: { max_file_lines: 500 },
         duplication: { min_tokens: 35 },
         ratchet: { never_accept: [] },
@@ -417,6 +418,9 @@ install_harness_assets() {
         for source in "$KIT_ROOT"/skills/*/; do
             [ -d "$source" ] || continue
             name=$(basename "$source")
+            if [[ $name == deslop && ! $(<"$KIT_ROOT/VERSION") =~ ^0*[1-9][0-9]*([.]|$) ]]; then
+                continue
+            fi
             sync_managed_asset_dir "$source" "$root/$name" "skill $name" || rc=1
         done
         prune_managed_asset_dirs "$KIT_ROOT/skills" "$root" "skill" || rc=1

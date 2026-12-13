@@ -37,6 +37,7 @@ import {
 	SUBSTRATE_POLICY,
 	toolPath,
 } from "./substrate-quality/policy";
+import { registerReadNote } from "./substrate-quality/read-note";
 import { registerRestructureTool } from "./substrate-quality/restructure";
 import {
 	engineBaseCmd,
@@ -315,6 +316,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const prompt = scoped ? event.systemPrompt.filter((part) => !part.startsWith(`${SUBSTRATE_POLICY}\n`)) : event.systemPrompt;
 		return { systemPrompt: [...prompt, `${SUBSTRATE_POLICY}\n${ownership}${routing}${pending}`] };
 	});
+	registerReadNote(pi);
 
 	// mirrors: agent-lifecycle.sh
 	registerSessionLifecycle(pi);
@@ -472,7 +474,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			if (deadline.aborted) return "";
 			const status = result.exitCode === 0 ? "pass" : "fail";
 			writeRuntimeState(root, { lastScan: { status, at: new Date().toISOString() } });
-			const report = status === "fail" ? result.stderr.trim() : "";
+			const report = status === "fail" || (result.stderr && kitV1(root)) ? result.stderr.trim() : "";
 			return report && eligible.length > 1 ? `Checkout ${root}\n${report}` : report;
 		}));
 		const report = reports.filter(Boolean).join("\n");

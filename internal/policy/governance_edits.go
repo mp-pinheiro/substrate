@@ -1,9 +1,8 @@
 package policy
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
+	"encoding/binary"
+	"math/bits"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -13,153 +12,117 @@ import (
 	"unicode"
 )
 
-type governanceReplacement struct {
-	Old  *string `json:"old_string"`
-	New  *string `json:"new_string"`
-	All  bool    `json:"replace_all"`
-	Op   string  `json:"op"`
-	Diff string  `json:"diff"`
+func governanceEditNotes(path string, raw []byte) string {
+	before, after, _ := rebuildEdit(path, raw, true)
+	return addedGovernanceContent(before, after)
 }
 
-func governanceEditNotes(path string, raw []byte) string {
-	var event struct {
-		Tool  string `json:"tool_name"`
-		Cwd   string `json:"cwd"`
-		Input struct {
-			governanceReplacement
-			Content  *string                 `json:"content"`
-			Edits    []governanceReplacement `json:"edits"`
-			Patch    string                  `json:"input"`
-			AltPatch string                  `json:"_input"`
-		} `json:"tool_input"`
+type rebuildSection struct {
+	op, source, moveTo, tag string
+	body                    []string
+}
+
+func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool) (string, bool) {
+	patch = strings.ReplaceAll(patch, "\r\n", "\n")
+	if !preview {
+		patch = strings.Trim(patch, "\n")
+		first, _, _ := strings.Cut(patch, "\n")
+		last := patch[strings.LastIndexByte(patch, '\n')+1:]
+		if strings.TrimSpace(first) != "*** Begin Patch" || strings.TrimSpace(last) != "*** End Patch" {
+			return file.text, false
+		}
 	}
-	if json.Unmarshal(raw, &event) != nil {
-		return ""
+	section, destination, ok := selectRebuildSection(path, cwd, strings.Split(patch, "\n"), preview)
+	if !ok {
+		return file.text, false
 	}
-	in := event.Input
-	switch event.Tool {
-	case "Write", "write":
-		if in.Content == nil {
-			return ""
+	target := file
+	if section.moveTo != "" {
+		if preview && !destination {
+			return "", true
 		}
-		if before, ok := governanceFile(path); ok {
-			return addedGovernanceContent(before, *in.Content)
-		}
-	case "Edit", "edit", "MultiEdit":
-		edits := in.Edits
-		if in.Old != nil && in.New != nil {
-			edits = []governanceReplacement{in.governanceReplacement}
-		}
-		patch := in.Patch
-		if patch == "" {
-			patch = in.AltPatch
-		}
-		if len(edits) == 0 && patch == "" {
-			return ""
-		}
-		before, ok := governanceFile(path)
-		if !ok {
-			return ""
-		}
-		after := before
-		for _, edit := range edits {
-			switch {
-			case edit.Old != nil && edit.New != nil:
-				n := 1
-				if edit.All {
-					n = -1
-				}
-				old, newText := *edit.Old, *edit.New
-				if old == "" && after != "" {
-					continue
-				}
-				if !strings.Contains(after, old) && strings.Contains(after, "\r\n") && strings.Contains(old, "\n") {
-					normalized := strings.ReplaceAll(after, "\r\n", "\n")
-					old = strings.ReplaceAll(old, "\r\n", "\n")
-					if strings.Contains(normalized, old) {
-						after = normalized
-						newText = strings.ReplaceAll(newText, "\r\n", "\n")
-					}
-				}
-				after = strings.Replace(after, old, newText, n)
-			case edit.Op == "create":
-				after = edit.Diff
-			case edit.Op == "delete":
-				after = ""
-			case edit.Diff != "":
-				after = governanceLineDiff(after, edit.Diff)
+		if destination {
+			source := resolveRebuildPath(cwd, section.source)
+			if source == "" || !preview && file.exists {
+				return file.text, false
+			}
+			target, ok = readRebuildFile(source)
+			if !ok || !preview && (!target.exists || !target.rebuildable()) {
+				return file.text, false
 			}
 		}
-		if patch != "" {
-			after = governancePatch(path, event.Cwd, after, patch)
+		if !preview {
+			if section.op == "update" && !strings.HasPrefix(section.body[0], "*** Move to: ") {
+				return file.text, false
+			}
+			prefix := "MV "
+			if section.op == "update" {
+				prefix = "*** Move to: "
+			}
+			for i, line := range section.body {
+				if strings.HasPrefix(line, prefix) {
+					section.body = slices.Delete(section.body, i, i+1)
+					break
+				}
+			}
 		}
-		return addedGovernanceContent(before, after)
 	}
-	return ""
-}
-
-func governanceFile(path string) (string, bool) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", errors.Is(err, os.ErrNotExist)
-	}
-	if !info.Mode().IsRegular() {
-		return "", false
-	}
-	body, err := os.ReadFile(path)
-	return string(body), err == nil
-}
-
-type governanceSection struct {
-	op, source, moveTo string
-	body               []string
-}
-
-func governancePatch(path, cwd, before, patch string) string {
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
-	section, destination, ok := selectGovernanceSection(path, cwd, lines)
-	if !ok {
-		return before
-	}
-	if section.moveTo != "" {
-		if !destination {
-			return ""
-		}
-		source := resolveGovernancePath(cwd, section.source)
-		if source == "" {
-			return before
-		}
-		text, ok := governanceFile(source)
-		if !ok {
-			return before
-		}
-		before = text
-	}
+	var after string
 	switch section.op {
 	case "hashline":
-		return governanceHashline(before, section.body)
-	case "add":
-		var added []string
-		for _, line := range section.body {
-			if text, ok := strings.CutPrefix(line, "+"); ok {
-				added = append(added, text)
+		if !preview {
+			tag, _ := strconv.ParseUint(section.tag, 16, 16)
+			if !target.exists || uint16(tag) != hashlineSnapshotTag(target.text) {
+				return file.text, false
 			}
 		}
-		return strings.Join(added, "\n")
+		if len(section.body) == 0 && section.moveTo != "" && !preview {
+			after, ok = target.text, true
+		} else {
+			after, ok = rebuildHashline(target.text, section.body, preview)
+		}
+	case "add":
+		if !preview && target.exists {
+			return file.text, false
+		}
+		var added []string
+		for _, line := range section.body {
+			if text, cut := strings.CutPrefix(line, "+"); cut {
+				added = append(added, text)
+			} else if !preview && strings.TrimSpace(line) != "" {
+				return file.text, false
+			}
+		}
+		after = strings.Join(added, "\n")
+		if !preview {
+			after = patchCreateText(after)
+		}
 	case "update":
-		return governanceLineDiff(before, strings.Join(section.body, "\n"))
+		if !preview && !target.exists {
+			return file.text, false
+		}
+		if len(section.body) == 0 && section.moveTo != "" && !preview {
+			after, ok = target.text, true
+		} else {
+			after, ok = rebuildLineDiff(target.text, strings.Join(section.body, "\n"), true, preview)
+		}
 	case "delete":
-		return ""
+		if !preview && (!target.exists || strings.TrimSpace(strings.Join(section.body, "\n")) != "") {
+			return file.text, false
+		}
 	}
-	return before
+	if section.moveTo != "" && !destination && !preview {
+		return "", ok
+	}
+	return after, ok
 }
 
-func selectGovernanceSection(path, cwd string, lines []string) (governanceSection, bool, bool) {
-	var selected governanceSection
+func selectRebuildSection(path, cwd string, lines []string, preview bool) (rebuildSection, bool, bool) {
+	var selected rebuildSection
 	var destination, unique bool
-	best := governanceNoPathMatch
+	best := noRebuildPathMatch
 	for i := 0; i < len(lines); {
-		op, name := governancePatchHeader(lines[i])
+		op, name, tag := rebuildPatchHeader(lines[i])
 		i++
 		if op == "end" {
 			break
@@ -167,7 +130,7 @@ func selectGovernanceSection(path, cwd string, lines []string) (governanceSectio
 		if op == "" {
 			continue
 		}
-		section := governanceSection{op: op, source: cleanGovernancePath(name)}
+		section := rebuildSection{op: op, source: cleanRebuildPath(name), tag: tag}
 		start := i
 		movePrefix := ""
 		switch op {
@@ -177,22 +140,25 @@ func selectGovernanceSection(path, cwd string, lines []string) (governanceSectio
 			movePrefix = "*** Move to: "
 		}
 		for ; i < len(lines); i++ {
-			if next, _ := governancePatchHeader(lines[i]); next != "" {
+			if next, _, _ := rebuildPatchHeader(lines[i]); next != "" {
 				break
 			}
 			if movePrefix != "" {
 				if dest, ok := strings.CutPrefix(lines[i], movePrefix); ok {
-					section.moveTo = cleanGovernancePath(dest)
+					if !preview && section.moveTo != "" {
+						return rebuildSection{}, false, false
+					}
+					section.moveTo = cleanRebuildPath(dest)
 				}
 			}
 		}
 		section.body = lines[start:i]
 		for idx, name := range [2]string{section.source, section.moveTo} {
-			rank := governancePathMatch(path, cwd, name)
+			rank := rebuildPathMatch(path, cwd, name, preview)
 			switch {
 			case rank > best:
 				selected, destination, unique, best = section, idx == 1, true, rank
-			case rank != governanceNoPathMatch && rank == best:
+			case rank != noRebuildPathMatch && rank == best:
 				unique = false
 			}
 		}
@@ -200,27 +166,27 @@ func selectGovernanceSection(path, cwd string, lines []string) (governanceSectio
 	return selected, destination, unique
 }
 
-var governanceHashlineHeader = regexp.MustCompile(`^\[(.*)#[0-9A-Fa-f]{4}\]$`)
+var rebuildHashlineHeader = regexp.MustCompile(`^\[(.*)#([0-9A-Fa-f]{4})\]$`)
 
-func governancePatchHeader(line string) (string, string) {
+func rebuildPatchHeader(line string) (string, string, string) {
 	line = strings.TrimRightFunc(line, unicode.IsSpace)
 	if line == "*** End Patch" {
-		return "end", ""
+		return "end", "", ""
 	}
-	if match := governanceHashlineHeader.FindStringSubmatch(line); match != nil {
-		return "hashline", match[1]
+	if match := rebuildHashlineHeader.FindStringSubmatch(line); match != nil {
+		return "hashline", match[1], match[2]
 	}
 	for _, entry := range [...]struct{ prefix, op string }{
 		{"*** Add File: ", "add"}, {"*** Update File: ", "update"}, {"*** Delete File: ", "delete"},
 	} {
 		if name, ok := strings.CutPrefix(line, entry.prefix); ok {
-			return entry.op, name
+			return entry.op, name, ""
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
-func cleanGovernancePath(name string) string {
+func cleanRebuildPath(name string) string {
 	name = strings.TrimSpace(name)
 	if n := len(name); n > 1 && (name[0] == '\'' || name[0] == '"') && name[n-1] == name[0] {
 		name = name[1 : n-1]
@@ -231,9 +197,9 @@ func cleanGovernancePath(name string) string {
 	return filepath.Clean(name)
 }
 
-func resolveGovernancePath(cwd, name string) string {
+func resolveRebuildPath(cwd, name string) string {
 	if filepath.IsAbs(name) {
-		return name
+		return filepath.Clean(name)
 	}
 	if name != "" && filepath.IsAbs(cwd) {
 		return filepath.Join(cwd, name)
@@ -242,48 +208,151 @@ func resolveGovernancePath(cwd, name string) string {
 }
 
 const (
-	governanceNoPathMatch = iota
-	governanceSuffixPathMatch
-	governanceExactPathMatch
+	noRebuildPathMatch = iota
+	suffixRebuildPathMatch
+	exactRebuildPathMatch
 )
 
-func governancePathMatch(path, cwd, name string) int {
+func rebuildPathMatch(path, cwd, name string, preview bool) int {
 	switch {
 	case name == "":
-		return governanceNoPathMatch
-	case resolveGovernancePath(cwd, name) == path:
-		return governanceExactPathMatch
-	case !filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name):
-		return governanceSuffixPathMatch
+		return noRebuildPathMatch
+	case resolveRebuildPath(cwd, name) == path:
+		return exactRebuildPathMatch
+	case preview && !filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name):
+		return suffixRebuildPathMatch
 	default:
-		return governanceNoPathMatch
+		return noRebuildPathMatch
 	}
 }
 
-func governanceLineDiff(before, diff string) string {
-	text := strings.Split(strings.ReplaceAll(before, "\r\n", "\n"), "\n")
-	var old, newLines []string
-	offset := 0
-	apply := func() {
-		if len(old) == 0 && len(newLines) == 0 {
-			return
+var (
+	numberedPatchHunk = regexp.MustCompile(`^@@\s+-([0-9]+)(?:,[0-9]+)?\s+\+[0-9]+(?:,[0-9]+)?\s+@@(?:\s+(.*))?$`)
+	lineHintPatchHunk = regexp.MustCompile(`^lines?\s+([0-9]+)(?:-[0-9]+)?(?:\s+@@)?$`)
+)
+
+func rebuildLineDiff(before, diff string, applyPatch, preview bool) (string, bool) {
+	diff = strings.ReplaceAll(diff, "\r\n", "\n")
+	source := strings.ReplaceAll(before, "\r\n", "\n")
+	trailing := strings.HasSuffix(source, "\n")
+	if !preview {
+		source = strings.TrimSuffix(source, "\n")
+		diff = strings.Trim(diff, "\n")
+		if diff == "" {
+			return before, false
 		}
-		for i := offset; i+len(old) <= len(text); i++ {
-			if slices.Equal(text[i:i+len(old)], old) {
-				text = slices.Replace(text, i, i+len(old), newLines...)
-				offset = i + len(newLines)
-				break
+	}
+	var text []string
+	if preview || before != "" {
+		text = strings.Split(source, "\n")
+	}
+	var old, newLines, anchors []string
+	offset, delta, hint, applied := 0, 0, 0, 0
+	eof := false
+	apply := func() bool {
+		if len(old) == 0 && len(newLines) == 0 {
+			return true
+		}
+		at := offset
+		if hint != 0 {
+			if hint-1 > len(text)-delta {
+				return false
+			}
+			at = max(at, hint-1+delta)
+		}
+		for _, anchor := range anchors {
+			if at > len(text) {
+				return false
+			}
+			i := slices.Index(text[at:], anchor)
+			if i < 0 || !applyPatch && slices.Contains(text[at+i+1:], anchor) {
+				return false
+			}
+			at += i + 1
+		}
+		end := len(text) - len(old)
+		if !applyPatch && len(anchors) != 0 && len(old) != 0 && at > offset && old[0] == anchors[len(anchors)-1] {
+			at--
+		}
+		if !preview && eof && len(old) != 0 {
+			if end < at {
+				return false
+			}
+			at = end
+		}
+		if !preview && len(old) == 0 && hint == 0 && len(anchors) == 0 {
+			at = end
+			if !applyPatch && end > 0 && text[end-1] == "" {
+				at--
+			}
+			if at < offset {
+				return false
 			}
 		}
-		old, newLines = old[:0], newLines[:0]
+		found := -1
+		for i := at; i <= end; i++ {
+			if slices.Equal(text[i:i+len(old)], old) {
+				if found >= 0 {
+					return false
+				}
+				found = i
+				if preview || applyPatch || len(old) == 0 || hint != 0 && found == at {
+					break
+				}
+			}
+		}
+		if found >= 0 {
+			text = slices.Replace(text, found, found+len(old), newLines...)
+			offset = found + len(newLines)
+			delta += len(newLines) - len(old)
+			applied++
+		}
+		old, newLines, anchors = old[:0], newLines[:0], anchors[:0]
+		hint, eof = 0, false
+		return preview || found >= 0
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+	lines := strings.Split(diff, "\n")
+	for i, line := range lines {
 		if line == "" {
+			if preview || i+1 < len(lines) && strings.HasPrefix(lines[i+1], "@@") {
+				continue
+			}
+			line = " "
+		}
+		if !preview && (strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "index ")) {
 			continue
 		}
 		switch line[0] {
 		case '@':
-			apply()
+			if !strings.HasPrefix(line, "@@") && !preview || !apply() {
+				return before, false
+			}
+			if !preview {
+				header := strings.TrimSpace(line[2:])
+				if m := numberedPatchHunk.FindStringSubmatch(line); m != nil {
+					hint, _ = strconv.Atoi(m[1])
+					if hint < 1 {
+						return before, false
+					}
+					if m[2] != "" {
+						anchors = append(anchors, m[2])
+					}
+				} else if m := lineHintPatchHunk.FindStringSubmatch(header); m != nil {
+					hint, _ = strconv.Atoi(m[1])
+					if hint < 1 {
+						return before, false
+					}
+				} else {
+					switch header {
+					case "", "@@":
+					case "top of file", "start of file", "beginning of file":
+						hint = 1
+					default:
+						anchors = append(anchors, header)
+					}
+				}
+			}
 		case ' ':
 			old = append(old, line[1:])
 			newLines = append(newLines, line[1:])
@@ -291,102 +360,243 @@ func governanceLineDiff(before, diff string) string {
 			old = append(old, line[1:])
 		case '+':
 			newLines = append(newLines, line[1:])
+		default:
+			if !preview {
+				if strings.TrimRightFunc(line, unicode.IsSpace) != "*** End of File" {
+					old = append(old, line)
+					newLines = append(newLines, line)
+					continue
+				}
+				if len(old) == 0 && len(newLines) == 0 {
+					return before, false
+				}
+				eof = true
+				if !apply() {
+					return before, false
+				}
+			}
 		}
 	}
-	apply()
-	return strings.Join(text, "\n")
+	if !apply() || !preview && applied == 0 {
+		return before, false
+	}
+	after := strings.Join(text, "\n")
+	if !preview && trailing && (len(text) != 0 || !applyPatch) {
+		after += "\n"
+	}
+	return after, true
 }
 
-type governanceLineEdit struct {
+type rebuildLineEdit struct {
 	start int
 	end   int
+	order int
 	lines []string
 }
 
-var governanceHashlineOp = regexp.MustCompile(`^(PUT|CUT) ([<>]?)(\$|[0-9]+)(?:\.=(\d+)|(\*))?(?::|(?: @([\w-]+))?)$`)
+var rebuildHashlineOp = regexp.MustCompile(`^(PUT|CUT) ([<>]?)(\$|[0-9]+)(?:\.=(\d+)|(\*))?(?::|(?: @([\w-]+))?)$`)
 
-func governanceHashline(before string, body []string) string {
+func rebuildHashline(before string, body []string, preview bool) (string, bool) {
 	var original []string
+	trailing := strings.HasSuffix(before, "\n")
 	if before != "" {
 		original = strings.Split(strings.TrimSuffix(strings.ReplaceAll(before, "\r\n", "\n"), "\n"), "\n")
 	}
-	var edits []governanceLineEdit
+	var edits []rebuildLineEdit
 	var registers map[string][]string
-	for i, line := range body {
+	var pendingAnonymous int
+	for i := 0; i < len(body); i++ {
+		line := body[i]
 		if strings.TrimRightFunc(line, unicode.IsSpace) == "REM" {
-			return ""
+			if !preview && strings.TrimSpace(strings.Join(body[i+1:], "\n")) != "" {
+				return before, false
+			}
+			return "", true
 		}
-		match := governanceHashlineOp.FindStringSubmatch(line)
-		if match == nil {
-			continue
-		}
-		n, _ := strconv.Atoi(match[3])
-		if match[3] == "$" {
-			if match[1] != "PUT" || match[2] != ">" || match[4] != "" || match[5] != "" {
+		if !preview {
+			line = strings.TrimRightFunc(line, unicode.IsSpace)
+			if line == "" {
 				continue
 			}
-			n = len(original)
-		} else if n < 1 || n > len(original) {
+		}
+		match := rebuildHashlineOp.FindStringSubmatch(line)
+		if match == nil {
+			if !preview {
+				return before, false
+			}
 			continue
 		}
-		start, end := n-1, n
-		if match[4] != "" {
-			end, _ = strconv.Atoi(match[4])
-		} else if match[5] != "" {
-			end = governanceHeadingEnd(original, start)
+		colon, gap := strings.HasSuffix(line, ":"), match[2] != ""
+		if !preview && (match[5] != "" ||
+			match[1] == "CUT" && (gap || colon || match[4] == "") ||
+			match[1] == "PUT" && (gap == (match[4] != "") || !gap && !colon && match[6] == "")) {
+			return before, false
 		}
-		if end < n || end > len(original) {
+		n, _ := strconv.Atoi(match[3])
+		start, end, order := n-1, n, 1
+		switch {
+		case match[3] == "$" && match[1] == "PUT" && match[2] == ">" && match[4] == "" && match[5] == "":
+			start, end, order = len(original), len(original), 2
+		case !preview && n == 1 && match[2] == "<" && len(original) == 0:
+			start, end = 0, 0
+		case n < 1 || n > len(original):
+			if !preview {
+				return before, false
+			}
 			continue
-		}
-		switch match[2] {
-		case "<":
-			end = start
-		case ">":
-			start = end
+		default:
+			if match[4] != "" {
+				end, _ = strconv.Atoi(match[4])
+			} else if match[5] != "" {
+				end = governanceHeadingEnd(original, start)
+			}
+			if end < n || end > len(original) {
+				if !preview {
+					return before, false
+				}
+				continue
+			}
+			switch match[2] {
+			case "<":
+				end = start
+			case ">":
+				start, order = end, 0
+			}
 		}
 		var replacement []string
-		if match[1] == "PUT" && strings.HasSuffix(line, ":") {
-			for _, row := range body[i+1:] {
-				text, ok := strings.CutPrefix(row, "+")
+		if match[1] == "PUT" && colon {
+			for i+1 < len(body) {
+				text, ok := strings.CutPrefix(body[i+1], "+")
 				if !ok {
 					break
 				}
 				replacement = append(replacement, text)
+				i++
+			}
+			if !preview && len(replacement) == 0 {
+				return before, false
 			}
 		} else if match[1] == "CUT" {
 			if registers == nil {
 				registers = make(map[string][]string)
 			}
 			registers[match[6]] = original[start:end]
+			if match[6] == "" {
+				pendingAnonymous++
+			}
 		} else {
-			replacement = registers[match[6]]
+			var found bool
+			replacement, found = registers[match[6]]
+			if !preview {
+				if !found || match[6] == "" && pendingAnonymous > 1 {
+					return before, false
+				}
+				if match[6] == "" {
+					pendingAnonymous = 0
+				}
+			}
 		}
-		edits = append(edits, governanceLineEdit{start, end, replacement})
+		edits = append(edits, rebuildLineEdit{start, end, order, replacement})
+	}
+	if !preview && len(edits) == 0 {
+		return before, false
 	}
 	sort.SliceStable(edits, func(i, j int) bool {
-		if edits[i].start == edits[j].start {
-			return edits[i].end < edits[j].end
+		a, b := edits[i], edits[j]
+		if a.start != b.start {
+			return a.start < b.start
 		}
-		return edits[i].start < edits[j].start
+		if a.end != b.end {
+			return a.end < b.end
+		}
+		return !preview && a.order < b.order
 	})
 	offset := 0
 	var out strings.Builder
-	for _, edit := range edits {
-		if edit.start < offset {
-			continue
-		}
-		for _, lines := range [2][]string{original[offset:edit.start], edit.lines} {
-			for _, line := range lines {
-				out.WriteString(line)
+	var wroteLine bool
+	writeLines := func(lines []string) {
+		for _, line := range lines {
+			if wroteLine {
 				out.WriteByte('\n')
 			}
+			out.WriteString(line)
+			wroteLine = true
 		}
+	}
+	for _, edit := range edits {
+		if edit.start < offset {
+			if !preview {
+				return before, false
+			}
+			continue
+		}
+		writeLines(original[offset:edit.start])
+		writeLines(edit.lines)
 		offset = edit.end
 	}
-	for _, line := range original[offset:] {
-		out.WriteString(line)
+	writeLines(original[offset:])
+	if wroteLine && (trailing || preview) {
 		out.WriteByte('\n')
 	}
+	return out.String(), true
+}
+
+func hashlineSnapshotTag(text string) uint16 {
+	const (
+		p1 uint32 = 2654435761
+		p2 uint32 = 2246822519
+		p3 uint32 = 3266489917
+		p4 uint32 = 668265263
+		p5 uint32 = 374761393
+	)
+	text = hashlineNormalizedText(text)
+	input := text
+	word := func(s string) uint32 {
+		return binary.LittleEndian.Uint32([]byte(s[:4]))
+	}
+	h := p5
+	if len(input) >= 16 {
+		v1, v2, v3, v4 := p1, p2, uint32(0), uint32(0)
+		v1 += p2
+		v4 -= p1
+		for len(input) >= 16 {
+			v1 = bits.RotateLeft32(v1+word(input)*p2, 13) * p1
+			v2 = bits.RotateLeft32(v2+word(input[4:])*p2, 13) * p1
+			v3 = bits.RotateLeft32(v3+word(input[8:])*p2, 13) * p1
+			v4 = bits.RotateLeft32(v4+word(input[12:])*p2, 13) * p1
+			input = input[16:]
+		}
+		h = bits.RotateLeft32(v1, 1) + bits.RotateLeft32(v2, 7) + bits.RotateLeft32(v3, 12) + bits.RotateLeft32(v4, 18)
+	}
+	h += uint32(len(text))
+	for len(input) >= 4 {
+		h = bits.RotateLeft32(h+word(input)*p3, 17) * p4
+		input = input[4:]
+	}
+	for i := range len(input) {
+		h = bits.RotateLeft32(h+uint32(input[i])*p5, 11) * p1
+	}
+	h = (h ^ (h >> 15)) * p2
+	h = (h ^ (h >> 13)) * p3
+	return uint16(h ^ (h >> 16))
+}
+
+func hashlineNormalizedText(text string) string {
+	var out strings.Builder
+	start := 0
+	for at := 0; at < len(text); {
+		line, _, _ := strings.Cut(text[at:], "\n")
+		last := len(strings.TrimRight(line, " \t\r"))
+		if last < len(line) {
+			out.WriteString(text[start : at+last])
+			start = at + len(line)
+		}
+		at += len(line) + 1
+	}
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
 	return out.String()
 }
 

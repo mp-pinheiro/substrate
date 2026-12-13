@@ -39,7 +39,10 @@ func hasAlnum(s string) bool {
 }
 
 func splitBashLines(content []byte) []string {
-	s := string(content)
+	return splitSourceLines(string(content))
+}
+
+func splitSourceLines(s string) []string {
 	if s == "" {
 		return nil
 	}

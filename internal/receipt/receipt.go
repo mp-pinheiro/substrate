@@ -82,6 +82,14 @@ func Write(ctx context.Context, repoRoot, source, commit, vcsName, session, acce
 }
 
 func WriteWithPublicationBookmark(ctx context.Context, repoRoot, source, commit, vcsName, session, accepted, publicationBookmark string) (string, error) {
+	return writeWithBaseTree(ctx, repoRoot, source, commit, vcsName, session, accepted, publicationBookmark, nil)
+}
+
+func WriteWithBaseTree(ctx context.Context, repoRoot, source, commit, vcsName, session, accepted, publicationBookmark, baseTree string) (string, error) {
+	return writeWithBaseTree(ctx, repoRoot, source, commit, vcsName, session, accepted, publicationBookmark, &baseTree)
+}
+
+func writeWithBaseTree(ctx context.Context, repoRoot, source, commit, vcsName, session, accepted, publicationBookmark string, checkedBase *string) (string, error) {
 	repo, err := detectBackend(repoRoot)
 	if err != nil {
 		return "", err
@@ -99,7 +107,7 @@ func WriteWithPublicationBookmark(ctx context.Context, repoRoot, source, commit,
 		fp       canonjson.Value
 		reusable bool
 	)
-	if state, buildErr := BuildState(ctx, repoRoot); buildErr == nil {
+	if state, buildErr := buildState(ctx, repoRoot, checkedBase); buildErr == nil {
 		fingerprint, fpErr := Fingerprint(state)
 		if fpErr != nil {
 			return "", fmt.Errorf("receipt: compute fingerprint: %w", fpErr)

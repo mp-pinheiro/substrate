@@ -146,6 +146,26 @@ report_markers() {
     awk -F'\t' '$1 == "unused" { printf "- `%s` `%s`\n", $2, $3 }' <<< "$rows"
 }
 
+report_comment_debt() {
+    local rows
+    "$report_v1" || return 0
+    printf '\n## Comment and prose debt\n\n'
+    if ! rows=$("${SUBSTRATE_ENGINE_BIN:-substrate-engine}" comments --summary); then
+        printf 'The debt scan failed.\n'
+    elif [ -z "$rows" ]; then
+        printf 'No comment or prose findings were found.\n'
+    else
+        printf '| Rule | Mode | Count |\n'
+        printf '| --- | --- | ---: |\n'
+        awk -F'\t' 'NF == 3 { printf "| `%s` | %s | %d |\n", $1, $2, $3 }' <<< "$rows"
+        printf '\n| File | Count |\n'
+        printf '| --- | ---: |\n'
+        awk -F'\t' 'NF == 2' <<< "$rows" | LC_ALL=C sort -t $'\t' -k2,2nr -k1,1 \
+            | awk -F'\t' 'NR <= 10 { gsub(/[|]/, "\\\\|", $1); printf "| `%s` | %d |\n", $1, $2 }'
+    fi
+    printf '\nRun `substrate comments` to list findings and their locations.\n'
+}
+
 run_report() {
     local generated="${1:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     printf '# Substrate maintenance report\n\n'
@@ -157,6 +177,7 @@ run_report() {
     report_ratchet
     report_raised_ceilings
     report_markers
+    report_comment_debt
     report_advisory complexity
     if "$report_v1" && jq -e '.profiles | index("docs") != null' substrate.json >/dev/null; then
         report_advisory docs

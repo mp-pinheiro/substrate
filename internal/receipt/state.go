@@ -8,6 +8,8 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/gate"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -78,6 +80,10 @@ func refuse(reason RefusalReason) error {
 // BuildState reproduces gate_state_json (C13): bash's three refusals plus
 // B5's jj-unresolvable refusal, evaluated in order, then the six hashers.
 func BuildState(ctx context.Context, repoRoot string) (*State, error) {
+	return buildState(ctx, repoRoot, nil)
+}
+
+func buildState(ctx context.Context, repoRoot string, checkedBase *string) (*State, error) {
 	if os.Getenv("SUBSTRATE_FILE_LIST") != "" {
 		return nil, refuse(ReasonFileListScoped)
 	}
@@ -114,6 +120,22 @@ func BuildState(ctx context.Context, repoRoot string) (*State, error) {
 		return nil, fmt.Errorf("receipt: probe revision: %s", revErrText)
 	}
 
+	slopBase := ""
+	if kitver.Major(repoRoot) >= 1 {
+		if checkedBase != nil {
+			slopBase = *checkedBase
+		} else {
+			base, err := gate.ResolveBase(ctx, repoRoot)
+			if err != nil {
+				return nil, fmt.Errorf("receipt: resolve slop comparison base: %w", err)
+			}
+			slopBase = base.Tree
+		}
+		if slopBase == "" {
+			slopBase = "none"
+		}
+	}
+
 	refsHash, err := computeRefsHash(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -134,7 +156,7 @@ func BuildState(ctx context.Context, repoRoot string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	externalHash, err := computeExternalHash()
+	externalHash, err := computeExternalHash(slopBase)
 	if err != nil {
 		return nil, err
 	}

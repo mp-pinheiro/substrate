@@ -9,6 +9,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/advisory"
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 	"github.com/mp-pinheiro/substrate/internal/baselinemerge"
+	"github.com/mp-pinheiro/substrate/internal/debt"
 	"github.com/mp-pinheiro/substrate/internal/enginepin"
 	"github.com/mp-pinheiro/substrate/internal/engineselect"
 	"github.com/mp-pinheiro/substrate/internal/gate"
@@ -69,6 +70,12 @@ func Run(args []string, version string) int {
 	case "markers":
 		if err := gate.RunMarkers(context.Background(), os.Stdout); err != nil {
 			return fail(err)
+		}
+		return 0
+	case "comments":
+		if err := debt.Run(context.Background(), os.Stdout, args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "substrate-engine: %v\n", err)
+			return 2
 		}
 		return 0
 	case "checkpoint":
@@ -136,7 +143,7 @@ func Run(args []string, version string) int {
 		}
 		return rc
 	case "capabilities":
-		caps := []string{"advisory", "author-policy", "baseline", "capabilities", "checkpoint", "gate", "gitleaks-deep-key", "hook", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version", "workspace"}
+		caps := []string{"advisory", "author-policy", "baseline", "capabilities", "checkpoint", "comments", "gate", "gitleaks-deep-key", "hook", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version", "workspace"}
 		sort.Strings(caps)
 		for _, c := range caps {
 			if _, err := fmt.Fprintf(os.Stdout, "%s\n", c); err != nil {

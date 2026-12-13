@@ -117,7 +117,11 @@ func vcsInventory(repoRoot, root string) ([]byte, error) {
 	case "jj":
 		cmd = exec.Command("jj", "file", "list", "-T", "path ++ \"\\0\"")
 	case "git":
-		cmd = exec.Command("git", "ls-files", "-z")
+		if root != "" && os.Getenv("SUBSTRATE_CHECKPOINT_CANDIDATE") == "1" {
+			cmd = exec.Command("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+		} else {
+			cmd = exec.Command("git", "ls-files", "-z")
+		}
 	default:
 		return nil, fmt.Errorf("inventory: unknown inventory mode: %s", mode)
 	}

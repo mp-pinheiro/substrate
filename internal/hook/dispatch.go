@@ -99,7 +99,7 @@ func payloadCheckout(ctx context.Context, name, processRoot string, payload hook
 		dir = checkout.Canonical(dir)
 		info, err := os.Stat(filepath.Join(dir, kitVersionPath))
 		hasVersion := err == nil && !info.IsDir()
-		if hasVersion && kitver.Major(dir) >= 1 {
+		if hasVersion && (name == "read-note" || kitver.Major(dir) >= 1) {
 			return dir
 		}
 		if name == "changed-files-scan" && (!hasVersion || dir != processRoot) && hasCommittedCheckoutKit(ctx, dir) {
@@ -139,7 +139,9 @@ func hookReadsPayload(name string, args []string) bool {
 				return true
 			}
 		}
-	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push", "changed-files-scan":
+	case "changed-files-scan":
+		return len(args) != 1 || args[0] != "--index"
+	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push", "read-note":
 		return true
 	}
 	return false
@@ -157,7 +159,7 @@ func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) 
 	case "agent-lifecycle":
 		return dispatchLifecycle(ctx, e, args, payload.data)
 	case "protect-paths":
-		return dispatchProtectPaths(e, payload)
+		return dispatchProtectPaths(ctx, e, payload)
 	// check-hard is internal-only: the OMP stop hook uses it to distinguish
 	// permanent name-governed paths from fixable protect-paths failures.
 	case "check-hard":
@@ -171,7 +173,15 @@ func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) 
 	case "gate-before-push":
 		return dispatchGateBeforePush(ctx, e, payload)
 	case "changed-files-scan":
+		if len(args) == 1 && args[0] == "--index" {
+			if code, handled := dispatchIndexScan(ctx, e); handled {
+				return code
+			}
+		}
 		return dispatchChangedFilesScan(ctx, e, payload)
+	case "read-note":
+		writeResult(readNote(ctx, e, payload), nil)
+		return 0
 	case "comment-ratchet":
 		return dispatchCommentRatchet(ctx, e, args)
 	default:

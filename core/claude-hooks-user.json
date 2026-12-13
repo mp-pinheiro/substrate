@@ -54,6 +54,15 @@
             "command": "bash \"$HOME/.claude/hooks/substrate-launch.sh\" changed-files-scan.sh"
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/substrate-launch.sh\" read-note.sh"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

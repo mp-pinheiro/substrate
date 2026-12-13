@@ -54,7 +54,7 @@ func Maybe(args []string, running string) (int, bool) {
 		return 0, false
 	}
 	switch args[0] {
-	case "version", "pin", "capabilities", "maintenance", "advisory":
+	case "version", "pin", "capabilities", "maintenance", "advisory", "comments":
 		return 0, false
 	}
 	bin, strict, err := Select(running)

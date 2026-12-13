@@ -215,7 +215,7 @@ func TestMaybeFailsClosedForPublishedKits(t *testing.T) {
 	if code, stop := Maybe([]string{"hook", "protect-paths"}, "1.0.0"); !stop || code != ExitNoEngine {
 		t.Fatalf("Maybe offline = %d, %v; want %d and stop", code, stop, ExitNoEngine)
 	}
-	for _, args := range [][]string{{"maintenance", "update"}, {"version"}} {
+	for _, args := range [][]string{{"maintenance", "update"}, {"version"}, {"comments", "--summary"}} {
 		if code, stop := Maybe(args, "1.0.0"); stop || code != 0 {
 			t.Fatalf("Maybe %v = %d, %v; the running engine must handle it", args, code, stop)
 		}

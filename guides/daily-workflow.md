@@ -31,14 +31,15 @@ blocked: <file> is protected by substrate.json protected_paths
 
 A block means the write was rejected. Other paths ask you first: `CLAUDE.md` and `AGENTS.md` at any depth, the root `substrate.json`, and the repo's `ask_paths` globs. Claude Code shows its permission prompt and omp asks in its UI; a session without a UI blocks the change. The checkpoint never commits these paths, so you commit an approved edit yourself. If a rule is wrong, change it at its source in the kit (`internal/policy/`) rather than working around it.
 
-After a successful write, the comment ratchet checks the touched file:
+On a 1.x kit, the write hook refuses an edit that adds a blocking comment finding before the file changes:
 
 ```
+substrate: this edit adds comments the comment policy refuses
 src/foo.sh:12: narration: # now we check the thing
-comment ratchet: src/foo.sh has 1 finding(s), grandfathered allowance is 0.
+Delete these comments, or move the fact into names or structure. A comment that stays states a reason, invariant, unit or external constraint the code cannot show, ...
 ```
 
-Fix by deleting the comment or encoding the fact in names/structure. For the rare keeper, append `gate:allow-comment` to the line — hatch semantics in [`docs/contracts.md`](../docs/contracts.md).
+After every write, including writes from shell commands, the post-tool scan checks the changed files the same way. Fix the finding by deleting the comment or encoding the fact in names or structure. A new `gate:allow-comment` marker asks for your approval. The rules, the advisory findings and the read note are described in [`docs/contracts.md`](../docs/contracts.md#comment-and-prose-policy).
 
 ## 3. Verify and checkpoint
 

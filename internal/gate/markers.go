@@ -11,6 +11,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/verifier"
 )
 
@@ -65,7 +66,8 @@ func RunMarkers(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	source := tree.sourcePaths()
-	report, err := comments.NewScanner(tree.cfg).Markers(ctx, tree.lm, root, source, false)
+	scanner := slop.NewScanner(tree.cfg)
+	report, err := scanner.Markers(ctx, tree.lm, root, source, false)
 	if err != nil {
 		return fmt.Errorf("marker scan: %w", err)
 	}

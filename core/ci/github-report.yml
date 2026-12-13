@@ -24,10 +24,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.14
-      - name: Install report prerequisites
+      - name: Install jq and pipx for report.sh in root job containers such as Forgejo's
         run: |
-          # Forgejo's root job container lacks jq/pipx that report.sh needs for jscpd and vulture;
-          # GitHub's ubuntu-latest runner already has both as a non-root user.
           [ "$(id -u)" -eq 0 ] || exit 0
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends jq pipx

@@ -54,6 +54,15 @@
             "command": "substrate-engine hook changed-files-scan"
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate-engine hook read-note"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

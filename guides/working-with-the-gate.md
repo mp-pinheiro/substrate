@@ -12,10 +12,10 @@ Every tracked source file must be claimed by an active profile or listed in the 
 
 ```
 src/foo.sh:12: narration: # now we check the thing
-comment gate: remove the flagged comments or encode the fact in names/structure.
+comment gate: remove the new findings (compared with origin/main at 1a2b3c4d) or move the fact into names or structure.
 [!] FAIL 10-comments
 ```
-Delete the flagged comment or move the fact into a name. Each file has its own grandfathered allowance in `substrate-baseline.json`; new files have zero. A rare keeper stays with `gate:allow-comment` appended to the line.
+Delete the flagged comment or move the fact into a name. Each file has its own grandfathered allowance in `substrate-baseline.json`, and new files have zero. On a 1.x kit, a new or edited comment that matches a blocking rule also fails when the file's count stays flat, and a new `gate:allow-comment` marker needs approval when an agent writes it. `11-prose` applies the same rules to governed Markdown. See [comment and prose policy](../docs/contracts.md#comment-and-prose-policy).
 
 ```
 .pi/plans/foo.md — malformed acceptance item (want "- [ ] claim :: verify-cmd"): ...

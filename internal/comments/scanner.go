@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +15,7 @@ import (
 
 type Scanner struct {
 	Scoped      bool
+	DocCheck    func(DocSpan) []Finding
 	cfg         *config.Config
 	sgArgs      []string
 	allowTagsRe *regexp.Regexp
@@ -54,10 +54,15 @@ func (s *Scanner) ScanFiles(ctx context.Context, lm *config.LangMap, paths []str
 }
 
 func (s *Scanner) scanJobs(ctx context.Context, jobs []scanJob) ([]Finding, error) {
+	if s.Scoped {
+		if err := s.checkPolicy(); err != nil {
+			return nil, err
+		}
+	}
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	astSet, err := s.extractAST(ctx, jobs)
+	astSet, err := s.extractAST(ctx, jobs, false)
 	if err != nil {
 		return nil, err
 	}
@@ -93,25 +98,50 @@ func (s *Scanner) collectJobs(lm *config.LangMap, paths []string) []scanJob {
 	return jobs
 }
 
-func (s *Scanner) ScanReader(ctx context.Context, lm *config.LangMap, name string, r io.Reader) ([]Finding, error) {
-	content, err := io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("comments: read stdin %s: %w", name, err)
+func (s *Scanner) Scan(ctx context.Context, lm *config.LangMap, name string, content []byte) (FileScan, error) {
+	return s.scanSource(ctx, lm, name, content)
+}
+
+func (s *Scanner) scanSource(ctx context.Context, lm *config.LangMap, name string, content []byte) (FileScan, error) {
+	result := FileScan{Name: name}
+	if s.Scoped {
+		if err := s.checkPolicy(); err != nil {
+			return result, err
+		}
 	}
 	first, _, _ := bytes.Cut(content, []byte{'\n'})
 	entry, ok := lm.EntryForSource(name, string(first))
 	if !ok || !config.IsSourceMode(entry.Mode, s.Scoped) || !s.cfg.ScopeAllows(name, entry.Profile) {
-		return nil, nil
+		return result, nil
 	}
 	bundle, err := buildBundle(entry.Markers)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	lines := splitBashLines(content)
-	if entry.Mode != "ast" {
-		return scanLines(name, entry, lines, nil, bundle, s.allowTagsRe, s.Scoped, 0), nil
+	var matches []sgMatch
+	if entry.Mode == "ast" {
+		checkSyntax := s.Scoped
+		matches, err = s.extractSourceAST(ctx, name, content, entry, checkSyntax)
+		if err != nil {
+			return result, err
+		}
+		if checkSyntax {
+			matches, result.Malformed = splitSyntaxMatches(matches)
+		}
 	}
+	scanned, err := s.scanContent(name, entry, content, matches, bundle, true)
+	scanned.Malformed = result.Malformed
+	return scanned, err
+}
 
+func (s *Scanner) checkPolicy() error {
+	if err := s.cfg.PolicyErr(); err != nil {
+		return infraErrf("comment policy: %w", err)
+	}
+	return nil
+}
+
+func (s *Scanner) extractSourceAST(ctx context.Context, name string, content []byte, entry config.LangEntry, checkSyntax bool) ([]sgMatch, error) {
 	ext := ""
 	if strings.Contains(filepath.Base(name), ".") {
 		if idx := strings.LastIndexByte(name, '.'); idx >= 0 {
@@ -132,11 +162,11 @@ func (s *Scanner) ScanReader(ctx context.Context, lm *config.LangMap, name strin
 		return nil, fmt.Errorf("comments: close stdin tmp file: %w", err)
 	}
 
-	astSet, err := s.extractAST(ctx, []scanJob{{path: tmpPath, entry: entry}})
+	astSet, err := s.extractAST(ctx, []scanJob{{path: tmpPath, entry: entry}}, checkSyntax)
 	if err != nil {
 		return nil, err
 	}
-	return scanLines(name, entry, lines, astSet[tmpPath], bundle, s.allowTagsRe, s.Scoped, 0), nil
+	return astSet[tmpPath], nil
 }
 
 func bundleFor(cache map[string]*regexBundle, markers []string) (*regexBundle, error) {
@@ -152,7 +182,7 @@ func bundleFor(cache map[string]*regexBundle, markers []string) (*regexBundle, e
 	return b, nil
 }
 
-func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet map[string]map[int]string, bundles map[string]*regexBundle) ([]Finding, error) {
+func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet map[string][]sgMatch, bundles map[string]*regexBundle) ([]Finding, error) {
 	bundle, err := bundleFor(bundles, entry.Markers)
 	if err != nil {
 		return nil, err
@@ -161,7 +191,19 @@ func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet 
 	if err != nil {
 		return nil, fmt.Errorf("comments: read %s: %w", path, err)
 	}
-	return scanLines(name, entry, splitBashLines(content), astSet[path], bundle, s.allowTagsRe, s.Scoped, 0), nil
+	result, err := s.scanContent(name, entry, content, astSet[path], bundle, false)
+	return result.Findings, err
+}
+
+func (s *Scanner) scanContent(name string, entry config.LangEntry, content []byte, matches []sgMatch, bundle *regexBundle, inventory bool) (FileScan, error) {
+	if s.Scoped {
+		source := string(content)
+		if err := validateASTSource(name, source, matches); err != nil {
+			return FileScan{Name: name}, err
+		}
+		return s.scanScoped(name, entry, source, matches, bundle, inventory, 0), nil
+	}
+	return FileScan{Name: name, Findings: scanLines(name, entry, splitBashLines(content), legacyASTComments(matches), bundle, s.allowTagsRe, false, 0)}, nil
 }
 
 func scanLines(name string, entry config.LangEntry, lines []string, fileComments map[int]string, bundle *regexBundle, tags *regexp.Regexp, scoped bool, without int) []Finding {
@@ -211,7 +253,7 @@ func scanLines(name string, entry config.LangEntry, lines []string, fileComments
 		}
 
 		if comment != "" {
-			if f, ok := classify(name, lineno, line, comment, fromBlock, entry.Markers, bundle, fullline, st.prevFullline); ok {
+			if f, ok := classify(name, lineno, line, comment, fromBlock, entry.Markers, bundle, fullline, st.prevFullline, nil, ""); ok {
 				if scoped {
 					f.identity = commentIdentity(markerText)
 				}
@@ -291,7 +333,7 @@ func computeFullline(entry config.LangEntry, lm *lmState, bundle *regexBundle, l
 	return lm.bo != "" && strings.HasPrefix(trimmedLine, lm.bo)
 }
 
-func classify(name string, lineno int, line, comment string, fromBlock bool, markers []string, bundle *regexBundle, fullline, prevFullline bool) (Finding, bool) {
+func classify(name string, lineno int, line, comment string, fromBlock bool, markers []string, bundle *regexBundle, fullline, prevFullline bool, cfg *config.Config, taskText string) (Finding, bool) {
 	ctext := comment
 	if fromBlock && len(markers) > 0 {
 		ctext = markers[0] + " " + trimLeadingSpace(comment)
@@ -300,9 +342,9 @@ func classify(name string, lineno int, line, comment string, fromBlock bool, mar
 
 	switch {
 	case bundle.banner.MatchString(lower) || bannerFallbackRegex.MatchString(lower):
-		return Finding{Name: name, Line: lineno, Rule: "banner", Text: line}, true
-	case bundle.todo.MatchString(lower):
-		return Finding{Name: name, Line: lineno, Rule: "todo-chatter", Text: line}, true
+		return Finding{Name: name, Line: lineno, Rule: "banner", Text: line, Mode: config.ModeBlock}, true
+	case bundle.todo.MatchString(lower) && (cfg == nil || !cfg.TaskAccepted(taskText)):
+		return Finding{Name: name, Line: lineno, Rule: "todo-chatter", Text: line, Mode: config.ModeBlock}, true
 	case !fullline || !prevFullline:
 		for i, pat := range bundle.patterns {
 			if !pat.MatchString(lower) {
@@ -311,7 +353,7 @@ func classify(name string, lineno int, line, comment string, fromBlock bool, mar
 			if patternNames[i] == "restates-code" && causalRegex.MatchString(lower) {
 				continue
 			}
-			return Finding{Name: name, Line: lineno, Rule: patternNames[i], Text: line}, true
+			return Finding{Name: name, Line: lineno, Rule: patternNames[i], Text: line, Mode: config.ModeBlock}, true
 		}
 	}
 	return Finding{}, false
@@ -347,7 +389,7 @@ func updateProseRun(st *scanState, findings []Finding, name string, lineno int, 
 		st.proseFinding = len(findings)
 		findings = append(findings, Finding{
 			Name: name, Line: st.proseStart, Rule: "prose-block",
-			Text: "3+ consecutive comment lines starting here",
+			Text: "3+ consecutive comment lines starting here", Mode: config.ModeBlock,
 		})
 	}
 	if scoped && !st.runExempt && st.proseRun >= 3 {

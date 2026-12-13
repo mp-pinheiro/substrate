@@ -29,7 +29,7 @@ func TestGovernancePatchSelectsTarget(t *testing.T) {
 		{"non-target", filepath.Join(root, "CLAUDE.md"), root, mainPatch + nestedPatch, before},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := governancePatch(tt.target, tt.cwd, before, tt.patch); got != tt.want {
+			if got, _ := rebuildPatch(tt.target, tt.cwd, rebuildFile{text: before, exists: true}, tt.patch, true); got != tt.want {
 				t.Fatalf("prospective content = %q, want %q", got, tt.want)
 			}
 		})
@@ -58,7 +58,7 @@ func TestGovernancePatchForms(t *testing.T) {
 		{"apply-patch move destination", "review copy/AGENTS.md", "Old destination\n", applyMove, "Draft\n<!-- Added in transfer -->\n<!-- Carried note -->\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := governancePatch(filepath.Join(root, tt.target), root, tt.before, tt.patch); got != tt.want {
+			if got, _ := rebuildPatch(filepath.Join(root, tt.target), root, rebuildFile{text: tt.before, exists: tt.before != ""}, tt.patch, true); got != tt.want {
 				t.Fatalf("prospective content = %q, want %q", got, tt.want)
 			}
 		})

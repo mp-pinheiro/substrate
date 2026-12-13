@@ -30,6 +30,7 @@ type RunContext struct {
 	RunDir            string
 	Results           []CheckResult
 	Failures          int
+	nativeCtx         context.Context
 	adoptSkippedTests bool
 }
 
@@ -41,9 +42,9 @@ type checkSpec struct {
 func DiscoverChecks(repoRoot, subDir string) ([]checkSpec, error) {
 	seen := make(map[string]bool)
 	var specs []checkSpec
-	verifierEnabled := kitver.Major(repoRoot) >= 1
+	kitV1 := kitver.Major(repoRoot) >= 1
 	for name := range NativeRuns {
-		if name == skippedTestsCheck && !verifierEnabled {
+		if (name == skippedTestsCheck || name == proseCheck) && !kitV1 {
 			continue
 		}
 		seen[name] = true
@@ -223,7 +224,7 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 	if spec.Path == "" {
 		runFn := NativeRuns[spec.Name]
 		inv, err := readInventory(ctx.Inventory)
-		if err != nil && spec.Name == skippedTestsCheck {
+		if err != nil && (spec.Name == skippedTestsCheck || spec.Name == proseCheck) {
 			return CheckResult{Name: spec.Name, RC: 3, Output: err.Error()}
 		}
 		envMap := make(map[string]string)
@@ -233,7 +234,8 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 		}
 		envMap["SUBSTRATE_CHECK_NAME"] = spec.Name
 		metricsPath := filepath.Join(ctx.RunDir, spec.Name+".metrics")
-		if spec.Name != skippedTestsCheck {
+		directMetrics := spec.Name == skippedTestsCheck || spec.Name == proseCheck || spec.Name == commentsCheck && ctx.nativeCtx != nil
+		if !directMetrics {
 			os.WriteFile(metricsPath, nil, 0644)
 			envMap["METRICS"] = metricsPath
 		}
@@ -241,12 +243,16 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 			envMap["SUBSTRATE_ADOPT_SKIPPED_TESTS"] = "1"
 		}
 
-		rc, metrics, out, runErr := runFn(context.Background(), inv, claimsData, envMap)
+		nativeCtx := ctx.nativeCtx
+		if nativeCtx == nil {
+			nativeCtx = context.Background()
+		}
+		rc, metrics, out, runErr := runFn(nativeCtx, inv, claimsData, envMap)
 		if runErr != nil {
 			rc = 3
 			out = runErr.Error()
 		}
-		if spec.Name == skippedTestsCheck {
+		if directMetrics {
 			return CheckResult{Name: spec.Name, RC: rc, Output: out, Metrics: metrics}
 		}
 		var buf strings.Builder

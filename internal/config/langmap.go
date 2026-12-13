@@ -77,13 +77,15 @@ func LoadLangMap(path string) (*LangMap, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: read langmap %s: %w", path, err)
 	}
+	version, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "VERSION"))
+	return ParseLangMap(path, data, kitver.ParseMajor(string(version)))
+}
+
+func ParseLangMap(path string, data []byte, major int) (*LangMap, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("config: parse langmap %s: %w", path, err)
 	}
-
-	version, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "VERSION"))
-	major := kitver.ParseMajor(string(version))
 	lm := &LangMap{byExt: make(map[string]LangEntry, len(raw))}
 	if sb, ok := raw["__shebang__"]; ok {
 		var rules []shebangRuleJSON

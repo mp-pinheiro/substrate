@@ -55,9 +55,17 @@ func TestVerifierPolicyCandidateAdoption(t *testing.T) {
 	write("test_case.py", "import pytest\n\n@pytest.mark.skip\ndef test_case():\n    pass\n")
 	baseline := `{"metrics":{"reviewed":1},"direction":{"reviewed":"lo"}}`
 	write("substrate-baseline.json", baseline)
-	if out, err := exec.Command("git", "-C", candidate, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("init fixture: %v\n%s", err, out)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", candidate}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
 	}
+	git("init", "-q")
+	git("add", "-A")
+	git("update-ref", dependencyBaseRef, git("write-tree"))
 	log := filepath.Join(root, "gate.log")
 	check := func(accept bool, want string) {
 		t.Helper()

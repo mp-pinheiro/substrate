@@ -207,6 +207,8 @@ printf '%s\n' '*.png binary' >> .git/info/attributes
 assert_user_work
 jq -e '[.hooks.WorktreeCreate[]?.hooks[]?.command, .hooks.WorktreeRemove[]?.hooks[]?.command] == ["substrate-engine workspace hook-create", "substrate-engine workspace hook-remove"]' \
     .claude/settings.json >/dev/null || fail 'bootstrap did not register the Claude workspace hooks'
+jq -e '[.hooks.PostToolUse[]? | select(.matcher == "Read") | .hooks[]?.command] == ["substrate-engine hook read-note"]' \
+    .claude/settings.json >/dev/null || fail 'bootstrap did not register the Claude read-note hook'
 git diff --quiet HEAD -- .claude/settings.json || fail 'bootstrap left the workspace hooks uncommitted'
 expect_result 0 '' "$release/substrate-engine" markers
 expect_result 2 'protected path deleted outside the write hook: secrets/sample.txt' scan_deletion
@@ -223,9 +225,10 @@ expect_result 0 '' scan_deletion
 expect_result 0 'UNVERIFIABLE' audit_oracle
 assert_user_work
 grep -q 'substrate-engine workspace' .claude/settings.json || fail 'the 0.4.7 installer now removes the workspace hooks; update the rollback notes'
+grep -q 'substrate-engine hook read-note' .claude/settings.json || fail 'the 0.4.7 installer now removes the read-note hook; update the rollback notes'
 settings=.claude/settings.json
 if tmp=$(mktemp "$settings.XXXXXX"); then
-    if jq '.hooks |= with_entries(if .key == "WorktreeCreate" or .key == "WorktreeRemove" then .value |= map(.hooks |= map(select((.command // "") | startswith("substrate-engine workspace ") | not)) | select(.hooks != [])) else . end | select(.value != []))' "$settings" > "$tmp"; then mv "$tmp" "$settings"; else rm -f "$tmp"; fi
+    if jq '.hooks |= with_entries(.value as $before | .value |= map(. as $group | .hooks |= map(select((.command // "") as $c | ($c | startswith("substrate-engine workspace ")) or $c == "substrate-engine hook read-note" | not)) | select(.hooks != [] or $group.hooks == [])) | select(.value != [] or $before == []))' "$settings" > "$tmp"; then mv "$tmp" "$settings"; else rm -f "$tmp"; fi
 fi
 git config --local --unset-all merge.substrate-baseline.driver
 drop_baseline_attribute() {
@@ -242,8 +245,10 @@ drop_baseline_attribute "$work/unreadable-info/attributes"
 [ -z "$(ls -A "$work/unreadable-info")" ] || fail 'documented rollback cleanup wrote attributes it could not read'
 grep -Fxq '*.png binary' .git/info/attributes || fail 'documented rollback cleanup dropped an unrelated attribute'
 [ -z "$(find .claude .git/info -mindepth 1 -maxdepth 1 -name '*.??????')" ] || fail 'documented rollback cleanup left a temporary file'
-jq -e '(.hooks | has("WorktreeCreate") or has("WorktreeRemove") | not) and (.hooks.PreToolUse | length > 0)' .claude/settings.json >/dev/null \
-    || fail 'documented rollback cleanup left workspace hooks or dropped other hooks'
+jq -e '(.hooks | has("WorktreeCreate") or has("WorktreeRemove") | not) and (.hooks.PreToolUse | length > 0)
+        and ([.hooks[][]?.hooks[]?.command] | index("substrate-engine hook read-note") | not)
+        and ([.hooks.PostToolUse[]?.hooks[]?.command] | length > 0)' .claude/settings.json >/dev/null \
+    || fail 'documented rollback cleanup left 1.x hooks or dropped other hooks'
 ! git config --local --get merge.substrate-baseline.driver >/dev/null || fail 'documented rollback cleanup left the merge driver'
 ! grep -q 'merge=substrate-baseline' .git/info/attributes || fail 'documented rollback cleanup left the merge attribute'
 no_release_refs

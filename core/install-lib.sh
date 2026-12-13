@@ -226,7 +226,8 @@ project_hook_template() {
     if [[ $version =~ ^0*[1-9][0-9]*(\.|$) ]]; then
         cat "$template"
     else
-        jq 'del(.hooks.WorktreeCreate, .hooks.WorktreeRemove)' "$template"
+        jq 'del(.hooks.WorktreeCreate, .hooks.WorktreeRemove)
+            | .hooks.PostToolUse |= map(select(.matcher != "Read"))' "$template"
     fi
 }
 
@@ -309,7 +310,11 @@ install_vcs_hooks() {
     if git rev-parse --git-dir >/dev/null 2>&1; then
         if hooks_dir=$(git rev-parse --git-path hooks 2>/dev/null) \
             && mkdir -p "$hooks_dir"; then
-            install_git_hook "$hooks_dir/pre-commit" 'exec substrate-engine hook changed-files-scan' || rc=1
+            if [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*(\.|$) ]]; then
+                install_git_hook "$hooks_dir/pre-commit" 'exec substrate-engine hook changed-files-scan --index' || rc=1
+            else
+                install_git_hook "$hooks_dir/pre-commit" 'exec substrate-engine hook changed-files-scan' || rc=1
+            fi
             install_git_hook "$hooks_dir/pre-push" 'exec bash "$(git rev-parse --show-toplevel)/.substrate/push-gate.sh" "$@"' || rc=1
         else
             warn "effective Git hooks directory is unavailable"

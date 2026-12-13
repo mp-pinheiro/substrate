@@ -58,7 +58,8 @@ func TestCommentWhatVersusWhy(t *testing.T) {
 			} {
 				t.Run(fixture.label, func(t *testing.T) {
 					source := profile.marker + " " + fixture.comment + "\n" + profile.statement + "\n"
-					findings, err := scanner.ScanReader(context.Background(), lm, "sample"+profile.ext, strings.NewReader(source))
+					scan, err := scanner.Scan(context.Background(), lm, "sample"+profile.ext, []byte(source))
+					findings := scan.Findings
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -117,21 +118,21 @@ func TestChangedProseBlockFinding(t *testing.T) {
 	scanner := NewScanner(&config.Config{})
 	scanner.Scoped = true
 	prefix := "name: sample\n" + strings.Join([]string{"# custom layout", "# layered defaults", "# fixed order"}, "\n") + "\n"
-	scan := func(body string) []Finding {
+	scan := func(body string) FileScan {
 		t.Helper()
-		findings, err := scanner.ScanReader(context.Background(), lm, "sample.yml", strings.NewReader(body))
+		result, err := scanner.Scan(context.Background(), lm, "sample.yml", []byte(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return findings
+		return result
 	}
 	prior := scan(prefix + "# early policy\n")
 	moved := scan("\n" + prefix + "# early policy\n")
 	replaced := scan(prefix + "# late policy\n")
-	if introduced := NewFindings(moved, prior); len(introduced) != 0 {
+	if introduced := Introduced(moved, prior); len(introduced) != 0 {
 		t.Fatalf("line move introduced findings: %v", introduced)
 	}
-	if introduced := NewFindings(replaced, prior); len(introduced) != 1 || introduced[0].Rule != "prose-block" {
+	if introduced := Introduced(replaced, prior); len(introduced) != 1 || introduced[0].Rule != "prose-block" {
 		t.Fatalf("prose replacement introduced %v, want one prose-block finding", introduced)
 	}
 }

@@ -11,7 +11,10 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/slop"
 )
+
+const commentsCheck = "10-comments.sh"
 
 func check10Comments(ctx context.Context, _ []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
 	subDir := env["SUBSTRATE_DIR"]
@@ -27,6 +30,9 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 		if parts[3] == "exempt" || config.IsSourceMode(parts[3], strict) {
 			files = append(files, parts[0])
 		}
+	}
+	if strict {
+		return checkScopedSlop(ctx, files, slop.KindSource, env)
 	}
 	if len(files) == 0 {
 		return 0, nil, "", nil
@@ -63,7 +69,6 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 	_, statErr := os.Stat(paths.BaselinePath)
 	hasBaseline := statErr == nil
 	scanner := comments.NewScanner(cfg)
-	scanner.Scoped = strict
 
 	var findings []string
 	var metrics []MetricRecord
@@ -92,9 +97,7 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 	if len(findings) > 0 {
 		sort.Strings(findings)
 		findings = append(findings, "comment gate: remove the flagged comments or encode the fact in names/structure.")
-		if !scanner.Scoped {
-			findings = append(findings, "A rare keeper may stay: append \"gate:allow-comment\" to the line.")
-		}
+		findings = append(findings, "A rare keeper may stay: append \"gate:allow-comment\" to the line.")
 		return 1, metrics, strings.Join(findings, "\n"), nil
 	}
 

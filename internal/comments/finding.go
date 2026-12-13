@@ -1,12 +1,18 @@
 package comments
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/mp-pinheiro/substrate/internal/config"
+)
 
 type Finding struct {
 	Name     string
 	Line     int
 	Rule     string
 	Text     string
+	Mode     config.Mode
+	span     int
 	identity string
 }
 
@@ -16,27 +22,6 @@ func (f Finding) sameDiagnostic(other Finding) bool {
 
 func (f Finding) String() string {
 	return fmt.Sprintf("%s:%d: %s: %s", f.Name, f.Line, f.Rule, f.Text)
-}
-
-func NewFindings(current, prior []Finding) []Finding {
-	if len(prior) == 0 {
-		return current
-	}
-	type key struct{ rule, text string }
-	remaining := make(map[key]int, len(prior))
-	for _, f := range prior {
-		remaining[key{f.Rule, f.identity}]++
-	}
-	var introduced []Finding
-	for _, f := range current {
-		k := key{f.Rule, f.identity}
-		if remaining[k] > 0 {
-			remaining[k]--
-			continue
-		}
-		introduced = append(introduced, f)
-	}
-	return introduced
 }
 
 // InfrastructureError mirrors the detector's fail-closed exit codes (>=2):

@@ -130,6 +130,16 @@ func Run(ctx context.Context, args []string, version string) int {
 		return emitFailure(flags, report, 1)
 	}
 
+	var nativeCtx context.Context
+	if kitver.Major(repoRoot) >= 1 {
+		base, err := ResolveBase(ctx, repoRoot)
+		if err != nil {
+			report := recovery.Report{Status: "blocked", Code: "gate.infrastructure", Owner: "user", Retry: "terminal", Summary: "gate could not resolve the slop comparison base", Details: []string{err.Error()}, Next: "make the reported revision available and rerun the gate"}
+			return emitFailure(flags, report, 2)
+		}
+		nativeCtx = context.WithValue(ctx, gateBaseKey{}, &slopGateInputs{base: base})
+	}
+
 	fileList := os.Getenv("SUBSTRATE_FILE_LIST")
 	inventory, err := BuildInventory(repoRoot, subDir, fileList)
 	if err != nil {
@@ -177,6 +187,7 @@ func Run(ctx context.Context, args []string, version string) int {
 		Inventory:         inventory,
 		FullInventory:     fullInventory,
 		Claims:            claims,
+		nativeCtx:         nativeCtx,
 		adoptSkippedTests: flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression && fileList == "",
 	}
 

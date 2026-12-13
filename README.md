@@ -100,7 +100,8 @@ Profile mappings currently cover YAML/JSON, C++, Go, Lua, Python, shell, Svelte,
 | Check | Rejects |
 | --- | --- |
 | unclaimed-source | tracked files no profile claims and the ledger doesn't sanction — silence is a decision |
-| comments | comment slop (narration, restating, banners, TODO chatter) via AST-backed detection; per-file ratchet |
+| comments | comment slop (narration, restating, banners, TODO chatter) via AST-backed detection; per-file ratchet, and on a 1.x kit any blocking finding in new text, refused at the edit too (see [comment and prose policy](docs/contracts.md#comment-and-prose-policy)) |
+| prose | on a 1.x kit, chat-export residue and other blocking prose findings in governed Markdown and commit messages; per-file ratchet |
 | duplication | copy/paste growth (jscpd) vs baseline |
 | budgets | new files over the per-file line target; the count of oversized files is ratcheted |
 | data-validity | JSON/YAML that does not parse |

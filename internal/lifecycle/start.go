@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
+	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -35,6 +37,16 @@ func (e *Engine) Start(ctx context.Context, payload []byte) Result {
 	}
 	if warning != "" {
 		msg += " " + warning
+	}
+	if kitver.Major(e.paths.RepoRoot) >= 1 {
+		cfg, err := config.LoadConfig(e.paths.ConfigPath)
+		if err == nil && cfg.PolicyErr() == nil {
+			if cfg.Directives() {
+				msg += " This repository allows no authored comments except machine directives, and the hooks refuse any other new comment."
+			} else {
+				msg += " Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit."
+			}
+		}
 	}
 
 	doc := canonjson.NewObject().Set("hookSpecificOutput", canonjson.NewObject().

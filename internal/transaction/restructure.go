@@ -31,6 +31,13 @@ func RunRestructure(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 
+	for _, message := range []string{opts.message, opts.message2} {
+		if err := CheckMessage(repoRoot, message); err != nil {
+			logx.Err().Line("restructure blocked: %v", err)
+			return ExitPreflight
+		}
+	}
+
 	if _, err := os.Stat(filepath.Join(repoRoot, ".jj")); err != nil || !xshell.Have("jj") {
 		logx.Err().Line("restructure blocked: requires a Jujutsu repository (`.jj` + `jj` on PATH)")
 		return ExitPreflight

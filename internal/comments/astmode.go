@@ -15,11 +15,24 @@ import (
 type sgMatch struct {
 	File  string `json:"file"`
 	Text  string `json:"text"`
+	Rule  string `json:"ruleId"`
 	Range struct {
+		Bytes struct {
+			Start int `json:"start"`
+			End   int `json:"end"`
+		} `json:"byteOffset"`
 		Start struct {
 			Line int `json:"line"`
 		} `json:"start"`
 	} `json:"range"`
+	Meta struct {
+		Single struct {
+			Decl struct {
+				Text string `json:"text"`
+			} `json:"DECL"`
+			Joined *struct{} `json:"JOINED"`
+		} `json:"single"`
+	} `json:"metaVariables"`
 }
 
 func canonicalExt(lang string) string {
@@ -45,7 +58,7 @@ func canonicalExt(lang string) string {
 	}
 }
 
-func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]map[int]string, error) {
+func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bool) (map[string][]sgMatch, error) {
 	byLang := map[string][]string{}
 	for _, j := range jobs {
 		if j.entry.Mode != "ast" {
@@ -69,7 +82,7 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 	}
 	defer func() { _ = os.RemoveAll(tmpdir) }()
 
-	set := map[string]map[int]string{}
+	set := map[string][]sgMatch{}
 	for lang, files := range byLang {
 		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, lang, files)
 		if stageErr != nil {
@@ -78,7 +91,7 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 		if len(scanList) == 0 {
 			continue
 		}
-		matches, runErr := s.runASTGrep(ctx, lang, scanList)
+		matches, runErr := s.runASTGrep(ctx, lang, scanList, checkSyntax)
 		if runErr != nil {
 			return nil, runErr
 		}
@@ -87,18 +100,57 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob) (map[string]ma
 			if orig, ok := tmpmap[path]; ok {
 				path = orig
 			}
-			if set[path] == nil {
-				set[path] = map[int]string{}
-			}
-			text := m.Text
-			n := m.Range.Start.Line + 1
-			if previous := set[path][n]; previous != "" {
-				text = previous + " " + text
-			}
-			set[path][n] = text
+			set[path] = append(set[path], m)
 		}
 	}
 	return set, nil
+}
+
+const syntaxRuleID = "syntax"
+
+func splitSyntaxMatches(matches []sgMatch) ([]sgMatch, bool) {
+	for i, match := range matches {
+		if match.Rule != syntaxRuleID {
+			continue
+		}
+		kept := matches[:i]
+		for _, rest := range matches[i+1:] {
+			if rest.Rule != syntaxRuleID {
+				kept = append(kept, rest)
+			}
+		}
+		return kept, true
+	}
+	return matches, false
+}
+
+func legacyASTComments(matches []sgMatch) map[int]string {
+	if len(matches) == 0 {
+		return nil
+	}
+	comments := make(map[int]string, len(matches))
+	for _, m := range matches {
+		if m.Rule == "doc" {
+			continue
+		}
+		n := m.Range.Start.Line + 1
+		text := m.Text
+		if previous := comments[n]; previous != "" {
+			text = previous + " " + text
+		}
+		comments[n] = text
+	}
+	return comments
+}
+
+func validateASTSource(name, source string, matches []sgMatch) error {
+	for _, match := range matches {
+		lo, hi := match.Range.Bytes.Start, match.Range.Bytes.End
+		if lo < 0 || hi < lo || hi > len(source) || source[lo:hi] != match.Text {
+			return infraErrf("comment gate: source changed during AST extraction: %s", name)
+		}
+	}
+	return nil
 }
 
 func stageASTFiles(tmpdir, lang string, files []string) ([]string, map[string]string, error) {
@@ -135,8 +187,14 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string) ([]sgMatch, error) {
+func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, checkSyntax bool) ([]sgMatch, error) {
 	rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}"
+	if s.Scoped && strings.EqualFold(lang, "python") {
+		rule += pythonDocRule
+	}
+	if checkSyntax {
+		rule += syntaxRule(lang)
+	}
 	args := make([]string, 0, len(s.sgArgs)-1+4+len(files))
 	args = append(args, s.sgArgs[1:]...)
 	args = append(args, "scan", "--inline-rules", rule, "--json=compact")
@@ -155,3 +213,50 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string) (
 	}
 	return matches, nil
 }
+
+func syntaxRule(lang string) string {
+	prefix := "\n---\nid: " + syntaxRuleID + "\nlanguage: " + lang + "\n"
+	var root string
+	switch strings.ToLower(lang) {
+	case "bash", "javascript", "typescript", "tsx":
+		root = "program"
+	case "go":
+		root = "source_file"
+	case "python":
+		root = "module"
+	case "cpp":
+		root = "translation_unit"
+	case "lua":
+		root = "chunk"
+	case "yaml":
+		root = "stream"
+	default:
+		return prefix + "rule: {kind: ERROR}"
+	}
+	return prefix + "rule:\n  any:\n    - kind: ERROR\n    - kind: " + root + "\n      has: {regex: '^$', stopBy: end}"
+}
+
+const pythonDocRule = `
+---
+id: doc
+language: python
+rule:
+  all:
+    - any:
+        - kind: string
+        - all: [{kind: concatenated_string}, {pattern: $JOINED}]
+    - inside:
+        stopBy: {not: {kind: parenthesized_expression}}
+        all:
+          - kind: expression_statement
+          - nthChild: {position: 1, ofRule: {not: {kind: comment}}}
+          - any:
+              - not: {not: {inside: {kind: module}}}
+              - inside:
+                  all:
+                    - kind: block
+                    - inside:
+                        any: [{kind: function_definition}, {kind: class_definition}]
+                        field: body
+                        has: {field: name, pattern: $DECL}
+`

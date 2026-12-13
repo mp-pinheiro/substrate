@@ -12,6 +12,7 @@ import (
 
 type RatchetResult struct {
 	Findings  []Finding
+	Advisory  []Finding
 	Count     int
 	Allowance int
 	Blocked   bool
@@ -50,18 +51,26 @@ func Ratchet(ctx context.Context, s *Scanner, lm *config.LangMap, b *config.Base
 	if err != nil {
 		return RatchetResult{}, err
 	}
+	var advisory []Finding
+	blocking := findings[:0]
 	for i := range findings {
 		findings[i].Name = rel
+		if s.Scoped && findings[i].Mode != config.ModeBlock {
+			advisory = append(advisory, findings[i])
+		} else {
+			blocking = append(blocking, findings[i])
+		}
 	}
 
-	count := len(findings)
+	count := len(blocking)
 	key := "comments:" + rel
 	allowance, err := b.Allowance(key)
 	if err != nil {
 		return RatchetResult{}, &BaselineMetricError{Key: key, Err: err}
 	}
 	return RatchetResult{
-		Findings:  findings,
+		Findings:  blocking,
+		Advisory:  advisory,
 		Count:     count,
 		Allowance: allowance,
 		Blocked:   count > allowance,

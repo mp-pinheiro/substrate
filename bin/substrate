@@ -35,6 +35,7 @@ usage: substrate <command> [args]
   selftest                                  sandboxed negative-test battery
   audit [plan.md ...]                       execute plan acceptance oracles
   report [--write|--refresh]                advisory maintenance queue (always exits 0)
+  comments [--summary] [path...]            list comment and prose findings
 EOF
     exit 2
 }
@@ -480,5 +481,6 @@ case "${1:-}" in
     selftest) shift; [ -x .substrate/selftest.sh ] || die "no .substrate here — run: substrate init"; exec .substrate/selftest.sh "$@" ;;
     audit)    shift; [ -x .substrate/audit.sh ] || die "no .substrate here — run: substrate init"; exec .substrate/audit.sh "$@" ;;
     report)   shift; [ -x .substrate/report.sh ] || die "no .substrate here — run: substrate init"; exec .substrate/report.sh "$@" ;;
+    comments) shift; exec "$(engine_bin)" comments "$@" ;;
     *) usage ;;
 esac

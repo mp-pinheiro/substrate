@@ -38,12 +38,14 @@ install_user_harness() {
     local omp_lifecycle_dest="$omp_module_root/lifecycle.ts" omp_policy_dest="$omp_module_root/policy.ts"
     local omp_transactions_dest="$omp_module_root/transactions.ts"
     local omp_restructure_dest="$omp_module_root/restructure.ts" omp_checkouts_dest="$omp_module_root/checkouts.ts"
+    local omp_read_note_dest="$omp_module_root/read-note.ts"
     local claude_root="$HOME/.claude/hooks" claude_dest="$HOME/.claude/hooks/substrate-launch.sh"
     local template="$KIT_ROOT/core/claude-hooks-user.json" settings="$HOME/.claude/settings.json" merged
     for path in \
         "$omp_root" "$omp_dest" \
         "$omp_module_root" "$omp_runtime_dest" "$omp_lifecycle_dest" "$omp_identity_dest" \
         "$omp_policy_dest" "$omp_transactions_dest" "$omp_restructure_dest" "$omp_checkouts_dest" \
+        "$omp_read_note_dest" \
         "$claude_root" "$claude_dest" "$settings" \
         "$HOME/.claude/skills" "$HOME/.claude/agents" \
         "$HOME/.omp/agent/skills" "$HOME/.omp/agent/agents"; do
@@ -53,7 +55,7 @@ install_user_harness() {
     if [ -L "$omp_root" ] || [ -L "$omp_dest" ] || [ -L "$omp_module_root" ] \
         || [ -L "$omp_runtime_dest" ] || [ -L "$omp_lifecycle_dest" ] || [ -L "$omp_identity_dest" ] \
         || [ -L "$omp_policy_dest" ] || [ -L "$omp_transactions_dest" ] || [ -L "$omp_restructure_dest" ] \
-        || [ -L "$omp_checkouts_dest" ] \
+        || [ -L "$omp_checkouts_dest" ] || [ -L "$omp_read_note_dest" ] \
         || { [ -e "$omp_dest" ] && [ ! -f "$omp_dest" ]; } \
         || { [ -e "$omp_module_root" ] && [ ! -d "$omp_module_root" ]; } \
         || { [ -e "$omp_runtime_dest" ] && [ ! -f "$omp_runtime_dest" ]; } \
@@ -62,7 +64,8 @@ install_user_harness() {
         || { [ -e "$omp_policy_dest" ] && [ ! -f "$omp_policy_dest" ]; } \
         || { [ -e "$omp_transactions_dest" ] && [ ! -f "$omp_transactions_dest" ]; } \
         || { [ -e "$omp_restructure_dest" ] && [ ! -f "$omp_restructure_dest" ]; } \
-        || { [ -e "$omp_checkouts_dest" ] && [ ! -f "$omp_checkouts_dest" ]; }; then
+        || { [ -e "$omp_checkouts_dest" ] && [ ! -f "$omp_checkouts_dest" ]; } \
+        || { [ -e "$omp_read_note_dest" ] && [ ! -f "$omp_read_note_dest" ]; }; then
         warn "user-level omp extension path is a symlink or incompatible type — left untouched"
         rc=1
     elif mkdir -p "$omp_root" "$omp_module_root" 2>/dev/null \
@@ -73,6 +76,7 @@ install_user_harness() {
         && copy_atomic_preserving_mode "$omp_transactions_dest" "$KIT_ROOT/core/omp/substrate-quality/transactions.ts" \
         && copy_atomic_preserving_mode "$omp_restructure_dest" "$KIT_ROOT/core/omp/substrate-quality/restructure.ts" \
         && copy_atomic_preserving_mode "$omp_checkouts_dest" "$KIT_ROOT/core/omp/substrate-quality/checkouts.ts" \
+        && copy_atomic_preserving_mode "$omp_read_note_dest" "$KIT_ROOT/core/omp/substrate-quality/read-note.ts" \
         && copy_atomic_preserving_mode "$omp_dest" "$KIT_ROOT/core/omp/substrate-quality.ts"; then
         success "user-level omp extension: ~/.omp/agent/extensions/substrate-quality.ts + modules"
     else

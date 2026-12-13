@@ -122,7 +122,7 @@ func pathInput(e env, payload hookPayload) (policy.Input, *config.Config, error)
 	return in, cfg, nil
 }
 
-func dispatchProtectPaths(e env, payload hookPayload) int {
+func dispatchProtectPaths(ctx context.Context, e env, payload hookPayload) int {
 	in, cfg, err := pathInput(e, payload)
 	if in.FilePath == "" {
 		return 0
@@ -130,7 +130,7 @@ func dispatchProtectPaths(e env, payload hookPayload) int {
 	if err != nil {
 		return failVerifierPolicy(err)
 	}
-	return render(in, policy.ProtectPaths(in, cfg, e.repoRoot))
+	return render(in, protectWriteDecision(ctx, e, payload, in, cfg))
 }
 
 func dispatchCheckHard(e env, payload hookPayload) int {

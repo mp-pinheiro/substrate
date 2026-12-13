@@ -24,7 +24,10 @@ func LoadBaseline(path string) (*Baseline, error) {
 		}
 		return nil, fmt.Errorf("config: read baseline %s: %w", path, err)
 	}
+	return ParseBaseline(path, data)
+}
 
+func ParseBaseline(path string, data []byte) (*Baseline, error) {
 	var raw struct {
 		Metrics   map[string]json.RawMessage `json:"metrics"`
 		Direction map[string]string          `json:"direction"`

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/transaction"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
@@ -183,6 +184,9 @@ func ParseArgs(args []string) (*Context, error) {
 	if ctx.Checkpoint {
 		if !convCommitRe.MatchString(ctx.Message) {
 			return nil, fmt.Errorf("checkpoint message must follow Conventional Commits: type(scope): subject")
+		}
+		if err := transaction.CheckMessage(".", ctx.Message); err != nil {
+			return nil, fmt.Errorf("checkpoint %w", err)
 		}
 		if len(ctx.Message) > 50 {
 			return nil, fmt.Errorf("checkpoint message exceeds 50 characters")

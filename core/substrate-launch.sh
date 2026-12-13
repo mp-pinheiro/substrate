@@ -170,7 +170,9 @@ dir=""
 if [ -n "$candidate" ]; then
     dir=$(nearest_checkout "$candidate" v1) || dir=""
 fi
-if [ -z "$dir" ]; then
+if [ "$hook" = read-note ]; then
+    [ -n "$dir" ] && kit_v1 "$dir" || exit 0
+elif [ -z "$dir" ]; then
     start="$session"
     if [ -n "$target" ]; then
         start=$(target_parent "$session" "$target")

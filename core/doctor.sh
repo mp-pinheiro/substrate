@@ -54,12 +54,18 @@ cmd_doctor() {
     fi
     local omp_dest="$HOME/.omp/agent/extensions/substrate-quality.ts"
     local omp_module_root="$HOME/.omp/agent/extensions/substrate-quality" expected_hash=""
+    local version=""
+    if [ -f .substrate/VERSION ]; then
+        IFS= read -r version < .substrate/VERSION || true
+    fi
     if [ -f "$omp_dest" ] && [ -f "$omp_module_root/runtime.ts" ] \
         && [ -f "$omp_module_root/lifecycle.ts" ] && [ -f "$omp_module_root/identity.ts" ]; then
         if cmp -s "$omp_dest" "$KIT_ROOT/core/omp/substrate-quality.ts" \
             && cmp -s "$omp_module_root/runtime.ts" "$KIT_ROOT/core/omp/substrate-quality/runtime.ts" \
             && cmp -s "$omp_module_root/lifecycle.ts" "$KIT_ROOT/core/omp/substrate-quality/lifecycle.ts" \
-            && cmp -s "$omp_module_root/identity.ts" "$KIT_ROOT/core/omp/substrate-quality/identity.ts"; then
+            && cmp -s "$omp_module_root/identity.ts" "$KIT_ROOT/core/omp/substrate-quality/identity.ts" \
+            && { [[ ! $version =~ ^0*[1-9][0-9]*(\.|$) ]] \
+                || cmp -s "$omp_module_root/read-note.ts" "$KIT_ROOT/core/omp/substrate-quality/read-note.ts"; }; then
             read -r expected_hash _ < <(
                 cat "$KIT_ROOT/core/omp/substrate-quality.ts" \
                     "$KIT_ROOT/core/omp/substrate-quality/runtime.ts" \

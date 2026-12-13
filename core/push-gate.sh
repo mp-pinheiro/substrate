@@ -16,9 +16,25 @@ if [ "$#" -gt 0 ] && substrate_kit_major_at_least_one; then
     fi
 fi
 
-if gate_receipt_matches \
-    || (substrate-engine receipt matches) >/dev/null 2>&1 \
-    || { ! substrate_secondary_checkout && (substrate-engine maintenance receipt-matches) >/dev/null 2>&1; }; then
+push_receipt_matches() {
+    if substrate_kit_major_at_least_one; then
+        substrate-engine receipt matches >/dev/null 2>&1
+        return
+    fi
+    gate_receipt_matches \
+        || (substrate-engine receipt matches) >/dev/null 2>&1 \
+        || { ! substrate_secondary_checkout && (substrate-engine maintenance receipt-matches) >/dev/null 2>&1; }
+}
+
+record_push_receipt() {
+    if substrate_kit_major_at_least_one; then
+        substrate-engine receipt write push "$@"
+    else
+        write_gate_receipt push "$@"
+    fi
+}
+
+if push_receipt_matches; then
     success "push gate: exact-state receipt accepted"
     exit 0
 fi
@@ -28,7 +44,7 @@ if ! substrate-engine gate; then
 fi
 vcs=$(current_gate_vcs) || vcs=git
 commit=$(current_gate_revision) || { printf 'push blocked: cannot resolve the checked revision\n' >&2; exit 2; }
-if receipt=$(write_gate_receipt push "$commit" "$vcs"); then
+if receipt=$(record_push_receipt "$commit" "$vcs"); then
     if [ "$(jq -r '.reusable' <<< "$receipt")" = true ]; then
         success "push gate: green receipt recorded"
     else

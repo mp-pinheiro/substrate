@@ -26,8 +26,13 @@ type MarkerReport struct {
 
 func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, files []string, preview bool) (MarkerReport, error) {
 	var result MarkerReport
+	if s.Scoped {
+		if err := s.checkPolicy(); err != nil {
+			return result, err
+		}
+	}
 	var jobs []scanJob
-	sources := make(map[string][]string)
+	sources := make(map[string]string)
 	for _, rel := range files {
 		path := filepath.Join(root, rel)
 		info, err := os.Lstat(path)
@@ -47,23 +52,33 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		}
 		if bytes.Contains(data, []byte("gate:allow-")) {
 			jobs = append(jobs, scanJob{path: path, entry: entry})
-			sources[path] = splitBashLines(data)
+			sources[path] = string(data)
 		}
 	}
-	astSet, err := s.extractAST(ctx, jobs)
+	astSet, err := s.extractAST(ctx, jobs, false)
 	if err != nil {
 		return result, err
 	}
 	bundles := map[string]*regexBundle{}
 	for _, job := range jobs {
-		lines := sources[job.path]
-		ast := astSet[job.path]
+		source := sources[job.path]
+		lines := splitSourceLines(source)
+		matches := astSet[job.path]
+		ast := legacyASTComments(matches)
+		if s.Scoped {
+			if err := validateASTSource(job.path, source, matches); err != nil {
+				return result, err
+			}
+		}
 		bundle, err := bundleFor(bundles, job.entry.Markers)
 		if err != nil {
 			return result, err
 		}
 		name := strings.TrimPrefix(job.path, root+"/")
 		scan := func(scoped bool, without int) []Finding {
+			if scoped && s.Scoped {
+				return s.scanScoped(name, job.entry, source, matches, bundle, false, without).Findings
+			}
 			return scanLines(name, job.entry, lines, ast, bundle, s.allowTagsRe, scoped, without)
 		}
 		base := scan(true, 0)
@@ -72,6 +87,15 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			for _, finding := range base {
 				if !slices.ContainsFunc(old, finding.sameDiagnostic) {
 					result.New = append(result.New, finding)
+				}
+			}
+			continue
+		}
+		if s.Scoped {
+			spans, _ := extractSourceComments(name, source, lines, job.entry, matches)
+			for _, span := range spans {
+				for i, line := range span.lines {
+					reportMarkers(&result, name, span.start+i, line.raw, base, scan)
 				}
 			}
 			continue
@@ -88,22 +112,26 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			if state != nil {
 				comment, _ = state.scan(line)
 			}
-			for _, kind := range markerRe.FindAllString(comment, -1) {
-				m := Marker{Name: name, Line: i + 1, Kind: strings.TrimPrefix(kind, "gate:allow-")}
-				if kind == commentMarker {
-					m.Unused = true
-					for _, finding := range scan(true, i+1) {
-						if !slices.ContainsFunc(base, finding.sameDiagnostic) {
-							m.Unused = false
-							break
-						}
-					}
-				}
-				result.Markers = append(result.Markers, m)
-			}
+			reportMarkers(&result, name, i+1, comment, base, scan)
 		}
 	}
 	return result, nil
+}
+
+func reportMarkers(result *MarkerReport, name string, line int, text string, base []Finding, scan func(bool, int) []Finding) {
+	for _, kind := range markerRe.FindAllString(text, -1) {
+		m := Marker{Name: name, Line: line, Kind: strings.TrimPrefix(kind, "gate:allow-")}
+		if kind == commentMarker {
+			m.Unused = true
+			for _, finding := range scan(true, line) {
+				if !slices.ContainsFunc(base, finding.sameDiagnostic) {
+					m.Unused = false
+					break
+				}
+			}
+		}
+		result.Markers = append(result.Markers, m)
+	}
 }
 
 func astMarkerLines(ast map[int]string) map[int]string {

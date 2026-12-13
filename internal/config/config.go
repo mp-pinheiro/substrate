@@ -44,11 +44,16 @@ type Config struct {
 	Contracts      []Contract
 	Scopes         map[string]Scope
 	CommentTags    []string
+	Comment        CommentPolicy
+	Prose          ProsePolicy
+	DocsInclude    []string
 	Present        bool
 
 	contractsValid    bool
 	pathRulesInvalid  bool
 	legacyPathEntries bool
+	policyErr         error
+	baseUnscanned     *[]string
 }
 
 var defaultCommentTags = []string{"SAFETY:", "WHY:", "PERF:", "HACK:"}
@@ -61,7 +66,10 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("config: read %s: %w", path, err)
 	}
+	return ParseConfig(path, data)
+}
 
+func ParseConfig(path string, data []byte) (*Config, error) {
 	var top map[string]json.RawMessage
 	switch err := json.Unmarshal(data, &top); {
 	case err == nil && top != nil:
@@ -73,6 +81,11 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.Scopes = decodeScopes(top["scopes"])
 		cfg.Contracts, cfg.contractsValid = decodeContracts(top["contracts"])
 		cfg.CommentTags = decodeCommentTags(top["comment"])
+		var commentErr, proseErr error
+		cfg.Comment, commentErr = decodeCommentPolicy(top["comment"])
+		cfg.Prose, proseErr = decodeProsePolicy(top["prose"])
+		cfg.policyErr = errors.Join(commentErr, proseErr)
+		cfg.DocsInclude = decodeDocsInclude(top["docs"])
 		return cfg, nil
 	case err == nil && top == nil:
 		return nil, fmt.Errorf("config: parse %s: top-level value is null", path)

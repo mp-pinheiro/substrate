@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -131,9 +132,24 @@ func (c *Candidate) stage(ctx context.Context) error {
 	return nil
 }
 
-func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string) (_ []string, resultErr error) {
-	if repo.Kind != vcs.KindGit || kitver.Major(repo.Root) < 1 {
+func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string, comparisonTree *string) (_ []string, resultErr error) {
+	if kitver.Major(repo.Root) < 1 {
 		return nil, nil
+	}
+	baseID, err := checkpointRevision(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	baseEnv := []string{"SUBSTRATE_CHECKPOINT_CANDIDATE=1", "SUBSTRATE_DEPENDENCY_BASE="}
+	if baseID != "" {
+		*comparisonTree, err = gate.ResolveBaseTree(ctx, repo.Root, baseID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve checkpoint base tree: %w", err)
+		}
+		baseEnv[1] += *comparisonTree
+	}
+	if repo.Kind != vcs.KindGit {
+		return baseEnv, nil
 	}
 	var paths []string
 	hasManifest := false
@@ -146,15 +162,9 @@ func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string
 			paths = append(paths, path)
 		}
 	}
-	if !hasManifest {
-		return nil, nil
+	if !hasManifest || baseID == "" {
+		return baseEnv, nil
 	}
-	base, err := xshell.RunIn(ctx, repo.Root, "git", "rev-parse", "--verify", "HEAD")
-	if err := xshell.Check(base, err); err != nil {
-		return nil, fmt.Errorf("resolve dependency comparison base: %w", err)
-	}
-	baseID := strings.TrimSpace(string(base.Stdout))
-
 	temp, err := os.MkdirTemp("", "substrate-dependency-index-*")
 	if err != nil {
 		return nil, fmt.Errorf("create private dependency index directory: %w", err)
@@ -178,7 +188,7 @@ func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string
 	if err := xshell.Check(tree, err); err != nil {
 		return nil, fmt.Errorf("write dependency comparison tree: %w", err)
 	}
-	return []string{"SUBSTRATE_DEPENDENCY_BASE=" + baseID, "SUBSTRATE_DEPENDENCY_TREE=" + strings.TrimSpace(string(tree.Stdout))}, nil
+	return append(baseEnv, "SUBSTRATE_DEPENDENCY_TREE="+strings.TrimSpace(string(tree.Stdout))), nil
 }
 
 // RunGate runs the gate in the candidate tree with the given flags.
