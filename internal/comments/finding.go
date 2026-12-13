@@ -13,7 +13,7 @@ type Finding struct {
 	Text     string
 	Mode     config.Mode
 	span     int
-	identity string
+	endLine  int
 }
 
 func (f Finding) sameDiagnostic(other Finding) bool {

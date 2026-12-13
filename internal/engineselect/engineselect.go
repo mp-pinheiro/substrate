@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 const (
@@ -54,11 +56,12 @@ func Maybe(args []string, running string) (int, bool) {
 		return 0, false
 	}
 	switch args[0] {
-	case "version", "pin", "capabilities", "maintenance", "advisory", "comments":
+	case "version", "pin", "capabilities", "maintenance", "advisory":
 		return 0, false
 	}
-	bin, strict, err := Select(running)
-	if err == nil && bin != "" {
+	comments := args[0] == "comments"
+	bin, strict, err := selectEngine(running, comments)
+	if err == nil && bin != "" && (!comments || supportsComments(bin)) {
 		err = syscall.Exec(bin, append([]string{bin}, args...), append(os.Environ(), GuardEnv+"=1"))
 		err = fmt.Errorf("exec %s: %w", bin, err)
 	}
@@ -74,12 +77,19 @@ func Maybe(args []string, running string) (int, bool) {
 }
 
 func Select(running string) (string, bool, error) {
+	return selectEngine(running, false)
+}
+
+func selectEngine(running string, comments bool) (string, bool, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", false, nil
 	}
 	root, vendor, ok := findVendor(cwd)
 	if !ok || vendor.Version == "" || !known(vendor.Source) || Accepts(vendor.Source, vendor.Version, running) {
+		return "", false, nil
+	}
+	if comments && kitver.Major(root) < 1 {
 		return "", false, nil
 	}
 	strict := Published(vendor.Source)
@@ -94,6 +104,23 @@ func Select(running string) (string, bool, error) {
 		return "", true, fmt.Errorf("%s vendors published kit %s and its engine is unavailable: %w; connect once to download it, or run go install github.com/mp-pinheiro/substrate/cmd/substrate@v%s and put it on PATH as %s", root, vendor.Version, err, vendor.Version, engineName)
 	}
 	return bin, true, nil
+}
+
+func supportsComments(bin string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "capabilities")
+	cmd.Env = append(os.Environ(), GuardEnv+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if name == "comments" {
+			return true
+		}
+	}
+	return false
 }
 
 func findVendor(dir string) (string, vendorIdentity, bool) {

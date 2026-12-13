@@ -85,6 +85,21 @@ expect_findings() {
     done
 }
 
+expect_ci_infra() {
+    local needle="$1" check rc
+    git ls-files > "$T/ci-inventory"
+    for check in .substrate/checks.d/{65-python,76-typescript}-dependency-lock.sh; do
+        rc=0
+        GITHUB_EVENT_NAME=push REPO_ROOT="$PWD" SUBSTRATE_DIR="$PWD/.substrate" INVENTORY="$T/ci-inventory" \
+            bash "$check" > "$T/gate.log" 2>&1 || rc=$?
+        if [ "$rc" -ne 3 ] || ! grep -Fq "$needle" "$T/gate.log"; then
+            cat "$T/gate.log" >&2
+            printf '%s returned %s; wanted infrastructure error %s\n' "$check" "$rc" "$needle" >&2
+            exit 1
+        fi
+    done
+}
+
 checkpoint() {
     : > "$SUBSTRATE_TEST_DEPENDENCY_GATE_CALLS"
     "$engine" checkpoint --message 'fix: check dependency transaction' "$@" > "$T/checkpoint.log" 2>&1
@@ -201,13 +216,20 @@ printf '%s\n' 'raise SystemExit("project Python module must not run")' > "$T/pyt
 PYTHONPATH="$T/pythonpath" expect_green
 rm -- bunfig.toml untrusted-preload.js .env
 GITHUB_EVENT_NAME=pull_request expect_green
-printf '{"before":"%040d","repository":{"default_branch":"main"}}\n' 0 > "$GITHUB_EVENT_PATH"
+printf '{"before":"%040d","ref":"refs/heads/feature","repository":{"default_branch":"main"}}\n' 0 > "$GITHUB_EVENT_PATH"
 GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
-printf '{"before":"%040d","repository":{"default_branch":"main"}}\n' 1 > "$GITHUB_EVENT_PATH"
+printf '{"before":"%040d","ref":"refs/heads/feature","repository":{"default_branch":"main"}}\n' 1 > "$GITHUB_EVENT_PATH"
 GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
+printf '{"before":"%040d","ref":"refs/heads/main","repository":{"default_branch":"main"}}\n' 1 > "$GITHUB_EVENT_PATH"
+expect_ci_infra 'the rewritten push to the default branch refs/heads/main has no comparable previous tip'
 rewritten=$(git commit-tree "$base^{tree}" -m 'chore: rewritten tip')
-printf '{"before":"%s","repository":{"default_branch":"main"}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
+printf '{"before":"%s","ref":"refs/heads/feature","repository":{"default_branch":"main"}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
 GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
+printf '{"before":"%s","ref":"refs/heads/release","repository":{"default_branch":"release"}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
+expect_ci_infra 'the rewritten push to the default branch refs/heads/release has no comparable previous tip'
+git clone -q --depth=1 "file://$T/repo" "$T/shallow"
+printf '{"before":"%s","ref":"refs/heads/main","repository":{"default_branch":"main"}}\n' "$base" > "$GITHUB_EVENT_PATH"
+(cd "$T/shallow" && expect_ci_infra 'fetch-depth: 0')
 
 git commit -qm locks
 mkdir -p tools/legacy
@@ -230,6 +252,16 @@ expect_findings 'tools/bun/package.json: new devDependencies entry sibling (file
 
 git commit -qm 'seed Bun project with missing resolution'
 git update-ref refs/remotes/origin/main HEAD
+(
+    export JJ_USER=substrate JJ_EMAIL=substrate@localhost
+    jj git clone --no-colocate "$T/repo" "$T/origin-clone" > "$T/jj.log" 2>&1
+    cd "$T/origin-clone"
+    jq '.dependencies["never-resolved"] = "^1.0.0"' apps/primary/package.json > "$T/new-package.json"
+    mv "$T/new-package.json" apps/primary/package.json
+    jj describe -m 'feat: add an unlocked dependency' >> "$T/jj.log" 2>&1
+    jj new >> "$T/jj.log" 2>&1
+    expect_findings 'apps/primary/package.json: new dependencies entry never-resolved'
+)
 jj git init --colocate > "$T/jj.log" 2>&1 || { cat "$T/jj.log" >&2; exit 1; }
 jj --config git.colocate=false workspace add -r main "$T/noncolocated" >> "$T/jj.log" 2>&1 || { cat "$T/jj.log" >&2; exit 1; }
 if [ -e "$T/noncolocated/.git" ]; then

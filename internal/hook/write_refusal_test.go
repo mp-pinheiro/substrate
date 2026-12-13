@@ -15,6 +15,7 @@ import (
 const writeTestLangMap = `{
   ".yml": {"mode":"line","markers":["#"]},
   ".ts": {"mode":"line","markers":["//"]},
+  ".json": {"mode":"exempt"},
   ".py": {"mode":"ast","ast_lang":"python","markers":["#"]}
 }`
 
@@ -68,11 +69,11 @@ func writePolicyCase(t *testing.T, e env, tool, name, mode, event string, fields
 	}
 	v, malformed := decodePayload(data)
 	payload := hookPayload{data: data, value: v, malformed: malformed}
-	in, cfg, err := pathInput(e, payload)
+	in, cfg, err := pathInput(e, payload, 1)
 	if err != nil || in.FilePath == "" {
 		t.Fatalf("could not resolve fixture path %q: %v", in.FilePath, err)
 	}
-	return protectWriteDecision(context.Background(), e, payload, in, cfg)
+	return protectWriteDecision(context.Background(), e, payload, in, cfg, true)
 }
 
 func writeFixtureDecision(t *testing.T, e env, name, content string) policy.Decision {
@@ -124,7 +125,7 @@ func TestWriteRefusalMessages(t *testing.T) {
 	}{
 		{"intent", `{}`, "job.yml", writeTestSource + restatesState, intentRefusal},
 		{
-			"attempted rule demotion", `{"comment":{"policy":"intent","block":[],"advisory":["restates-code"],"rules":{"restates-code":"advisory"}},"prose":{"block":[],"advisory":["artifacts"]}}`,
+			"empty promotion lists keep defaults", `{"comment":{"policy":"intent","block":[]},"prose":{"block":[]}}`,
 			"job.yml", writeTestSource + restatesState, intentRefusal,
 		},
 		{
@@ -165,9 +166,15 @@ func TestWriteMarkerApproval(t *testing.T) {
 			if _, stderr, code := hookOutput(d, false); code != 2 || !strings.Contains(string(stderr), tc.want) {
 				t.Fatalf("the legacy protocol did not refuse the marker: exit=%d stderr=%q", code, stderr)
 			}
-			d = writePolicyCase(t, e, "Write", tc.name, "bypassPermissions", "PreToolUse", fields)
-			if d.Level != policy.LevelBlock || !strings.HasPrefix(d.Message, tc.want+"\n") {
-				t.Fatalf("Claude's bypass mode did not refuse the marker: %v", d)
+			for _, mode := range []string{"bypassPermissions", "dontAsk"} {
+				d = writePolicyCase(t, e, "Write", tc.name, mode, "PreToolUse", fields)
+				if d.Level != policy.LevelBlock || !strings.HasPrefix(d.Message, tc.want+"\n") {
+					t.Fatalf("Claude mode %s did not refuse the marker: %v", mode, d)
+				}
+			}
+			d = writePolicyCase(t, e, "Write", tc.name, "auto", "PreToolUse", fields)
+			if d.Level != policy.LevelAsk {
+				t.Fatalf("Claude auto mode should still ask for a marker: %v", d)
 			}
 			writeReadNoteFixture(t, e.repoRoot, tc.name, tc.after)
 			if d := writeFixtureDecision(t, e, tc.name, "\n"+tc.after); d.Level != policy.LevelAllow {
@@ -230,7 +237,7 @@ func TestWriteRefusalUnavailableCommittedConfig(t *testing.T) {
 	}{
 		{"unborn branch", nil, false, policy.LevelBlock},
 		{"no config at HEAD", writeString(""), false, policy.LevelBlock},
-		{"unparseable config at HEAD", writeString("{"), false, policy.LevelAllow},
+		{"unparseable config at HEAD", writeString("{"), false, policy.LevelBlock},
 		{"unreadable config at HEAD", writeString(writeDirectives), true, policy.LevelAllow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,8 +249,12 @@ func TestWriteRefusalUnavailableCommittedConfig(t *testing.T) {
 				}
 			}
 			writeReadNoteFixture(t, e.repoRoot, "substrate.json", writeDirectives)
-			if d := writeFixtureDecision(t, e, "job.yml", writeTestSource+writeTestComment+"\n"); d.Level != tc.want {
+			d := writeFixtureDecision(t, e, "job.yml", writeTestSource+writeTestComment+"\n")
+			if d.Level != tc.want {
 				t.Fatalf("got level %v, want level %v: %v", d.Level, tc.want, d.Message)
+			}
+			if tc.name == "unparseable config at HEAD" && !strings.Contains(d.Message, "committed substrate.json is invalid") {
+				t.Fatalf("an invalid base was not diagnosed: %v", d)
 			}
 		})
 	}
@@ -339,5 +350,103 @@ func TestWriteRefusalChecksJSONPatchRenameDestination(t *testing.T) {
 	})
 	if d.Level != policy.LevelBlock || !strings.Contains(d.Message, "job.yml:2: authored-comment:") {
 		t.Fatalf("JSON patch wrote a finding at its move destination: %v", d)
+	}
+}
+
+func TestWriteRefusalSkipIgnoredOnlyWhenUntracked(t *testing.T) {
+	e := writeFixture(t, writeString(writeDirectives))
+	writeReadNoteFixture(t, e.repoRoot, ".gitignore", "scratch/\n")
+	writeReadNoteFixture(t, e.repoRoot, "scratch/retained.yml", writeTestSource)
+	writeGit(t, e.repoRoot, "add", "-f", "scratch/retained.yml")
+	after := writeTestSource + writeTestComment + "\n"
+	for name, want := range map[string]policy.Level{
+		"scratch/new.yml": policy.LevelAllow, "scratch/retained.yml": policy.LevelBlock, "regular.yml": policy.LevelBlock,
+	} {
+		if d := writeFixtureDecision(t, e, name, after); d.Level != want {
+			t.Errorf("write to %s: got %v, want level %v", name, d, want)
+		}
+	}
+}
+
+func TestWriteRefusalUsesPhysicalTarget(t *testing.T) {
+	cfg := `{"comment":{"policy":"directives"},"unscanned":["unscanned/**"]}`
+	e := writeFixture(t, &cfg)
+	writeReadNoteFixture(t, e.repoRoot, "unscanned/kept.yml", writeTestSource)
+	if err := os.Symlink("unscanned", filepath.Join(e.repoRoot, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alias/kept.yml", "alias/missing/new.yml"} {
+		if d := writeFixtureDecision(t, e, name, writeTestSource+writeTestComment+"\n"); d.Level != policy.LevelAllow {
+			t.Errorf("unscanned file via symlinked directory %s was refused: %v", name, d)
+		}
+	}
+	if err := os.Symlink(".", filepath.Join(e.repoRoot, "physical")); err != nil {
+		t.Fatal(err)
+	}
+	if d := writeFixtureDecision(t, e, "physical/kept.yml", writeTestSource+writeTestComment+"\n"); d.Level != policy.LevelBlock || !strings.Contains(d.Message, "\nkept.yml:2:") {
+		t.Errorf("a write through a symlinked directory lost the real finding path: %v", d)
+	}
+}
+
+func TestWriteRefusalInvalidPolicyCanBeRepaired(t *testing.T) {
+	e := writeFixture(t, writeString(writeDirectives))
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", `{"comment":{"policy":"intnet"}}`)
+	if d := writeFixtureDecision(t, e, "substrate.json", writeDirectives); d.Level != policy.LevelAsk || !strings.Contains(d.Message, "holds this repo's Substrate policy") {
+		t.Errorf("a repair must retain the governance ask: %v", d)
+	}
+	if d := writeFixtureDecision(t, e, "data.json", "{}\n"); d.Level != policy.LevelAllow {
+		t.Errorf("an exempt JSON file was refused: %v", d)
+	}
+	if d := writeFixtureDecision(t, e, "job.yml", writeTestSource+writeTestComment+"\n"); d.Level != policy.LevelBlock || !strings.Contains(d.Message, "invalid comment or prose policy") {
+		t.Errorf("an invalid policy no longer blocks a source edit: %v", d)
+	}
+}
+
+func TestWriteRefusalClaudeUncertainDeletion(t *testing.T) {
+	e := writeFixture(t, writeString(writeDirectives))
+	writeReadNoteFixture(t, e.repoRoot, "job.yml", writeTestSource+"second: steady\n")
+	deletion := map[string]any{"old_string": "second: steady", "new_string": ""}
+	change := map[string]any{"old_string": "state: steady", "new_string": "state: steady\n" + writeTestComment}
+	if d := writePolicyCase(t, e, "MultiEdit", "job.yml", "default", "PreToolUse", map[string]any{"edits": []map[string]any{deletion, change}}); d.Level != policy.LevelAllow {
+		t.Errorf("an uncertain MultiEdit was judged as exact: %v", d)
+	}
+	change["new_string"] = "state: steady\n" + writeTestMarker
+	if d := writePolicyCase(t, e, "MultiEdit", "job.yml", "default", "PreToolUse", map[string]any{"edits": []map[string]any{deletion, change}}); d.Level != policy.LevelAsk || !strings.Contains(d.Message, "gate:allow-comment") {
+		t.Errorf("an uncertain MultiEdit lost the marker ask: %v", d)
+	}
+}
+
+func TestWriteRefusalJJUsesFirstParentOfMerge(t *testing.T) {
+	if _, err := exec.LookPath("jj"); err != nil {
+		t.Skip("jj unavailable")
+	}
+	e := writeFixture(t, writeString("{}"))
+	t.Setenv("JJ_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("jj", args...)
+		cmd.Dir = e.repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("jj %v: %v\n%s", args, err, out)
+		}
+	}
+	run("git", "init", "--colocate")
+	run("bookmark", "create", "shared-base", "-r", "@-")
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", writeDirectives)
+	run("bookmark", "create", "refusing-parent", "-r", "@")
+	run("new", "shared-base")
+	writeReadNoteFixture(t, e.repoRoot, "unrelated", "second parent\n")
+	run("bookmark", "create", "other-parent", "-r", "@")
+	run("new", "refusing-parent", "other-parent")
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", "{}")
+	after := writeTestSource + writeTestComment + "\n"
+	if d := writeFixtureDecision(t, e, "job.yml", after); d.Level != policy.LevelBlock || !strings.Contains(d.Message, "authored-comment") {
+		t.Fatalf("the first parent of the jj merge did not govern the write: %v", d)
+	}
+	run("new", "other-parent", "refusing-parent")
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", "{}")
+	if d := writeFixtureDecision(t, e, "job.yml", after); d.Level != policy.LevelAllow {
+		t.Fatalf("a policy from the second parent governed the write: %v", d)
 	}
 }

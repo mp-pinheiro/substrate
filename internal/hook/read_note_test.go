@@ -176,6 +176,22 @@ func TestReadNoteDedupe(t *testing.T) {
 	}
 }
 
+func TestReadNoteDedupePerClaudeSubagent(t *testing.T) {
+	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:src/debt.go":2}}`)
+	ctx := context.Background()
+	for _, agent := range []string{"", "agent-one", "agent-two"} {
+		data := []byte(fmt.Sprintf(`{"session_id":"shared-session","agent_id":%q,"cwd":%q,"tool_input":{"file_path":"src/debt.go"}}`, agent, e.repoRoot))
+		value, malformed := decodePayload(data)
+		payload := hookPayload{data: data, value: value, malformed: malformed}
+		if got := readNoteContext(t, readNote(ctx, e, payload)); !strings.Contains(got, "2 grandfathered comment finding(s)") {
+			t.Errorf("agent %q did not see its first read note: %q", agent, got)
+		}
+		if got := readNote(ctx, e, payload); len(got) != 0 {
+			t.Errorf("agent %q got a repeated note: %s", agent, got)
+		}
+	}
+}
+
 func TestReadNoteDedupeParallel(t *testing.T) {
 	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:src/debt.go":2}}`)
 	p := readNotePayload("session", e.repoRoot, "path", "src/debt.go")

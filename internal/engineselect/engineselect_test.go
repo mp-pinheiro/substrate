@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -223,5 +224,40 @@ func TestMaybeFailsClosedForPublishedKits(t *testing.T) {
 	t.Setenv(GuardEnv, "1")
 	if code, stop := Maybe([]string{"gate"}, "1.0.0"); stop || code != 0 {
 		t.Fatalf("Maybe under the guard = %d, %v; a selected engine must not select again", code, stop)
+	}
+}
+
+func TestCommentsUsesPinnedEngineOnlyWhenSupported(t *testing.T) {
+	if os.Getenv("SUBSTRATE_COMMENTS_TEST_CHILD") == "1" {
+		Maybe([]string{"comments", "--summary"}, "1.2.0")
+		if _, err := fmt.Fprintln(os.Stdout, "running engine"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, tc := range []struct {
+		name, kit, advertised, want string
+	}{
+		{"1.x capability present", "1.1.0", "comments", "pinned comments --summary"},
+		{"1.x capability missing", "1.1.0", "gate", "running engine"},
+		{"0.x stays on PATH engine", "0.4.7", "comments", "running engine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := consumer(t, "worktree", tc.kit)
+			if err := os.WriteFile(filepath.Join(root, ".substrate", "VERSION"), []byte(tc.kit+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := pathEngine(t, tc.kit)
+			script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\nversion) echo %s;;\ncapabilities) echo %s;;\ncomments) echo pinned \"$@\";;\nesac\n", tc.kit, tc.advertised)
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestCommentsUsesPinnedEngineOnlyWhenSupported$")
+			cmd.Env = append(os.Environ(), "SUBSTRATE_COMMENTS_TEST_CHILD=1")
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.SplitN(string(out), "\n", 2)[0] != tc.want {
+				t.Fatalf("comments used the wrong engine: %q (%v), want %q", out, err, tc.want)
+			}
+		})
 	}
 }

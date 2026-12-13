@@ -3,8 +3,8 @@ package config
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,83 +61,149 @@ type ProsePolicy struct {
 	Placeholders []string
 }
 
+func decodePolicyFields(raw json.RawMessage, section string, fields map[string]any) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if raw[0] != '{' {
+		return fmt.Errorf("%s must be an object", section)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("%s: %w", section, err)
+	}
+	seen := make(map[string]struct{}, len(fields))
+	var unknown error
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("%s: %w", section, err)
+		}
+		key := token.(string)
+		folded := strings.ToLower(key)
+		if _, ok := seen[folded]; ok {
+			return fmt.Errorf("%s: duplicate key %q", section, key)
+		}
+		seen[folded] = struct{}{}
+		dest, ok := fields[key]
+		if !ok {
+			if unknown == nil {
+				unknown = fmt.Errorf("%s: unknown key %q", section, key)
+			}
+			dest = new(json.RawMessage)
+		}
+		if err := dec.Decode(dest); err != nil {
+			return fmt.Errorf("%s.%s: %w", section, key, err)
+		}
+	}
+	return unknown
+}
+
 func decodeCommentPolicy(raw json.RawMessage) (CommentPolicy, error) {
 	p := CommentPolicy{Policy: PolicyIntent}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(raw) == 0 {
 		return p, nil
 	}
-	var v struct {
-		Policy      *string  `json:"policy"`
-		Block       []string `json:"block"`
-		DocComments *string  `json:"doc_comments"`
-		TaskFormat  *string  `json:"task_format"`
+	var policy, docComments, taskFormat *string
+	var block, tags []string
+	if err := decodePolicyFields(raw, "comment", map[string]any{
+		"policy": &policy, "block": &block, "doc_comments": &docComments, "task_format": &taskFormat, "allow_tags": &tags,
+	}); err != nil {
+		return p, err
 	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return p, fmt.Errorf("comment: %w", err)
+	if slices.Contains(tags, "") {
+		return p, fmt.Errorf("comment.allow_tags must not contain an empty prefix")
 	}
-	if v.Policy != nil {
-		if *v.Policy != PolicyIntent && *v.Policy != PolicyDirectives {
-			return p, fmt.Errorf("comment.policy must be %q or %q, found %q", PolicyIntent, PolicyDirectives, *v.Policy)
+	if policy != nil {
+		if *policy != PolicyIntent && *policy != PolicyDirectives {
+			return p, fmt.Errorf("comment.policy must be %q or %q, found %q", PolicyIntent, PolicyDirectives, *policy)
 		}
-		p.Policy = *v.Policy
+		p.Policy = *policy
 	}
-	for _, rule := range v.Block {
+	for _, rule := range block {
 		if !slices.Contains(CommentRuleIDs, rule) {
 			return p, fmt.Errorf("comment.block names unknown rule %q", rule)
 		}
 	}
-	p.Block = v.Block
-	if v.DocComments != nil {
-		if *v.DocComments != DocCommentsAllowed && *v.DocComments != DocCommentsRefused {
-			return p, fmt.Errorf("comment.doc_comments must be %q or %q, found %q", DocCommentsAllowed, DocCommentsRefused, *v.DocComments)
+	p.Block = block
+	if docComments != nil {
+		if *docComments != DocCommentsAllowed && *docComments != DocCommentsRefused {
+			return p, fmt.Errorf("comment.doc_comments must be %q or %q, found %q", DocCommentsAllowed, DocCommentsRefused, *docComments)
 		}
-		p.DocComments = *v.DocComments
+		p.DocComments = *docComments
 	}
-	if v.TaskFormat != nil {
-		if _, err := regexp.Compile(*v.TaskFormat); err != nil {
+	if taskFormat != nil {
+		if _, err := regexp.Compile(*taskFormat); err != nil {
 			return p, fmt.Errorf("comment.task_format is not a valid regular expression: %w", err)
 		}
-		p.TaskFormats = []string{*v.TaskFormat}
+		p.TaskFormats = []string{*taskFormat}
 	}
 	return p, nil
 }
 
 func decodeProsePolicy(raw json.RawMessage) (ProsePolicy, error) {
 	p := ProsePolicy{Preset: PresetDefault}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(raw) == 0 {
 		return p, nil
 	}
-	var v struct {
-		Include      *[]string `json:"include"`
-		Block        []string  `json:"block"`
-		Preset       *string   `json:"preset"`
-		Placeholders []string  `json:"placeholders"`
+	var include *[]string
+	var block, placeholders []string
+	var preset *string
+	if err := decodePolicyFields(raw, "prose", map[string]any{
+		"include": &include, "block": &block, "preset": &preset, "placeholders": &placeholders,
+	}); err != nil {
+		return p, err
 	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return p, fmt.Errorf("prose: %w", err)
+	if include != nil {
+		for _, pattern := range *include {
+			if !validDocsPattern(pattern) {
+				return p, fmt.Errorf("prose.include must contain repository-relative globs, found %q", pattern)
+			}
+		}
+		p.Include, p.IncludeSet = *include, true
 	}
-	if v.Include != nil {
-		p.Include, p.IncludeSet = *v.Include, true
-	}
-	for _, pack := range v.Block {
+	for _, pack := range block {
 		if !slices.Contains(ProsePackIDs, pack) {
 			return p, fmt.Errorf("prose.block names unknown pack %q", pack)
 		}
 	}
-	p.Block = v.Block
-	if v.Preset != nil {
-		if *v.Preset != PresetDefault && *v.Preset != PresetStrict {
-			return p, fmt.Errorf("prose.preset must be %q or %q, found %q", PresetDefault, PresetStrict, *v.Preset)
+	p.Block = block
+	if preset != nil {
+		if *preset != PresetDefault && *preset != PresetStrict {
+			return p, fmt.Errorf("prose.preset must be %q or %q, found %q", PresetDefault, PresetStrict, *preset)
 		}
-		p.Preset = *v.Preset
+		p.Preset = *preset
 	}
-	for _, pattern := range v.Placeholders {
+	for _, pattern := range placeholders {
 		if _, err := regexp.Compile(pattern); err != nil {
 			return p, fmt.Errorf("prose.placeholders has an invalid regular expression %q: %w", pattern, err)
 		}
 	}
-	p.Placeholders = v.Placeholders
+	p.Placeholders = placeholders
 	return p, nil
+}
+
+func validDocsPattern(pattern string) bool {
+	if pattern == "" || pattern == "." || pattern == ".." || strings.HasPrefix(pattern, "../") ||
+		path.IsAbs(pattern) || path.Clean(pattern) != pattern || strings.ContainsAny(pattern, "\\:") {
+		return false
+	}
+	for _, ch := range pattern {
+		if ch < 0x20 || ch == 0x7f {
+			return false
+		}
+	}
+	for {
+		part, rest, more := strings.Cut(pattern, "/")
+		if part == ".git" {
+			return false
+		}
+		if !more {
+			return true
+		}
+		pattern = rest
+	}
 }
 
 func decodeDocsInclude(raw json.RawMessage) []string {
@@ -155,6 +221,32 @@ func decodeDocsInclude(raw json.RawMessage) []string {
 
 func (c *Config) PolicyErr() error {
 	return c.policyErr
+}
+
+func (c *Config) BasePolicyErr() error {
+	return c.basePolicyErr
+}
+
+func (c *Config) WithInvalidBase(err error) *Config {
+	if c.policyErr != nil {
+		return c
+	}
+	out := *c
+	out.basePolicyErr = fmt.Errorf("committed substrate.json is invalid: %w; using the candidate configuration", err)
+	return &out
+}
+
+func (c *Config) SlopCheckDisabled(name string) bool {
+	matches := func(entries []string) bool {
+		for _, entry := range entries {
+			if strings.Contains(entry, name) {
+				return true
+			}
+		}
+		return false
+	}
+	return matches(c.disabledChecks) &&
+		(c.basePolicyErr != nil || c.comparison != nil && matches(c.comparison.disabledChecks))
 }
 
 func (c *Config) Directives() bool {
@@ -279,14 +371,15 @@ func Stricter(base, cand *Config) *Config {
 	if cand == nil {
 		return base
 	}
-	if base == nil || !base.Present {
+	if cand.policyErr != nil || base == nil || !base.Present {
 		return cand
 	}
-	out := *cand
-	out.policyErr = errors.Join(base.policyErr, cand.policyErr)
-	if base.Directives() {
-		out.Comment.Policy = PolicyDirectives
+	if base.policyErr != nil {
+		return cand.WithInvalidBase(base.policyErr)
 	}
+	out := *cand
+	out.comparison = base
+	out.Comment.Policy = base.PolicyName()
 	out.Comment.Block = union(base.Comment.Block, cand.Comment.Block)
 	if out.Directives() {
 		out.Comment.DocComments = DocCommentsRefused

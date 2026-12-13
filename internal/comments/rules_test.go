@@ -232,13 +232,13 @@ func TestDocRestatesNamePairs(t *testing.T) {
 func TestPythonDocSpans(t *testing.T) {
 	scanner, lm, _ := profileScanner(t, "python")
 	source := strings.Join([]string{
-		"#!/usr/bin/env python3", "r\"Module contract.\"", "", "class Policy:", "    # per tenant", "    b'Binary contract.'",
-		"    @cached", "    async def user(self):", "        F\"\"\"Return the user only after authentication.",
+		"#!/usr/bin/env python3", "r\"Module contract.\"", "", "class Policy:", "    # per tenant", "    u'Unicode contract.'",
+		"    @cached", "    async def user(self):", "        r\"\"\"Return the user only after authentication.",
 		"", "        The ID is immutable.\"\"\"", "        return subject", "        'Not a docstring'", "",
 		"def current(): ((\"Current contract.\"))", "def joined():", "    'Joined ' 'contract.'", "",
 		"if enabled:", "    'Not a module, class, or function body'", "value = \"unrelated\"",
 		"def calls():", "    print('Not a docstring')", "def interpolates():", "    ('Not ' + 'a docstring')",
-		"def dynamic():", "    F\"Random {helper(\"name\")}.\"",
+		"def dynamic():", "    'Random {helper(\"name\")}.'",
 	}, "\n") + "\n"
 	var called []DocSpan
 	scanner.DocCheck = func(doc DocSpan) []Finding {
@@ -250,10 +250,12 @@ func TestPythonDocSpans(t *testing.T) {
 	}
 	got := scanCommentFixture(t, scanner, lm, "sample.py", source)
 	want := []DocSpan{
-		{2, 2, "Module contract.", "sample"}, {6, 6, "Binary contract.", "Policy"},
-		{9, 11, "Return the user only after authentication.\n\nThe ID is immutable.", "user"},
-		{15, 15, "Current contract.", "current"}, {17, 17, "Joined contract.", "joined"},
-		{27, 27, "Random {helper(\"name\")}.", "dynamic"},
+		{Start: 2, End: 2, TextLine: 2, Text: "Module contract.", Decl: "sample"},
+		{Start: 6, End: 6, TextLine: 6, Text: "Unicode contract.", Decl: "Policy"},
+		{Start: 9, End: 11, TextLine: 9, Text: "Return the user only after authentication.\n\nThe ID is immutable.", Decl: "user"},
+		{Start: 15, End: 15, TextLine: 15, Text: "Current contract.", Decl: "current"},
+		{Start: 17, End: 17, TextLine: 17, Text: "Joined contract.", Decl: "joined"},
+		{Start: 27, End: 27, TextLine: 27, Text: "Random {helper(\"name\")}.", Decl: "dynamic"},
 	}
 	if !slices.Equal(got.Docs, want) || !slices.Equal(called, want) {
 		t.Fatalf("docs %+v, hook calls %+v, want %+v", got.Docs, called, want)

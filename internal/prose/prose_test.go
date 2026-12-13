@@ -86,15 +86,22 @@ func TestMarkdownSkippedRegions(t *testing.T) {
 		{"tilde-fence", "~~~~\n```\n" + citation + "\n~~~~~~"},
 		{"fence-in-list", "- Read the example:\n  ~~~\n  " + citation + "\n  ~~~"},
 		{"indented-code", "The parser reads the tags.\n\n    " + citation + "\n\n\t" + citation},
+		{"indented-code-in-list", "1. Install:\n\n        " + citation + " " + marker},
+		{"indented-code-after-atx", "# Install\n    " + citation},
+		{"indented-code-after-setext", "Install\n=======\n    " + citation},
+		{"indented-code-after-fence", "```\nexample\n```\n    " + citation},
+		{"indented-code-after-break", "Install below.\n***\n    " + citation},
 		{"inline-code", "The parser reads `` `" + citation + "` `` before it validates the length."},
 		{"multiline-inline-code", "The parser reads ``" + citation + "\nlabel " + marker + "`` before it validates the length."},
 		{"html-block", "<div class=\"" + citation + "\">\n" + citation + "\n</div>"},
 		{"raw-html-block", "<SCRIPT>\n\n" + citation + "\n</ScRiPt>"},
 		{"html-declaration", "<![CDATA[\n" + citation + "\n]]>"},
-		{"html-comment", "The reader <!-- " + citation + "\n# This is not a heading\n" + citation + " --> validates the input."},
+		{"html-comment", "The reader <!-- " + citation + "\nignores " + citation + " --> and checks the input."},
 		{"standalone-html-comment", "<!-- " + citation + "\n~~~\n" + citation + " -->"},
 		{"destinations", "Read [the record](https://example.com/oaicite_(7) 'Great question') and ![the diagram](<a/" + citation + ">)."},
 		{"reference-destinations", "Read [the record][Great question] and ![the diagram][oaicite].\n\n[Great question]:\n  <https://example.com/oaicite>\n  \"" + citation + "\"\n[oaicite]: /assets/diagram.svg"},
+		{"normalized-forward-reference", "Read [the record][ GREAT\tquestion ].\n\n[Great question]: /target"},
+		{"escaped-table-pipe", "| a | b |\n| - | - |\n| `x \\| " + citation + " \\| y` | z |"},
 		{"autolinks", "See <https://example.com/oaicite> or email <oaicite@example.com>."},
 		{"quote", "> Quote starts here.\n> " + citation + "\n" + citation},
 		{"quote-fence", "> ```\n> " + citation + "\n> ```"},
@@ -165,6 +172,56 @@ func TestOrdinaryMarkdownRemainsVisible(t *testing.T) {
 	}
 }
 
+func TestMarkdownArtifactLines(t *testing.T) {
+	cases := []struct {
+		name, text string
+		lines      []int
+	}{
+		{"unclosed inline comment", "Type <!-- to open.\n\nLater " + citation, []int{3}},
+		{"inline comment across heading", "The reader <!-- " + citation + "\n# This is a heading\n" + citation + " --> validates the input.", []int{1, 3}},
+		{"short inline comment", "The reader <!--> " + citation + " --> checks input.", []int{1}},
+		{"short inline comment with dash", "The reader <!---> " + citation + " --> checks input.", []int{1}},
+		{"single token footnote", "The parser stopped.[^1]\n\n[^1]: " + citation, []int{3}},
+		{"indented footnote body", "The parser stopped.[^1]\n[^1]:\n    " + citation, []int{3}},
+		{"escaped footnote label", "The parser stopped.[^a\\b]\n\n[^a\\b]: " + citation, []int{3}},
+		{"undefined references", "[3†source][5†source]\n\n[source: 1][source: 2]", []int{1, 1, 3, 3}},
+		{"reference label in fenced code", "[result][3†source]\n\n```\n[3†source]: /record\n```", []int{1}},
+		{"reference definitions do not start indented code", "[record]: /record\n    " + citation, []int{2}},
+		{"quote list keeps lazy paragraph text quoted", "> - Quoted text\nType <!-- to comment.\n" + citation, nil},
+		{"indented list is lazy quoted prose", "> The reply had sources:\n    - turn0search3 shows the latency.\n\nOutside " + citation, []int{4}},
+		{"indented fence is lazy quoted prose", "> The export ended with a fence:\n    ```\n    " + citation + "\n\nOutside " + citation, []int{5}},
+		{"type seven HTML cannot interrupt a lazy quote", "> The format allows inline HTML.\n<span>\n    - quoted detail\n" + citation + "\n\nOutside " + citation, []int{6}},
+		{"unindented list interrupts a quote", "> The reply had sources:\n- " + citation, []int{2}},
+		{"HTML block closed by another raw tag", "<pre>\n" + citation + "\n</ScRiPt>\n" + citation, []int{4}},
+		{"unescaped pipe breaks code span", "| a | b |\n| - | - |\n| `x | " + citation + " | y` |", []int{3}},
+		{"lazy continuation keeps list fence scoped", "- Read the file.\nThe next step follows.\n  ```\n  " + citation + "\nOutside the list " + citation, []int{5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []int
+			result := scan(tc.text, &config.Config{})
+			for _, f := range result.Findings {
+				if f.Pack == config.PackArtifacts && f.Rule == "chat-citation" {
+					lines = append(lines, f.Line)
+				}
+			}
+			if !slices.Equal(lines, tc.lines) {
+				t.Fatalf("want citations on %v, got %v", tc.lines, result.Findings)
+			}
+		})
+	}
+}
+
+func TestPlaceholdersAcrossCodeSpans(t *testing.T) {
+	cfg := &config.Config{Prose: config.ProsePolicy{Placeholders: []string{`TBD.*`, `\[TODO[^\]]*\]`, `\{\{[A-Z_]+\}\}`}}}
+	text := "TBD, see `release.md`.\n\n[TODO: describe `--flag`]\n\nShow `{{VERSION}}` as code."
+	for _, result := range [][]Finding{scan(text, cfg).Findings, CheckText("message", text, CommitMessage, cfg)} {
+		if len(result) != 2 || result[0].Line != 1 || result[1].Line != 3 || result[0].Rule != "placeholder" || result[1].Rule != "placeholder" {
+			t.Errorf("want placeholders on lines 1 and 3, got %v", result)
+		}
+	}
+}
+
 func TestMarkerIsLineScoped(t *testing.T) {
 	marker := "<!-- gate:allow-prose -->"
 	text := citation + " " + marker + " " + marker + "\nThe second line has " + citation + ".\n\n" + marker
@@ -174,6 +231,19 @@ func TestMarkerIsLineScoped(t *testing.T) {
 	}
 	if len(result.Findings) != 1 || result.Findings[0].Line != 2 {
 		t.Fatalf("want only the finding on line 2, got %v", result.Findings)
+	}
+}
+
+func TestTableMarkerAfterLastPipe(t *testing.T) {
+	header := "| Step | Entry |\n| --- | --- |\n"
+	text := header + "| Parse | " + citation + " | <!-- gate:allow-prose -->\n| Write | " + citation + " |"
+	result := scan(text, strictConfig())
+	if !slices.Equal(result.Markers, []int{3}) || len(result.Findings) != 1 || result.Findings[0].Line != 4 {
+		t.Fatalf("want a marker on line 3 and a finding on line 4; got %v and %v", result.Markers, result.Findings)
+	}
+	quoted := scan(header+"| Parse | "+citation+" | `<!-- gate:allow-prose -->`", strictConfig())
+	if len(quoted.Markers) != 0 || len(quoted.Findings) != 1 || quoted.Findings[0].Line != 3 {
+		t.Fatalf("marker inside code should not exempt the row: %v, %v", quoted.Markers, quoted.Findings)
 	}
 }
 
@@ -202,6 +272,75 @@ func TestCheckTextModes(t *testing.T) {
 	}
 }
 
+func TestCitationArtifacts(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"fix(fhir): follow contentReference when expanding", false},
+		{"Compare the ContentReference type with the old page type.", false},
+		{"The export includes an oai_citation field.", false},
+		{"The record shows " + citation, true},
+		{"The record shows [oai_citation:1‡en.wikipedia.org](https://en.wikipedia.org/wiki/Independent_Together).", true},
+		{`The record shows ({"attribution":{"attributableIndex":"1009-1"}}).`, true},
+		{`The record shows ]({"attribution":{"attributableIndex":"1009-1"}).`, true},
+		{`The record shows ^[She was born in 1939.]({"attribution":{"attributableIndex":"1009-1"}}).`, true},
+		{`The record shows ({“attribution”:{“attributableIndex”:“3795-0”}}).`, true},
+		{"The record shows 【29†L582-L589】.", true},
+		{"The record shows 【85†L261-269】.", true},
+		{"The record shows [attached_file:1].", true},
+		{"The record shows [web:1].", true},
+		{"The record shows \uEA010\uEA02.", true},
+		{"The attributableIndex and attached_file fields are present.", false},
+		{"The record contains only \uEA01 and \uEA02.", false},
+		{"The record shows `({\"attribution\":{\"attributableIndex\":\"1009-1\"}})`.", false},
+	}
+	cfg := &config.Config{}
+	for _, tc := range cases {
+		for _, result := range [][]Finding{scan(tc.text, cfg).Findings, CheckText("", tc.text, DocComment, cfg), CheckText("", tc.text, CommitMessage, cfg)} {
+			if hasFinding(result, config.PackArtifacts, "chat-citation") != tc.want {
+				t.Errorf("%q: want chat-citation=%t, got %v", tc.text, tc.want, result)
+			}
+		}
+	}
+}
+
+func TestTechnicalCommitMessages(t *testing.T) {
+	cfg := &config.Config{}
+	for _, text := range []string{
+		"feat(hook): flag the session as an AI agent",
+		"fix(router): pick the replica based on available information",
+		"docs(contributing): tell readers to feel free to open drafts",
+		"fix(parser): record when the client prints Certainly!",
+		"fix(Certainly!): check the parenthesis delimiter",
+	} {
+		if got := CheckText("message", text, CommitMessage, cfg); len(got) != 0 {
+			t.Errorf("%q: matched ordinary commit wording: %v", text, got)
+		}
+	}
+	cases := []struct{ text, rule string }{
+		{"fix(parser): As an AI, I cannot read the logs.", "assistant-identity"},
+		{"fix(parser): As an AI language model, I cannot read the logs.", "assistant-identity"},
+		{"fix(parser): Based on the available information, the parser stopped.", "availability"},
+		{"fix(parser): Feel free to ask for a revision.", "offer"},
+		{"fix(parser): Certainly! The reader validates one value.", "opener"},
+		{"fix(parser)!: Of course! The reader validates one value.", "opener"},
+		{"fix: validate one value\n\nCertainly! The reader checks the length.", "opener"},
+		{"fix: keep retries\n\nAs an AI assistant, I cannot run the tests.", "assistant-identity"},
+		{"fix: keep retries\n\nI am sorry, but as an AI, I cannot run the tests.", "assistant-identity"},
+		{"fix: keep retries\n\nAs an AI developed by OpenAI, I cannot run the tests.", "assistant-identity"},
+		{"fix: keep retries\n\nAs an AI model, I do not have access to the logs.", "assistant-identity"},
+		{"fix: keep retries\n\nIf you have any questions, feel free to reach out.", "offer"},
+		{"fix: keep retries\n\nThe timeout, based on available information, is 30 seconds.", "availability"},
+	}
+	for _, tc := range cases {
+		got := CheckText("message", tc.text, CommitMessage, cfg)
+		if !slices.ContainsFunc(got, func(f Finding) bool { return f.Rule == tc.rule && f.Mode == config.ModeBlock }) {
+			t.Errorf("%q: want blocking %s, got %v", tc.text, tc.rule, got)
+		}
+	}
+}
+
 func TestIntroduced(t *testing.T) {
 	cfg := strictConfig()
 	cases := []struct {
@@ -216,6 +355,15 @@ func TestIntroduced(t *testing.T) {
 		{"add within a sentence run", "One file. One command.", "One file. One command. Done.", []int{1}},
 		{"line scoped marker copy", citation + ". <!-- gate:allow-prose -->", citation + ".\n" + citation + ". <!-- gate:allow-prose -->", []int{1}},
 		{"hidden text edit", "Read [the log](old.md) to find " + citation + ".", "Read [the log](new.md) to find " + citation + ".", nil},
+		{"pad table cells", "|Read|Detail|\n|-|-|\n|Parse|" + citation + "|", "| Read | Detail |\n| - | - |\n| Parse | " + citation + " |", nil},
+		{"edit padded table cell", "|Read|Detail|\n|-|-|\n|Parse|" + citation + "|", "| Read | Detail |\n| - | - |\n| Write | " + citation + " |", []int{3}},
+		{"add a shortcut reference definition", "See [the guide] for the " + citation + " details.", "See [the guide] for the " + citation + " details.\n\n[the guide]: docs/guide.md", nil},
+		{"add a collapsed reference definition", "See [the guide][] for the " + citation + " details.", "See [the guide][] for the " + citation + " details.\n\n[the guide]: docs/guide.md", nil},
+		{"link resolution changes rendered sentence boundaries", "Read [the manual](old.md). See [the guide.][ref] The entry shows " + citation + ".", "Read [the manual](new.md). See [the guide.][ref] The entry shows " + citation + ".\n\n[ref]: /guide", nil},
+		{"remove a definition exposing an unchanged label", "See [the guide][oaicite].\n\n[oaicite]: /guide", "See [the guide][oaicite].", nil},
+		{"real edit after a resolved link", "See [the long first guide][ref].\nAn old report shows " + citation + ".\n\n[ref]: /guide", "See [the long first guide][ref].\nA new report shows " + citation + ".\n\n[ref]: /guide", []int{2}},
+		{"fewer table columns", "| Step | Entry | Note |\n| - | - | - |\n| Parse | " + citation + " | old |", "| Step | Entry |\n| - | - |\n| Parse | " + citation + " | old |", nil},
+		{"more table columns reveal untouched cell", "| Step | Entry |\n| - | - |\n| | | " + citation + " |", "| Step | Entry | Note |\n| - | - | - |\n| | | " + citation + " |", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +396,10 @@ func TestNewMarkers(t *testing.T) {
 		{"copy", "Read the log." + marker, "Read the log." + marker + "\nRead the log." + marker, []int{2}},
 		{"edit the marked sentence", "Read the log." + marker, "Read the other log." + marker, []int{1}},
 		{"move between lines of a sentence", "The parser reports" + marker + "\na value.", "The parser reports\na value." + marker, []int{2}},
+		{"pad table cells", "|Read|Detail|\n|-|-|\n|Parse|" + citation + marker + "|", "| Read | Detail |\n| - | - |\n| Parse | " + citation + marker + " |", nil},
+		{"add definition without changing marked line", "See [the guide] for " + citation + "." + marker, "See [the guide] for " + citation + "." + marker + "\n\n[the guide]: /guide", nil},
+		{"fewer table columns do not change a marked row", "| Step | Entry | Note |\n| - | - | - |\n| Parse | " + citation + marker + " | old |", "| Step | Entry |\n| - | - |\n| Parse | " + citation + marker + " | old |", nil},
+		{"new marker after the last pipe", "| Step | Entry |\n| - | - |\n| Parse | " + citation + " |", "| Step | Entry |\n| - | - |\n| Parse | " + citation + " |" + marker, []int{3}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

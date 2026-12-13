@@ -41,6 +41,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
 		| undefined;
 	export type ExtensionAPI = {
 		setLabel(label: string): void;
+		getActiveTools(): string[];
+		getAllTools(): Array<{ name: string; description: string; sourceInfo: { path: string; source: string } }>;
 		typebox: {
 			Type: {
 				String(options?: Record<string, unknown>): unknown;

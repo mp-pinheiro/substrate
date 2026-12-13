@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,93 +13,248 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
-func writeRefusal(ctx context.Context, e env, in policy.Input, cfg *config.Config, permissionMode string) policy.Decision {
+func writeRefusal(ctx context.Context, e env, in policy.Input, cfg *config.Config, cannotAsk bool) policy.Decision {
 	allow := policy.Decision{Level: policy.LevelAllow}
-	abs := in.FilePath
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(e.repoRoot, abs)
-	}
-	rel, err := filepath.Rel(e.repoRoot, abs)
-	if err != nil {
-		return allow
-	}
-	before, after, certain := policy.RebuildEdit(abs, in.Raw)
-	if !certain || after == "" || before == after {
+	abs := policy.WriteTargetPath(e.repoRoot, in.FilePath)
+	root := policy.WriteTargetPath("", e.repoRoot)
+	rel, err := filepath.Rel(root, abs)
+	if abs == "" || err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 		return allow
 	}
 	repo, err := e.repo()
-	if err != nil {
+	if err != nil || repo.OutsideWorktreeScan(ctx, rel) {
 		return allow
+	}
+	before, after, renameSource, certain := policy.RebuildEdit(abs, in.Raw)
+	if certain && (after == "" || renameSource == "" && before == after) {
+		return allow
+	}
+	var uncertainEdits []policy.MarkerEditText
+	if !certain {
+		uncertainEdits = policy.UncertainMarkerEdits(abs, in.Raw, before)
+		if len(uncertainEdits) == 0 {
+			return allow
+		}
+	}
+	var lm *config.LangMap
+	uncertain := func() policy.Decision {
+		if certain {
+			uncertainEdits = policy.UncertainMarkerEdits(abs, in.Raw, before)
+		}
+		return uncertainWriteMarkers(ctx, cfg, lm, rel, before, uncertainEdits, cannotAsk)
 	}
 	candidateErr := cfg.PolicyErr()
-	cfg, err = slop.BaseConfig(func(path string) ([]byte, bool, error) {
-		return committedWriteConfig(ctx, repo, path)
-	}, cfg)
+	candidate := cfg
+	if candidateErr != nil {
+		if rel == "substrate.json" {
+			return allow
+		}
+		candidate = &config.Config{}
+	}
+	lm, _ = config.LoadLangMap(e.paths().LangMapPath)
+	afterBytes := []byte(after)
+	if certain && candidateErr != nil && hasSlopWriteClaim(cfg, lm, rel, afterBytes) {
+		return invalidWritePolicy(candidateErr)
+	}
+	rev, err := repo.WorkingParentRevision(ctx)
 	if err != nil {
+		return uncertain()
+	}
+	settings, err := gate.LoadSlopPolicy(func(path string) ([]byte, bool, error) {
+		return committedWriteConfig(ctx, repo, rev, path)
+	}, candidate, lm, 1)
+	if err != nil {
+		return uncertain()
+	}
+	cfg, lm = settings.Config, settings.LangMap
+	if certain && candidateErr != nil {
+		if hasSlopWriteClaim(cfg, lm, rel, afterBytes) {
+			return invalidWritePolicy(candidateErr)
+		}
 		return allow
 	}
-	lm, _ := config.LoadLangMap(e.paths().LangMapPath)
-	afterBytes := []byte(after)
 	kind := slop.Classify(cfg, lm, rel, afterBytes)
+	beforeBytes := []byte(before)
+	beforeKind, priorPath := slop.KindNone, rel
+	if before != "" {
+		if renameSource == "" {
+			beforeKind = slop.Classify(cfg, lm, rel, beforeBytes)
+		} else if source, err := filepath.Rel(root, renameSource); err == nil && source != ".." && !strings.HasPrefix(source, "../") {
+			if committed, found := repo.BaseContent(ctx, source, rev); found && settings.ScansRenameSource(source, kind, []byte(committed)) {
+				beforeKind, priorPath = kind, source
+			}
+		}
+	}
+	finish := func(d policy.Decision) policy.Decision {
+		if settings.Warning != nil {
+			warning := "substrate: " + settings.Warning.Error()
+			switch d.Level {
+			case policy.LevelAllow:
+				return policy.Decision{Level: policy.LevelWarn, Message: warning}
+			case policy.LevelBlock:
+				d.Message = warning + "\n" + d.Message
+			default:
+				d.Message = strings.TrimRight(d.Message, "\n") + "\n" + warning
+			}
+		}
+		return d
+	}
+	if !certain {
+		return finish(uncertain())
+	}
 	if kind == slop.KindNone {
 		return allow
-	}
-	if candidateErr != nil {
-		return policy.Decision{Level: policy.LevelBlock, Message: "substrate: invalid comment or prose policy: " + candidateErr.Error() + "\n"}
-	}
-	if cfg.PolicyErr() != nil {
-		return allow
-	}
-	beforeBytes := []byte(before)
-	beforeKind := slop.KindNone
-	if before != "" {
-		beforeKind = slop.Classify(cfg, lm, rel, beforeBytes)
 	}
 	var scanner *comments.Scanner
 	if kind == slop.KindSource || beforeKind == slop.KindSource {
 		scanner = slop.NewScanner(cfg)
 	}
-	base, err := slop.Scan(ctx, scanner, cfg, lm, rel, beforeKind, beforeBytes)
+	base, err := slop.Scan(ctx, scanner, cfg, lm, priorPath, beforeKind, beforeBytes)
 	if err != nil {
-		return writeScanError(rel, err)
+		return finish(combineWritePolicy(writeScanError(rel, err), uncertain()))
 	}
 	if base.Comments.Malformed {
-		return allow
+		return finish(uncertain())
 	}
 	current, err := slop.Scan(ctx, scanner, cfg, lm, rel, kind, afterBytes)
 	if err != nil {
-		return writeScanError(rel, err)
+		return finish(combineWritePolicy(writeScanError(rel, err), uncertain()))
+	}
+	if current.Comments.Malformed {
+		return finish(uncertain())
 	}
 	findings := slop.Introduced(current, base)
 	if !findings.Empty() {
-		return policy.Decision{Level: policy.LevelBlock, Message: writeRefusalMessage(cfg, findings)}
+		return finish(policy.Decision{Level: policy.LevelBlock, Message: writeRefusalMessage(cfg, findings)})
 	}
 	markers := slop.NewMarkers(current, base)
 	if len(markers) == 0 {
+		return finish(allow)
+	}
+	return finish(writeMarkerDecision(cannotAsk, writeMarkerQuestions(rel, markers)))
+}
+
+func uncertainWriteMarkers(ctx context.Context, cfg *config.Config, lm *config.LangMap, rel, before string, edits []policy.MarkerEditText, cannotAsk bool) policy.Decision {
+	allow := policy.Decision{Level: policy.LevelAllow}
+	original := []byte(before)
+	var questions []string
+	var seen []string
+	var scanner *comments.Scanner
+	for _, edit := range edits {
+		after := []byte(edit.After)
+		coverage := original
+		if edit.Whole {
+			coverage = after
+		}
+		kind := slopWriteClaim(cfg, lm, rel, coverage)
+		if kind == slop.KindNone {
+			continue
+		}
+		var markers []slop.Marker
+		if edit.IsInstruction {
+			for _, token := range policy.MarkerInstructionTokens(edit.After) {
+				markers = append(markers, slop.Marker{Token: token})
+			}
+		} else {
+			oldText := edit.Before
+			if !edit.Whole && kind == slop.KindSource && slopWriteClaim(cfg, lm, rel, nil) == slop.KindNone && bytes.HasPrefix(original, []byte("#!")) {
+				row, _, _ := bytes.Cut(original, []byte{'\n'})
+				after = []byte(string(row) + "\n" + edit.After)
+				oldText = string(row) + "\n" + oldText
+			}
+			if kind == slop.KindSource && scanner == nil {
+				scanner = slop.NewScanner(cfg)
+			}
+			next, err := slop.Scan(ctx, scanner, cfg, lm, rel, kind, after)
+			if err != nil || next.Comments.Malformed {
+				continue
+			}
+			var old slop.Result
+			if strings.Contains(oldText, "gate:allow-") {
+				old, err = slop.Scan(ctx, scanner, cfg, lm, rel, kind, []byte(oldText))
+				if err != nil {
+					continue
+				}
+			}
+			markers = slop.NewMarkers(next, old)
+		}
+		if len(markers) == 0 {
+			continue
+		}
+		if edit.Precise {
+			markers = slices.DeleteFunc(markers, func(marker slop.Marker) bool { return slices.Contains(seen, marker.Token) })
+			if len(markers) != 0 {
+				questions = append(questions, writeMarkerQuestions(rel, markers))
+			}
+			continue
+		}
+		for _, marker := range markers {
+			if slices.Contains(seen, marker.Token) {
+				continue
+			}
+			seen = append(seen, marker.Token)
+			context := "It exempts text from the policy"
+			if marker.Token != "gate:allow-comment" && marker.Token != "gate:allow-prose" {
+				context = "Substrate does not check this marker, and it exempts text from the comment policy"
+			}
+			questions = append(questions, fmt.Sprintf("Approve the new %s in %s? %s; the exact edit could not be rebuilt.", marker.Token, rel, context))
+		}
+	}
+	if len(questions) == 0 {
 		return allow
 	}
-	message := writeMarkerQuestions(rel, kind, markers)
-	if permissionMode == "bypassPermissions" {
-		return policy.Decision{Level: policy.LevelBlock, Message: message + "\nClaude Code can skip permission prompts in this mode. Use a session that can ask the user, or remove the marker.\n"}
+	return writeMarkerDecision(cannotAsk, strings.Join(questions, "\n"))
+}
+
+func invalidWritePolicy(err error) policy.Decision {
+	return policy.Decision{Level: policy.LevelBlock, Message: "substrate: invalid comment or prose policy: " + err.Error() + "\n"}
+}
+
+func hasSlopWriteClaim(cfg *config.Config, lm *config.LangMap, rel string, content []byte) bool {
+	return slopWriteClaim(cfg, lm, rel, content) != slop.KindNone
+}
+
+func slopWriteClaim(cfg *config.Config, lm *config.LangMap, rel string, content []byte) slop.Kind {
+	switch slop.Classify(cfg, lm, rel, content) {
+	case slop.KindMarkdown:
+		return slop.KindMarkdown
+	case slop.KindSource:
+		line, _, _ := bytes.Cut(content, []byte{'\n'})
+		entry, ok := cfg.ScopedEntryForSource(lm, rel, string(line))
+		if ok && config.IsSourceMode(entry.Mode, true) {
+			return slop.KindSource
+		}
+	}
+	return slop.KindNone
+}
+
+func writeMarkerDecision(cannotAsk bool, message string) policy.Decision {
+	if cannotAsk {
+		return writeApprovalBlock(message)
 	}
 	return policy.Decision{Level: policy.LevelAsk, Message: message}
 }
 
-func committedWriteConfig(ctx context.Context, repo *vcs.Repo, path string) ([]byte, bool, error) {
-	if text, ok := repo.BaseContent(ctx, path, ""); ok {
+func writeApprovalBlock(message string) policy.Decision {
+	return policy.Decision{Level: policy.LevelBlock, Message: strings.TrimRight(message, "\n") +
+		"\nThis session cannot ask the user, so the change is blocked. Hand it to the user.\n"}
+}
+
+func committedWriteConfig(ctx context.Context, repo *vcs.Repo, rev, path string) ([]byte, bool, error) {
+	if text, ok := repo.BaseContent(ctx, path, rev); ok {
 		return []byte(text), true, nil
 	}
 	var result xshell.Result
 	var err error
 	if repo.Kind == vcs.KindJJ {
-		result, err = xshell.RunInC(ctx, repo.Root, "jj", "--ignore-working-copy", "--no-pager", "file", "list", "-r", "@-", "-T", `"present"`, vcs.JJFilePatterns([]string{path})[0])
+		result, err = xshell.RunInC(ctx, repo.Root, "jj", "--ignore-working-copy", "--no-pager", "file", "list", "-r", rev, "-T", `"present"`, vcs.JJFilePatterns([]string{path})[0])
 	} else {
 		result, err = xshell.RunInC(ctx, repo.Root, "git", "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path)
 		if err == nil && result.Code != 0 && unbornWriteBase(ctx, repo.Root) {
@@ -176,29 +332,33 @@ func writeRefusalMessage(cfg *config.Config, findings slop.Introduction) string 
 	return message.String()
 }
 
-func writeMarkerQuestions(rel string, kind slop.Kind, markers []string) string {
-	name := "comment"
-	if kind == slop.KindMarkdown {
-		name = "prose"
-	}
+func writeMarkerQuestions(rel string, markers []slop.Marker) string {
 	var message strings.Builder
 	for i, marker := range markers {
-		lineText := strings.TrimPrefix(marker, rel+":")
-		line, text, _ := strings.Cut(lineText, ": ")
 		if i != 0 {
 			message.WriteByte('\n')
 		}
-		fmt.Fprintf(&message, "Approve the new gate:allow-%s at %s:%s? It exempts this text from the %s policy: %s", name, rel, line, name, text)
+		switch marker.Token {
+		case "gate:allow-comment", "gate:allow-prose":
+			name := strings.TrimPrefix(marker.Token, "gate:allow-")
+			fmt.Fprintf(&message, "Approve the new %s at %s:%d? It exempts this text from the %s policy: %s", marker.Token, rel, marker.Line, name, marker.Text)
+		default:
+			fmt.Fprintf(&message, "Approve the new %s at %s:%d? Substrate does not check this marker, and it exempts this text from the comment policy: %s", marker.Token, rel, marker.Line, marker.Text)
+		}
 	}
 	return message.String()
 }
 
-func protectWriteDecision(ctx context.Context, e env, payload hookPayload, in policy.Input, cfg *config.Config) policy.Decision {
+func protectWriteDecision(ctx context.Context, e env, payload hookPayload, in policy.Input, cfg *config.Config, modern bool) policy.Decision {
 	decision := policy.ProtectPaths(in, cfg, e.repoRoot)
-	if decision.Level == policy.LevelBlock || kitver.Major(e.paths().RepoRoot) < 1 {
+	if decision.Level == policy.LevelBlock || !modern {
 		return decision
 	}
-	targets := writeRenameTargets(payload, in.Cwd)
+	cannotAsk := cannotAskWritePolicy(payload)
+	var targets []string
+	if routed, _ := jqAlt(payload.value, "substrate_resolved_target"); routed != "true" {
+		targets = writeRenameTargets(payload, in.Cwd)
+	}
 	extra := in
 	for _, path := range targets {
 		extra.FilePath = path
@@ -208,16 +368,24 @@ func protectWriteDecision(ctx context.Context, e env, payload hookPayload, in po
 			return decision
 		}
 	}
-	mode, _ := jqAlt(payload.value, "permission_mode")
-	decision = combineWritePolicy(decision, writeRefusal(ctx, e, in, cfg, mode))
+	decision = combineWritePolicy(decision, writeRefusal(ctx, e, in, cfg, cannotAsk))
 	for _, path := range targets {
 		if decision.Level == policy.LevelBlock {
 			break
 		}
 		extra.FilePath = path
-		decision = combineWritePolicy(decision, writeRefusal(ctx, e, extra, cfg, mode))
+		decision = combineWritePolicy(decision, writeRefusal(ctx, e, extra, cfg, cannotAsk))
+	}
+	if decision.Level == policy.LevelAsk && cannotAsk {
+		return writeApprovalBlock(decision.Message)
 	}
 	return decision
+}
+
+func cannotAskWritePolicy(payload hookPayload) bool {
+	noUI, _ := jqAlt(payload.value, "substrate_no_ui")
+	mode, _ := jqAlt(payload.value, "permission_mode")
+	return noUI == "true" || mode == "bypassPermissions" || mode == "dontAsk"
 }
 
 func combineWritePolicy(first, second policy.Decision) policy.Decision {

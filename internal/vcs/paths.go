@@ -3,6 +3,7 @@ package vcs
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +14,53 @@ import (
 
 func HasParentSegment(path string) bool {
 	return slices.Contains(strings.Split(path, "/"), "..")
+}
+
+func (r *Repo) OutsideWorktreeScan(ctx context.Context, path string) bool {
+	args := []string{"check-ignore", "--quiet", "--", "./" + path}
+	if r.Kind == KindJJ {
+		store, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "git", "root")
+		if err != nil || store.Code != 0 {
+			return false
+		}
+		args = []string{"--git-dir=" + strings.TrimSpace(string(store.Stdout)), "--work-tree=" + r.Root,
+			"check-ignore", "--no-index", "--quiet", "--", "./" + path}
+	}
+	res, err := xshell.RunInC(ctx, r.Root, "git", args...)
+	if err == nil && res.Code == 128 && r.Kind == KindGit {
+		return r.underGitlink(ctx, path)
+	}
+	if err != nil || res.Code != 0 {
+		return false
+	}
+	if r.Kind == KindJJ {
+		files, err := xshell.RunInC(ctx, r.Root, "jj", "--ignore-working-copy", "--no-pager", "file", "list", "-r", "@", "-T", `"tracked"`, JJFilePatterns([]string{path})[0])
+		return err == nil && files.Code == 0 && len(files.Stdout) == 0
+	}
+	return true
+}
+
+func (r *Repo) underGitlink(ctx context.Context, path string) bool {
+	args := []string{"--literal-pathspecs", "ls-files", "--stage", "-z", "--"}
+	for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
+		args = append(args, parent)
+	}
+	if len(args) == 5 {
+		return false
+	}
+	result, err := xshell.RunInC(ctx, r.Root, "git", args...)
+	if err != nil || result.Code != 0 {
+		return false
+	}
+	for rest := string(result.Stdout); rest != ""; {
+		entry, next, _ := strings.Cut(rest, "\x00")
+		meta, name, _ := strings.Cut(entry, "\t")
+		if strings.HasPrefix(meta, "160000 ") && strings.HasPrefix(path, name+"/") {
+			return true
+		}
+		rest = next
+	}
+	return false
 }
 
 func (r *Repo) ChangedPaths(ctx context.Context) ([]string, string, error) {

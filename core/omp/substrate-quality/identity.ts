@@ -19,6 +19,7 @@ const EXTENSION_HASH = createHash("sha256")
 	.update(readFileSync(join(MODULE_ROOT, "transactions.ts")))
 	.update(readFileSync(join(MODULE_ROOT, "restructure.ts")))
 	.update(readFileSync(join(MODULE_ROOT, "checkouts.ts")))
+	.update(readFileSync(join(MODULE_ROOT, "read-note.ts")))
 	.digest("hex");
 const RUNTIME_PATH = process.env.HOME ? join(process.env.HOME, ".omp", "run", "substrate-quality.json") : null;
 

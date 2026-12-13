@@ -53,6 +53,9 @@ type Config struct {
 	pathRulesInvalid  bool
 	legacyPathEntries bool
 	policyErr         error
+	basePolicyErr     error
+	comparison        *Config
+	disabledChecks    []string
 	baseUnscanned     *[]string
 }
 
@@ -80,6 +83,14 @@ func ParseConfig(path string, data []byte) (*Config, error) {
 		cfg.AskPaths, cfg.AskRules = cfg.decodePathList(top["ask_paths"])
 		cfg.Scopes = decodeScopes(top["scopes"])
 		cfg.Contracts, cfg.contractsValid = decodeContracts(top["contracts"])
+		if raw := top["checks"]; len(raw) != 0 {
+			var checks struct {
+				Disabled []string `json:"disabled"`
+			}
+			if json.Unmarshal(raw, &checks) == nil {
+				cfg.disabledChecks = checks.Disabled
+			}
+		}
 		cfg.CommentTags = decodeCommentTags(top["comment"])
 		var commentErr, proseErr error
 		cfg.Comment, commentErr = decodeCommentPolicy(top["comment"])
@@ -105,6 +116,7 @@ func ParseConfig(path string, data []byte) (*Config, error) {
 			Present:        true,
 			CommentTags:    append([]string(nil), defaultCommentTags...),
 			contractsValid: false,
+			policyErr:      fmt.Errorf("config: parse %s: top-level value must be an object", path),
 		}, nil
 	}
 }
@@ -114,11 +126,16 @@ func (c *Config) ContractsValid() bool {
 }
 
 func (c *Config) ScopeAllows(path, profile string) bool {
-	if len(c.Scopes) == 0 {
+	return scopeAllows(c.Scopes, path, profile) ||
+		c.comparison != nil && scopeAllows(c.comparison.Scopes, path, profile)
+}
+
+func scopeAllows(scopes map[string]Scope, path, profile string) bool {
+	if len(scopes) == 0 {
 		return true
 	}
 	restricted := false
-	for scopePath, scope := range c.Scopes {
+	for scopePath, scope := range scopes {
 		if scopePath == "" || !strings.HasPrefix(path, scopePath) {
 			continue
 		}

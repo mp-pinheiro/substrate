@@ -63,6 +63,19 @@ kit_v1() {
     [[ "$version" =~ ^[0-9]*[1-9][0-9]*([.]|$) ]]
 }
 
+read_note_checkout_enabled() {
+    local root="$1" version="" revision
+    kit_v1 "$root" && return 0
+    if [ -d "$root/.jj" ] && command -v jj >/dev/null; then
+        revision=$(cd "$root" && jj --ignore-working-copy --no-pager log -r @ --no-graph -T 'parents.first().commit_id()' 2>/dev/null) || return 1
+        [ -n "$revision" ] || return 1
+        version=$(cd "$root" && jj --ignore-working-copy --no-pager file show -r "$revision" .substrate/VERSION 2>/dev/null) || return 1
+    elif [ -e "$root/.git" ]; then
+        version=$(git -C "$root" cat-file blob HEAD:.substrate/VERSION 2>/dev/null) || return 1
+    fi
+    [[ "$version" =~ ^[0-9]*[1-9][0-9]*([.]|$) ]]
+}
+
 failure_scan_enabled() {
     local root="$1" major='^[0-9]*[1-9][0-9]*[.]'
     kit_v1 "$root" && return 0
@@ -86,6 +99,12 @@ nearest_checkout() (
             if [ -e "$dir/.git" ] || [ -d "$dir/.jj" ]; then
                 return 1
             fi
+        elif [ "$mode" = read-note ]; then
+            if read_note_checkout_enabled "$dir"; then
+                printf '%s\n' "$dir"
+                return 0
+            fi
+            [ ! -f "$dir/.substrate/VERSION" ] || return 1
         elif [ -f "$dir/.substrate/VERSION" ]; then
             if [ "$mode" = legacy ] || kit_v1 "$dir"; then
                 printf '%s\n' "$dir"
@@ -166,12 +185,13 @@ if [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
     target=$(printf '%s' "$payload" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null) || target=""
 fi
 
-dir=""
+dir="" checkout_mode=v1
+[ "$hook" != read-note ] || checkout_mode=read-note
 if [ -n "$candidate" ]; then
-    dir=$(nearest_checkout "$candidate" v1) || dir=""
+    dir=$(nearest_checkout "$candidate" "$checkout_mode") || dir=""
 fi
 if [ "$hook" = read-note ]; then
-    [ -n "$dir" ] && kit_v1 "$dir" || exit 0
+    [ -n "$dir" ] || exit 0
 elif [ -z "$dir" ]; then
     start="$session"
     if [ -n "$target" ]; then
@@ -184,7 +204,7 @@ if [ -f "$settings" ]; then
     if [ "$dir" = "$session" ] && project_hook_registered "$settings" "$hook"; then
         exit 0
     fi
-    if kit_v1 "$dir" && project_hook_registered "$settings" "$hook" "$event" true; then
+    if { [ "$hook" = read-note ] || kit_v1 "$dir"; } && project_hook_registered "$settings" "$hook" "$event" true; then
         exit 0
     fi
 fi

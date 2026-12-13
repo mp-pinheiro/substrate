@@ -3,24 +3,60 @@ dependency_empty_tree() {
 }
 
 dependency_ci_base() {
-    local base event="${GITHUB_EVENT_PATH:-}"
-    [ -n "$event" ] || return 1
+    local base branch ref shallow rc event="${GITHUB_EVENT_PATH:-}"
+    [ -n "$event" ] || die_infra "cannot read the dependency comparison base: missing CI event path"
     case "${GITHUB_EVENT_NAME:-}" in
         pull_request|pull_request_target)
-            base=$(jq -er '.pull_request.base.sha | strings | select(test("^[a-f0-9]{40,64}$"))' "$event") || return 1 ;;
+            base=$(jq -er '.pull_request.base.sha | strings | select(test("^([a-f0-9]{40}|[a-f0-9]{64})$"))' "$event") \
+                || die_infra "cannot read the dependency comparison base from the pull request event"
+            printf '%s\n' "$base"
+            return ;;
         push)
-            base=$(jq -er '.before | strings | select(test("^[a-f0-9]{40,64}$"))' "$event") || return 1 ;;
-        *) return 1 ;;
+            base=$(jq -er '.before | strings | select(test("^([a-f0-9]{40}|[a-f0-9]{64})$"))' "$event") \
+                || die_infra "cannot read the dependency comparison base from the push event" ;;
     esac
-    if [[ "$base" =~ ^0+$ ]] || { [ "${GITHUB_EVENT_NAME:-}" = push ] && ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; }; then
+    if [[ "$base" =~ ^0+$ ]]; then
         dependency_empty_tree
-    else
-        printf '%s\n' "$base"
+        return
     fi
+    git rev-parse --quiet --verify --end-of-options "$base^{commit}" >/dev/null
+    rc=$?
+    case "$rc" in
+        0)
+            git merge-base --is-ancestor "$base" HEAD
+            rc=$?
+            case "$rc" in
+                0) printf '%s\n' "$base"; return ;;
+                1) ;;
+                *) die_infra "cannot determine whether the push's previous tip is an ancestor: $base" ;;
+            esac ;;
+        1) ;;
+        *) die_infra "cannot resolve the push's previous tip: $base" ;;
+    esac
+    shallow=$(git rev-parse --is-shallow-repository) || die_infra "cannot inspect the dependency comparison history"
+    if [ "$shallow" = true ]; then
+        die_infra "the push's previous tip is unavailable or not a known ancestor in a shallow checkout; set actions/checkout fetch-depth: 0"
+    fi
+    branch=$(jq -er '.repository.default_branch | strings | select(length > 0)' "$event") \
+        || die_infra "push event is missing repository.default_branch"
+    ref=$(jq -er '.ref | strings | select(length > 0)' "$event") || die_infra "push event is missing ref"
+    if [ "$ref" = "refs/heads/$branch" ]; then
+        die_infra "the rewritten push to the default branch $ref has no comparable previous tip ($base)"
+    fi
+    dependency_empty_tree
 }
 
 dependency_local_base() {
     local tip="$1" ref
+    if [ -d .jj ] && [ ! -e .git ]; then
+        ref=$(jj log --ignore-working-copy --no-graph \
+            -r 'coalesce(trunk() & remote_bookmarks(remote="origin"), present(main@origin), present(master@origin))' \
+            -T 'commit_id ++ "\n"') || die_infra "cannot resolve the Jujutsu origin bookmark"
+        if [ -n "$ref" ]; then
+            git merge-base "$tip" "$ref"
+            return
+        fi
+    fi
     for ref in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master '@{upstream}'; do
         if git rev-parse --quiet --verify "$ref^{commit}" >/dev/null; then
             git merge-base "$tip" "$ref"
@@ -86,8 +122,10 @@ dependency_lock_check() {
 
     if [ -n "${SUBSTRATE_DEPENDENCY_BASE:-}" ]; then
         base=$SUBSTRATE_DEPENDENCY_BASE
+    elif [ "${SUBSTRATE_CHECKPOINT_CANDIDATE:-}" = 1 ]; then
+        base=$(dependency_empty_tree) || die_infra "cannot compute the empty dependency comparison tree"
     elif [[ "${GITHUB_EVENT_NAME:-}" =~ ^(pull_request|pull_request_target|push)$ ]]; then
-        base=$(dependency_ci_base) || die_infra "cannot read the dependency comparison base from the CI event"
+        base=$(dependency_ci_base) || exit "$?"
     else
         if [ -n "$lock_ref" ]; then
             tip=$(git log -1 --format=%P "$lock_ref") || die_infra "cannot resolve the Jujutsu parent revision"

@@ -42,14 +42,22 @@ read_command() {
 }
 
 HOME="$home" SUBSTRATE_NO_USER_HARNESS=0 install_user_harness >/dev/null || fail 'user harness install failed'
+source "$KIT_ROOT/core/verify.sh"
+module="$home/.omp/agent/extensions/substrate-quality/read-note.ts"
+mv -- "$module" "$T/read-note.ts"
+verify_out=$(HOME="$home" verify_omp_runtime 2>&1) && fail 'verify accepted a missing installed read-note module'
+doctor_out=$(cd "$legacy" && HOME="$home" "$KIT_ROOT/bin/substrate" doctor 2>&1)
+mv -- "$T/read-note.ts" "$module"
+[[ "$verify_out" = *'OMP runtime is not installed'* ]] || fail "verify did not diagnose the missing read-note module: $verify_out"
+[[ "$doctor_out" != *'user-level omp extension current'* ]] || fail 'doctor missed the missing read-note module in a 0.x repository'
 user_read=$(read_command "$home/.claude/settings.json") || fail 'installed user Read hook missing'
 project_read=$(read_command "$T/settings-1.0.0.json") || fail '1.x project Read hook missing'
 [ "$project_read" = 'substrate-engine hook read-note' ] || fail 'project Read does not delegate to the engine'
 
 run_read() {
-    local project="$1" cwd="$2" session="$3" command="$4" file="${5:-src/debt.sh}"
-    jq -nc --arg cwd "$cwd" --arg session "$session" --arg file "$file" \
-        '{cwd:$cwd,session_id:$session,tool_name:"Read",hook_event_name:"PostToolUse",tool_input:{file_path:($cwd + "/" + $file)}}' \
+    local project="$1" cwd="$2" session="$3" command="$4" file="${5:-src/debt.sh}" agent="${6:-}"
+    jq -nc --arg cwd "$cwd" --arg session "$session" --arg file "$file" --arg agent "$agent" \
+        '{cwd:$cwd,session_id:$session,agent_id:$agent,tool_name:"Read",hook_event_name:"PostToolUse",tool_input:{file_path:($cwd + "/" + $file)}}' \
         | (cd "$project" && HOME="$home" CLAUDE_PROJECT_DIR="$project" /usr/bin/bash -c "$command")
 }
 
@@ -72,6 +80,10 @@ done
 
 run_read "$live" "$live" live-user "$user_read" > "$T/read.out"
 assert_note "$T/read.out"
+printf '0.4.7\n' > "$live/.substrate/VERSION"
+run_read "$live" "$live" live-downgraded-user "$user_read" > "$T/read.out"
+assert_note "$T/read.out"
+printf '1.0.0\n' > "$live/.substrate/VERSION"
 run_read "$live" "$live" live-user-clean "$user_read" src/clean.sh > "$T/read.out" 2>&1
 [ ! -s "$T/read.out" ] || fail "user launcher noted a clean tracked file: $(<"$T/read.out")"
 cp "$T/settings-0.4.7.json" "$legacy/.claude/settings.json"
@@ -82,6 +94,12 @@ run_read "$live" "$live" live-project "$project_read" > "$T/read.out"
 assert_note "$T/read.out"
 run_read "$live" "$live" live-project "$project_read" > "$T/read.out" 2>&1
 [ ! -s "$T/read.out" ] || fail 'project Read repeated the note for the same session'
+for agent in child-one child-two; do
+    run_read "$live" "$live" live-project "$project_read" src/debt.sh "$agent" > "$T/read.out"
+    assert_note "$T/read.out"
+    run_read "$live" "$live" live-project "$project_read" src/debt.sh "$agent" > "$T/read.out"
+    [ ! -s "$T/read.out" ] || fail "project Read repeated the note in $agent"
+done
 run_read "$live" "$live" live-project-clean "$project_read" src/clean.sh > "$T/read.out" 2>&1
 [ ! -s "$T/read.out" ] || fail "project Read noted a clean tracked file: $(<"$T/read.out")"
 
@@ -97,7 +115,16 @@ grep -Fq 'PostToolUse hook registration missing or malformed: substrate-engine h
 probe=$(HOME="$home" bun "$KIT_ROOT/test/lib/read-note-probe.ts" \
     "$home/.omp/agent/extensions/substrate-quality.ts" "$live" "$legacy") || fail 'omp read note probe failed'
 jq -e --arg note "$note" '.first == ("\n[substrate comment debt]\n" + $note) and
-    .second == null and .legacy == null' <<< "$probe" || fail "unexpected omp read results: $probe"
+    .child == .first and .second == null and .legacy == null' <<< "$probe" || fail "unexpected omp read results: $probe"
+
+HOME="$home" verify_omp_runtime >/dev/null || fail 'verify did not recognize the runtime that actually loaded'
+out=$(cd "$live" && HOME="$home" "$KIT_ROOT/bin/substrate" doctor 2>&1)
+grep -Fq 'omp runtime loaded:' <<< "$out" || fail "doctor did not recognize the runtime that actually loaded: $out"
+printf '\n' >> "$module"
+verify_out=$(HOME="$home" verify_omp_runtime 2>&1) && fail 'verify accepted a stale read-note module'
+doctor_out=$(cd "$legacy" && HOME="$home" "$KIT_ROOT/bin/substrate" doctor 2>&1)
+[[ "$verify_out" = *'OMP runtime is stale'* ]] || fail "verify hid the stale read-note module: $verify_out"
+[[ "$doctor_out" = *'user-level omp extension stale'* ]] || fail 'doctor hid the stale read-note module in a 0.x repository'
 
 session_start() {
     (cd "$1" && printf '{"session_id":"read-note-start"}\n' | substrate-engine hook agent-lifecycle start)
@@ -109,6 +136,10 @@ assert_policy() {
 assert_policy "$live" 'This repository allows no authored comments except machine directives, and the hooks refuse any other new comment.' \
     || fail 'directives sentence missing from SessionStart'
 printf '{"comment":{"policy":"intent"}}\n' > "$live/substrate.json"
+assert_policy "$live" 'This repository allows no authored comments except machine directives, and the hooks refuse any other new comment.' \
+    || fail 'a policy switch took effect before it was committed'
+git -C "$live" add substrate.json
+git -C "$live" -c user.name=substrate -c user.email=substrate@localhost commit -qm 'chore: choose intent'
 assert_policy "$live" "Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit." \
     || fail 'intent sentence missing from SessionStart'
 session_start "$legacy" | jq -e '.hookSpecificOutput.additionalContext | endswith("Never commit or push directly.")' >/dev/null \

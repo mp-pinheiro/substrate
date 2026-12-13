@@ -129,7 +129,7 @@ func buildState(ctx context.Context, repoRoot string, checkedBase *string) (*Sta
 			if err != nil {
 				return nil, fmt.Errorf("receipt: resolve slop comparison base: %w", err)
 			}
-			slopBase = base.Tree
+			slopBase = base.ComparisonKey()
 		}
 		if slopBase == "" {
 			slopBase = "none"

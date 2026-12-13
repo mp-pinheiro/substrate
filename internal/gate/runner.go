@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -74,6 +75,27 @@ func ratchetWarnings(r *RatchetResult) []string {
 	return append([]string(nil), r.BudgetWarn...)
 }
 
+func resolveSlopGateInputs(ctx context.Context, repoRoot string, kitMajor int) (*slopGateInputs, error) {
+	base, err := ResolveBase(ctx, repoRoot)
+	if err != nil {
+		if kitMajor < 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	version, present, err := base.ReadFile(ctx, ".substrate/VERSION")
+	if err != nil && kitMajor >= 1 {
+		return nil, fmt.Errorf("read comparison base kit version: %w", err)
+	}
+	if present {
+		kitMajor = max(kitMajor, kitver.ParseMajor(string(version)))
+	}
+	if kitMajor < 1 {
+		return nil, nil
+	}
+	return &slopGateInputs{base: base, kitMajor: kitMajor}, nil
+}
+
 func Run(ctx context.Context, args []string, version string) int {
 	subDir, repoRoot, err := ResolveRoots()
 	if err != nil {
@@ -100,9 +122,10 @@ func Run(ctx context.Context, args []string, version string) int {
 	if err := verifyEngineIdentity(repoRoot, version, executable); err != nil {
 		return engineIdentityFailure(flags, err)
 	}
+	kitMajor := kitver.Major(repoRoot)
 	for _, r := range rest {
 		if r == "--list-checks" {
-			return listChecks(repoRoot, subDir)
+			return listChecks(ctx, repoRoot, subDir, kitMajor)
 		}
 	}
 
@@ -130,14 +153,15 @@ func Run(ctx context.Context, args []string, version string) int {
 		return emitFailure(flags, report, 1)
 	}
 
+	slopInputs, err := resolveSlopGateInputs(ctx, repoRoot, kitMajor)
+	if err != nil {
+		report := recovery.Report{Status: "blocked", Code: "gate.infrastructure", Owner: "user", Retry: "terminal", Summary: "gate could not resolve the slop comparison base", Details: []string{err.Error()}, Next: "make the reported revision available and rerun the gate"}
+		return emitFailure(flags, report, 2)
+	}
 	var nativeCtx context.Context
-	if kitver.Major(repoRoot) >= 1 {
-		base, err := ResolveBase(ctx, repoRoot)
-		if err != nil {
-			report := recovery.Report{Status: "blocked", Code: "gate.infrastructure", Owner: "user", Retry: "terminal", Summary: "gate could not resolve the slop comparison base", Details: []string{err.Error()}, Next: "make the reported revision available and rerun the gate"}
-			return emitFailure(flags, report, 2)
-		}
-		nativeCtx = context.WithValue(ctx, gateBaseKey{}, &slopGateInputs{base: base})
+	if slopInputs != nil {
+		slopInputs.adoptBaseline = flags.UpdateBaseline && !flags.TightenBaseline && !flags.AcceptRegression
+		nativeCtx = context.WithValue(ctx, gateBaseKey{}, slopInputs)
 	}
 
 	fileList := os.Getenv("SUBSTRATE_FILE_LIST")
@@ -149,7 +173,7 @@ func Run(ctx context.Context, args []string, version string) int {
 	defer os.Remove(inventory)
 
 	fullInventory := ""
-	if kitver.Major(repoRoot) >= 1 {
+	if kitMajor >= 1 {
 		fullInventory = inventory
 		if fileList != "" && (fileExists(repoRoot+"/.git") || fileExists(repoRoot+"/.jj")) {
 			fullInventory, err = BuildInventory(repoRoot, subDir, "")
@@ -169,7 +193,7 @@ func Run(ctx context.Context, args []string, version string) int {
 	}
 	defer os.Remove(claims)
 
-	specs, err := DiscoverChecks(repoRoot, subDir)
+	specs, err := discoverChecks(repoRoot, subDir, kitMajor >= 1, slopInputs != nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gate: %v\n", err)
 		return 3
@@ -198,6 +222,15 @@ func Run(ctx context.Context, args []string, version string) int {
 	if err := RunChecks(&ctxRun, specs, claimsData); err != nil {
 		fmt.Fprintf(os.Stderr, "gate: %v\n", err)
 		return 3
+	}
+	if slopInputs != nil {
+		for _, rules := range slopInputs.metricRules {
+			if flags.slopMetrics == nil {
+				flags.slopMetrics = rules
+			} else {
+				maps.Copy(flags.slopMetrics, rules)
+			}
+		}
 	}
 
 	var ratchetResult *RatchetResult
@@ -255,7 +288,7 @@ func Run(ctx context.Context, args []string, version string) int {
 	if ctxRun.Failures > 0 {
 		warn("gate: %d check(s) failed (%s)", ctxRun.Failures, took)
 		report := gateFailure(flags, ctxRun.Results, ratchetResult)
-		if kitver.Major(repoRoot) >= 1 {
+		if kitMajor >= 1 || slopInputs != nil {
 			for _, check := range ctxRun.Results {
 				if check.RC != 0 {
 					report.FailedChecks = append(report.FailedChecks, check.Name)
@@ -268,8 +301,13 @@ func Run(ctx context.Context, args []string, version string) int {
 	return 0
 }
 
-func listChecks(repoRoot, subDir string) int {
-	specs, err := DiscoverChecks(repoRoot, subDir)
+func listChecks(ctx context.Context, repoRoot, subDir string, kitMajor int) int {
+	slopV1 := kitMajor >= 1
+	if !slopV1 {
+		inputs, _ := resolveSlopGateInputs(ctx, repoRoot, kitMajor)
+		slopV1 = inputs != nil
+	}
+	specs, err := discoverChecks(repoRoot, subDir, kitMajor >= 1, slopV1)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gate: %v\n", err)
 		return 2

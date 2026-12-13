@@ -446,7 +446,7 @@ jq -e 'any(.bashDeclined[]; .block == true and (.reason | contains("declined")))
     || fail "OMP did not block a declined bash command: $ask"
 jq -e '.stop == null and any(.notifications[]; .message | contains("Left for the user to review and commit: CLAUDE.md"))' <<< "$ask" >/dev/null \
     || fail "OMP stop did not hand off the approved guide edit: $ask"
-jq -e 'any(.warned[]; .additionalContext == "Substrate warning: stub warning") and any(.notifications[]; .type == "warning" and .message == "stub warning")' <<< "$ask" >/dev/null \
+jq -e 'any(.warned[]; .additionalContext == "stub warning") and any(.notifications[]; .type == "warning" and .message == "stub warning")' <<< "$ask" >/dev/null \
     || fail "OMP did not surface a warn decision: $ask"
 jq -e 'any(.unreadable[]; .block == true and (.reason | contains("unreadable policy decision")))' <<< "$ask" >/dev/null \
     || fail "OMP accepted an unreadable decision: $ask"

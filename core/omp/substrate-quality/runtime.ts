@@ -31,7 +31,8 @@ const TRACKING_LSP_READ_ONLY_ACTIONS: Record<string, true> = {
 
 function isReadOnlyTool(toolName: string, input: object): boolean {
 	if (TRACKING_READ_ONLY_TOOLS[toolName]) return true;
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(toolPath(input))) return true;
+	const path = toolPath(input);
+	if (/^[a-z][a-z0-9+.-]+:\/\//i.test(path) && !/^file:\/\//i.test(path)) return true;
 	if (toolName !== "lsp" || !("action" in input)) return false;
 	return Boolean(TRACKING_LSP_READ_ONLY_ACTIONS[String(input.action ?? "")]);
 }
@@ -66,12 +67,29 @@ function ledgerSession(ctx: Pick<SessionContext, "sessionManager">, root: string
 	return sessionLedgerPrefix(ctx) + checkout;
 }
 
+const V1_VERSION = /^0*[1-9][0-9]*(?:\.|$)/;
+
 function kitV1(root: string | null): boolean {
-	return root !== null && /^0*[1-9][0-9]*(?:\.|$)/.test(engineVersion(root));
+	return root !== null && V1_VERSION.test(engineVersion(root));
 }
 
-function engineHookEnv(root: string): Record<string, string> | undefined {
-	return kitV1(root) ? { REPO_ROOT: root, SUBSTRATE_DIR: join(root, ".substrate") } : undefined;
+function slopKitV1(root: string): boolean {
+	if (kitV1(root)) return true;
+	const run = (args: string[]) => Bun.spawnSync(args, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	if (existsSync(join(root, ".jj")) && Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: root })) {
+		const args = ["jj", "--ignore-working-copy", "--no-pager"];
+		const parent = run([...args, "log", "-r", "@", "--no-graph", "-T", "parents.first().commit_id()"]);
+		if (parent.exitCode !== 0 || parent.stdout.length === 0) return false;
+		const version = run([...args, "file", "show", "-r", parent.stdout.toString().trim(), ".substrate/VERSION"]);
+		return version.exitCode === 0 && V1_VERSION.test(version.stdout.toString().trim());
+	}
+	if (!existsSync(join(root, ".git")) || !Bun.which("git", { PATH: process.env.PATH ?? "", cwd: root })) return false;
+	const version = run(["git", "cat-file", "blob", "HEAD:.substrate/VERSION"]);
+	return version.exitCode === 0 && V1_VERSION.test(version.stdout.toString().trim());
+}
+
+function engineHookEnv(root: string, modern = kitV1(root)): Record<string, string> | undefined {
+	return modern ? { REPO_ROOT: root, SUBSTRATE_DIR: join(root, ".substrate") } : undefined;
 }
 
 const startedLedgers = new Set<string>();
@@ -219,6 +237,7 @@ export {
 	runtimeStatePath,
 	sessionLedgerPrefix,
 	settleWithin,
+	slopKitV1,
 	stopInFlight,
 	trackStop,
 	withRootLock,

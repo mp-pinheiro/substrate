@@ -57,28 +57,36 @@ swaps() (
 
     absent=$(printf '%040d' 1)
     push_event "$absent" "$candidate"
-    expect 2 'actions/checkout fetch-depth: 0' ci push substrate-engine gate
+    expect 2 'the rewritten push to the default branch refs/heads/main has no comparable previous tip' ci push substrate-engine gate
     pr_event "$absent" "$candidate"
     expect 2 'actions/checkout fetch-depth: 0' ci pull_request substrate-engine gate
 
     git update-ref refs/remotes/origin/main "$base"
     git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-    push_event "$zeros" "$candidate"
+    push_event "$zeros" "$candidate" refs/heads/separate
     expect 1 'compared with origin/main at' ci push substrate-engine gate
-    push_event "$absent" "$candidate"
+    push_event "$absent" "$candidate" refs/heads/separate
     expect 1 'compared with origin/main at' ci push substrate-engine gate
     rewritten=$(git commit-tree "$(git rev-parse "$base^{tree}")" -m 'chore: rewritten tip')
-    push_event "$rewritten" "$candidate"
+    push_event "$rewritten" "$candidate" refs/heads/separate
     expect 1 'compared with origin/main at' ci push substrate-engine gate
+    git update-ref refs/remotes/origin/release "$candidate"
+    push_event "$rewritten" "$candidate" refs/heads/release release
+    expect 2 'the rewritten push to the default branch refs/heads/release has no comparable previous tip' ci push substrate-engine gate
+    push_event "$rewritten" "$candidate" refs/heads/separate release
+    expect 0 'gate: all checks passed' ci push substrate-engine gate
+    push_event "$rewritten" "$candidate" refs/tags/release-fixture release
+    expect 0 'gate: all checks passed' ci push substrate-engine gate
     expect 1 'compared with origin/HEAD at' substrate-engine gate
 
     push_event "$candidate" "$candidate"
-    expect 0 'green receipt recorded' ci push /usr/bin/bash .substrate/push-gate.sh
-    expect 0 'exact-state receipt accepted' ci push /usr/bin/bash .substrate/push-gate.sh
+    expect 0 'gate: all checks passed' ci push substrate-engine gate
+    expect 0 '"reusable":true' ci push substrate-engine receipt write push "$candidate" "$backend"
+    expect 0 '' ci push substrate-engine receipt matches
+    expect 2 "$comment_finding" ci push /usr/bin/bash .substrate/push-gate.sh
+    expect 2 "$comment_finding" env SUBSTRATE_DEPENDENCY_BASE="$(git rev-parse "$candidate^{tree}")" /usr/bin/bash .substrate/push-gate.sh
     push_event "$base" "$candidate"
     expect 1 '' ci push substrate-engine receipt matches
-    expect 2 "$comment_finding" ci push /usr/bin/bash .substrate/push-gate.sh
-    expect 0 'gate: all checks passed' ci push env SUBSTRATE_DEPENDENCY_BASE="$(git rev-parse "$candidate^{tree}")" substrate-engine gate
 )
 
 merge_case() (
@@ -158,5 +166,221 @@ for backend in git jj; do
     merge_case "$backend" marker
     merge_case "$backend" exclude
 done
+
+shallow_push() (
+    fixture "$T/shallow-source"
+    local old tip
+    old=$(git rev-parse HEAD)
+    swap_findings
+    git add source.sh guide.md
+    git -c core.hooksPath=/dev/null commit -qm 'fix: replace the seed findings'
+    tip=$(git rev-parse HEAD)
+    git clone -q --depth=1 "file://$T/shallow-source" "$T/shallow"
+    git -C "$T/shallow-source" branch feature "$tip"
+    cd "$T/shallow"
+    push_event "$old" "$tip"
+    expect 2 'fetch-depth: 0' ci push substrate-engine gate
+    git clone -q --depth=1 --single-branch --branch feature "file://$T/shallow-source" "$T/shallow-feature"
+    cd "$T/shallow-feature"
+    push_event "$zeros" "$tip" refs/heads/feature
+    expect 2 'fetch-depth: 0' ci push substrate-engine gate
+)
+
+symlinks() (
+    fixture "$T/symlinks"
+    mkdir bin
+    ln -s ../source.sh bin/tool.sh
+    ln -s guide.md CLAUDE.md
+    jq '.prose.include += ["CLAUDE.md"]' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    git add bin CLAUDE.md substrate.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: alias existing files'
+    expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/link-metrics" substrate-engine gate
+    jq -es 'all(.[]; .name != "prose:CLAUDE.md" and .name != "comments:bin/tool.sh")' "$T/link-metrics" >/dev/null \
+        || fail 'the gate treated a symbolic link as a document'
+    rm substrate-baseline.json
+    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
+    rm guide.md
+    ln -s "$artifact" guide.md
+    git add guide.md
+    git -c core.hooksPath=/dev/null commit -qm 'chore: replace the document with a symbolic link'
+    rm guide.md
+    printf '%s' "$artifact" > guide.md
+    expect 1 "$prose_finding" substrate-engine gate
+)
+
+ratchet() (
+    fixture "$T/countmsg"
+    printf '# Retry once more on failure.\n' >> source.sh
+    expect 1 'source.sh:3: authored-comment:' substrate-engine gate
+    ! grep -Fq "$comment_finding" "$T/out" || fail 'the gate reported a grandfathered comment as new'
+
+    fixture "$T/unchanged" 1.0.0 intent
+    printf '# Explain the first part of the flow here.\n# Explain the second part of the flow here.\n# Explain the third part of the flow here.\nprintf "x\\n"\n' > x.sh
+    git add x.sh
+    git -c core.hooksPath=/dev/null commit -qm 'feat: establish the comment run'
+    git update-ref refs/remotes/origin/main HEAD
+    { printf 'set -eu\n'; git show HEAD:x.sh; } > x.sh
+    expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/unchanged-metrics" substrate-engine gate
+    jq -es 'any(.[]; .name == "comments:x.sh" and .value == 0 and .dir == "lo")' "$T/unchanged-metrics" >/dev/null \
+        || fail 'a code-only edit raised the comment ceiling'
+    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
+
+    fixture "$T/policy-switch" 1.0.0 intent
+    printf 'printf "first\\n"\n# Driver retries use exponential backoff.\nprintf "second\\n"\n' > y.sh
+    git add y.sh
+    git -c core.hooksPath=/dev/null commit -qm 'feat: establish intent-policy text'
+    jq '.comment.policy = "directives"' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
+    git add substrate.json substrate-baseline.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: switch to directives'
+    git update-ref refs/remotes/origin/main HEAD
+    expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/policy-metrics" substrate-engine gate
+    jq -es 'any(.[]; .name == "comments:y.sh" and .value == 0)' "$T/policy-metrics" >/dev/null \
+        || fail 'a policy switch granted a new comment ceiling'
+    printf '# Retry once more on failure.\n' >> y.sh
+    expect 1 'y.sh:4: authored-comment:' substrate-engine gate
+    ! grep -Fq 'y.sh:2: authored-comment:' "$T/out" || fail 'the switched policy reported unchanged text as new'
+)
+
+jj_base_and_receipt() (
+    fixture "$T/jj-origin"
+    jj git clone --no-colocate "$T/jj-origin" "$T/jj-distinct" > "$T/jj.log" 2>&1
+    cd "$T/jj-distinct"
+    printf 'printf "pending\\n"\n' > target.sh
+    expect 0 'checkpoint complete:' checkpoint --path target.sh
+    expect 0 '' substrate-engine receipt matches
+    expect 0 'exact-state receipt accepted' /usr/bin/bash .substrate/push-gate.sh
+    swap_findings
+    jj describe -m 'fix: replace the seed findings' >> "$T/jj.log" 2>&1
+    jj new >> "$T/jj.log" 2>&1
+    expect 1 "$comment_finding" substrate-engine gate
+    grep -Fq 'compared with origin/main at' "$T/out" || fail 'jj did not compare with the origin bookmark'
+    expect 1 '' substrate-engine receipt matches
+    expect 2 "$prose_finding" /usr/bin/bash .substrate/push-gate.sh
+    jj workspace add -r @- "$T/jj-secondary" >> "$T/jj.log" 2>&1
+    cd "$T/jj-secondary"
+    expect 1 'compared with origin/main at' substrate-engine gate
+)
+
+checkpoint_env() (
+    fixture "$T/checkpoint-env"
+    local old
+    old=$(git rev-parse HEAD)
+    swap_findings
+    git add source.sh guide.md
+    expect 1 "$comment_finding" env SUBSTRATE_DEPENDENCY_BASE="$(git write-tree)" GITHUB_EVENT_NAME=push \
+        GITHUB_EVENT_PATH="$T/never-read" substrate-engine checkpoint --message 'fix: checkpoint fixture' --path source.sh --path guide.md
+    git restore --source=HEAD --staged --worktree -- source.sh guide.md
+    git update-ref -d refs/heads/main
+    git read-tree --empty
+    printf '{"metrics":{},"direction":{}}\n' > substrate-baseline.json
+    printf '*\n!target.sh\n' > .git/info/exclude
+    git config core.hooksPath /dev/null
+    git add target.sh
+    expect 0 'gate: all checks passed' env SUBSTRATE_CHECKPOINT_CANDIDATE=1 substrate-engine gate --tighten
+    push_event "$old" "$old"
+    expect 0 'checkpoint complete:' ci push env SUBSTRATE_DEPENDENCY_BASE="$(git write-tree)" \
+        substrate-engine checkpoint --message 'fix: establish the first target revision' --path target.sh
+)
+
+docs_upgrade() (
+    source "$KIT_ROOT/test/lib/docs-kit.sh"
+    docs_kit_copy "$KIT_ROOT" "$T/upgrade-kit" "${SUBSTRATE_UPGRADE_TEST_ENGINE:-}" > "$T/kit-pin" 2>&1 \
+        || fail "could not prepare the 1.x upgrade kit: $(<"$T/kit-pin")"
+    fixture "$T/legacy-docs" 0.4.7
+    jq 'del(.prose) | .profiles += ["docs"] | .unscanned += ["*.sh"]
+        | .docs = {include:["guide.md"],entrypoints:["guide.md"],exceptions:[
+            {glob:".substrate/**",checks:["links","navigation"],reason:"Vendored negative fixtures"}]}' \
+        substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    jq 'del(.metrics["prose:guide.md"], .direction["prose:guide.md"])' substrate-baseline.json > "$T/baseline.json"
+    mv "$T/baseline.json" substrate-baseline.json
+    mkdir -p .substrate/profiles/docs
+    cp "$KIT_ROOT/profiles/docs/profile.json" .substrate/profiles/docs/
+    git add -A
+    git -c core.hooksPath=/dev/null commit -qm 'docs: govern the legacy guide'
+    local old
+    old=$(git rev-parse HEAD)
+    expect 0 '' env PATH="$T/upgrade-kit/build:$PATH" \
+        SUBSTRATE_ENGINE_BIN="$T/upgrade-kit/build/substrate-engine" SUBSTRATE_KIT_ROOT="$T/upgrade-kit" \
+        "$T/upgrade-kit/bin/substrate" update --from-worktree --apply --checkpoint --accept-baseline --repo-only
+    [ "$(git show HEAD:.substrate/VERSION)" = 1.0.0 ] || fail 'the docs upgrade did not checkpoint the new kit'
+    git diff --quiet "$old" HEAD -- guide.md || fail 'the docs upgrade rewrote the grandfathered text'
+    git show HEAD:substrate-baseline.json | jq -e '.metrics["prose:guide.md"] == 1' >/dev/null \
+        || fail 'the docs upgrade did not record the grandfathered artifact'
+    expect 0 'gate: all checks passed' "$T/upgrade-kit/build/substrate-engine" gate
+)
+
+first_push() (
+    fixture "$T/first-push"
+    printf '# Retry once more on failure.\n' >> source.sh
+    git add source.sh
+    git -c core.hooksPath=/dev/null commit -qm 'fix: add a second comment'
+    git update-ref refs/remotes/origin/main HEAD
+    push_event "$zeros" "$(git rev-parse HEAD)"
+    expect 1 'source.sh:3: authored-comment:' ci push substrate-engine gate
+    push_event "$zeros" "$(git rev-parse HEAD)" refs/heads/feature
+    expect 0 'gate: all checks passed' ci push substrate-engine gate
+)
+
+local_head_count() (
+    fixture "$T/upstream-origin"
+    jj git clone --colocate --remote upstream "$T/upstream-origin" "$T/upstream-clone" > "$T/jj.log" 2>&1
+    cd "$T/upstream-clone"
+    printf '# Retry once more on failure.\n' >> source.sh
+    jj describe -m 'fix: add a second comment' >> "$T/jj.log" 2>&1
+    jj new >> "$T/jj.log" 2>&1
+    expect 1 'comments:source.sh: 2 (best 1)' substrate-engine gate
+    tip=$(jj log -r @- --no-graph -T commit_id)
+    expect 0 '"reusable":true' env SUBSTRATE_DEPENDENCY_BASE="$tip" substrate-engine receipt write push "$tip" jj
+    expect 2 'comments:source.sh: 2 (best 1)' /usr/bin/bash .substrate/push-gate.sh
+)
+
+adopt_recognized_rename() (
+    fixture "$T/rename-baseline"
+    jq '.prose.include += ["notes.md"]' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    jq '.metrics["prose:notes.md"] = 0 | .direction["prose:notes.md"] = "lo"' \
+        substrate-baseline.json > "$T/baseline.json"
+    mv "$T/baseline.json" substrate-baseline.json
+    git add substrate.json substrate-baseline.json
+    git -c core.hooksPath=/dev/null commit -qm 'docs: govern the destination path'
+    mv guide.md notes.md
+    expect 0 'checkpoint complete:' checkpoint --path guide.md --path notes.md
+    jq -e '.metrics["prose:notes.md"] == 1 and (.metrics | has("prose:guide.md") | not)' substrate-baseline.json >/dev/null \
+        || fail 'the rename checkpoint did not move the allowance to the destination'
+    ! grep -Fq 'pruning resolved ceiling(s): prose:guide.md' "$T/out" || fail 'the rename reported the carried ceiling as resolved'
+    printf 'printf "next\\n"\n' > target.sh
+    expect 0 'checkpoint complete:' checkpoint --path target.sh
+    jq -e '.metrics["prose:notes.md"] == 1' substrate-baseline.json >/dev/null \
+        || fail 'the next checkpoint lost the renamed allowance'
+)
+
+export_ignored_checkpoint() (
+    fixture "$T/export-ignored"
+    printf 'guide.md export-ignore\n' > .gitattributes
+    jq '.unscanned += [".gitattributes"]' substrate.json > "$T/config.json"
+    mv "$T/config.json" substrate.json
+    git add .gitattributes substrate.json
+    git -c core.hooksPath=/dev/null commit -qm 'chore: omit the guide from release archives'
+    printf '\nThe driver reads its timeout from the environment.\n' >> guide.md
+    printf 'printf "pending\\n"\n' > target.sh
+    expect 0 'checkpoint complete:' checkpoint --path guide.md
+    git show HEAD:guide.md | grep -Fq 'from the environment' || fail 'the scoped checkpoint did not commit the guide'
+    [ "$(git diff --name-only)" = target.sh ] || fail 'the scoped checkpoint lost the unrelated edit'
+)
+
+shallow_push
+symlinks
+ratchet
+jj_base_and_receipt
+checkpoint_env
+docs_upgrade
+first_push
+local_head_count
+adopt_recognized_rename
+export_ignored_checkpoint
 
 printf 'slop-gate-base-test: checkpoint, merge, CI and receipt cases passed\n'

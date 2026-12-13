@@ -10,6 +10,7 @@ import (
 
 type DocSpan struct {
 	Start, End int
+	TextLine   int
 	Text       string
 	Decl       string
 }
@@ -24,9 +25,11 @@ var (
 )
 
 func (c sourceComment) docSpan(name, lang string, code []string) DocSpan {
-	doc := DocSpan{Start: c.start, End: c.end(), Decl: c.decl}
+	doc := DocSpan{Start: c.start, End: c.end(), TextLine: c.start, Decl: c.decl}
 	if c.pythonDoc {
-		doc.Text = pythonDocText(c.literal, c.joined)
+		var offset int
+		doc.Text, offset = pythonDocText(c.literal, c.joined)
+		doc.TextLine += offset
 		if doc.Decl == "" {
 			base := filepath.Base(name)
 			doc.Decl = strings.TrimSuffix(base, filepath.Ext(base))
@@ -36,7 +39,12 @@ func (c sourceComment) docSpan(name, lang string, code []string) DocSpan {
 
 	var text strings.Builder
 	for i, line := range c.lines {
-		if i != 0 {
+		if text.Len() == 0 {
+			if line.body == "" {
+				continue
+			}
+			doc.TextLine = c.start + i
+		} else {
 			text.WriteByte('\n')
 		}
 		text.WriteString(line.body)
@@ -58,37 +66,101 @@ func (c sourceComment) docSpan(name, lang string, code []string) DocSpan {
 	return doc
 }
 
-func pythonDocText(literal string, joined bool) string {
+func pythonDocText(literal string, joined bool) (string, int) {
 	var out strings.Builder
+	row, firstText := 0, -1
 	for literal != "" {
-		at := strings.IndexAny(literal, `"'`)
-		if at == -1 {
+		start, chunk, rest := pythonLiteralBody(literal, joined)
+		if start < 0 {
 			break
 		}
-		quote := literal[at : at+1]
-		if len(literal) >= at+3 && literal[at+1] == quote[0] && literal[at+2] == quote[0] {
-			quote = literal[at : at+3]
-		}
-		body := literal[at+len(quote):]
-		if !joined {
-			return dedentDoc(strings.TrimSuffix(body, quote))
-		}
-		end := len(body)
-		for i := 0; i < len(body); i++ {
-			if body[i] == '\\' {
-				i++
-			} else if strings.HasPrefix(body[i:], quote) {
-				end = i
-				break
+		if firstText < 0 {
+			if trimmed := strings.TrimLeftFunc(chunk, unicode.IsSpace); trimmed != "" {
+				firstText = row + strings.Count(literal[:start], "\n") + strings.Count(chunk[:len(chunk)-len(trimmed)], "\n")
 			}
 		}
-		out.WriteString(body[:end])
-		if end == len(body) {
-			break
+		if !joined {
+			return dedentDoc(chunk), max(0, firstText)
 		}
-		literal = body[end+len(quote):]
+		out.WriteString(chunk)
+		if firstText < 0 {
+			row += strings.Count(literal[:len(literal)-len(rest)], "\n")
+		}
+		literal = rest
 	}
-	return dedentDoc(out.String())
+	return dedentDoc(out.String()), max(0, firstText)
+}
+
+func pythonLiteralBody(literal string, joined bool) (start int, body, rest string) {
+	at := pythonQuoteIndex(literal)
+	if at < 0 {
+		return -1, "", ""
+	}
+	quote := literal[at : at+1]
+	if len(literal) >= at+3 && literal[at+1] == quote[0] && literal[at+2] == quote[0] {
+		quote = literal[at : at+3]
+	}
+	start = at + len(quote)
+	body = literal[start:]
+	if !joined {
+		return start, strings.TrimSuffix(body, quote), ""
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] == '\\' {
+			i++
+		} else if strings.HasPrefix(body[i:], quote) {
+			return start, body[:i], body[i+len(quote):]
+		}
+	}
+	return start, body, ""
+}
+
+func setStringCommentLines(lines []commentLine, literal string, python, joined bool) {
+	if !python {
+		appendStringCommentText(lines, literal[1:len(literal)-1])
+	} else {
+		remaining := lines
+		for literal != "" {
+			start, body, rest := pythonLiteralBody(literal, joined)
+			if start < 0 {
+				break
+			}
+			remaining = remaining[strings.Count(literal[:start], "\n"):]
+			remaining = remaining[appendStringCommentText(remaining, body):]
+			literal = rest
+		}
+	}
+	for i := range lines {
+		lines[i].body = strings.TrimSpace(lines[i].body)
+		lines[i].raw = lines[i].body
+	}
+}
+
+func appendStringCommentText(lines []commentLine, text string) int {
+	for i := 0; ; i++ {
+		body, rest, more := strings.Cut(text, "\n")
+		lines[i].body += body
+		if !more {
+			return i
+		}
+		text = rest
+	}
+}
+
+func pythonQuoteIndex(text string) int {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\'', '"':
+			return i
+		case '#':
+			n := strings.IndexByte(text[i:], '\n')
+			if n < 0 {
+				return -1
+			}
+			i += n
+		}
+	}
+	return -1
 }
 
 func dedentDoc(text string) string {

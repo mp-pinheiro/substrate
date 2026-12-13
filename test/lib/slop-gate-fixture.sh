@@ -3,7 +3,7 @@ source "$KIT_ROOT/core/status.sh"
 source "$KIT_ROOT/core/install-lib.sh"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 JJ_USER=substrate JJ_EMAIL=substrate@localhost
-unset REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIST SUBSTRATE_DEPENDENCY_BASE SUBSTRATE_DEPENDENCY_TREE GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE JJ_CONFIG CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH
+unset REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIST SUBSTRATE_DEPENDENCY_BASE SUBSTRATE_DEPENDENCY_TREE SUBSTRATE_CHECKPOINT_CANDIDATE GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE JJ_CONFIG CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 
 artifact=oaicite
 export comment_finding='source.sh:1: authored-comment:'
@@ -51,7 +51,8 @@ swap_findings() {
 }
 
 push_event() {
-    jq -n --arg old "$1" --arg new "${2:-}" '{before:$old,after:$new,repository:{default_branch:"main"}}' > "$T/event.json"
+    jq -n --arg old "$1" --arg new "${2:-}" --arg ref "${3:-refs/heads/main}" --arg trunk "${4:-main}" \
+        '{before:$old,after:$new,ref:$ref,repository:{default_branch:$trunk}}' > "$T/event.json"
 }
 
 pr_event() {

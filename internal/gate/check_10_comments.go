@@ -16,10 +16,12 @@ import (
 
 const commentsCheck = "10-comments.sh"
 
-func check10Comments(ctx context.Context, _ []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
+func check10Comments(ctx context.Context, inventory []string, claims []byte, env map[string]string) (int, []MetricRecord, string, error) {
 	subDir := env["SUBSTRATE_DIR"]
 	repoRoot := env["REPO_ROOT"]
-	strict := kitver.Major(repoRoot) >= 1
+	if ctx.Value(gateBaseKey{}) != nil || kitver.Major(repoRoot) >= 1 {
+		return checkScopedSlop(ctx, inventory, slop.KindSource, env)
+	}
 
 	var files []string
 	for _, row := range strings.Split(string(claims), "\n") {
@@ -27,12 +29,9 @@ func check10Comments(ctx context.Context, _ []string, claims []byte, env map[str
 		if len(parts) < 4 {
 			continue
 		}
-		if parts[3] == "exempt" || config.IsSourceMode(parts[3], strict) {
+		if parts[3] == "exempt" || config.IsSourceMode(parts[3], false) {
 			files = append(files, parts[0])
 		}
-	}
-	if strict {
-		return checkScopedSlop(ctx, files, slop.KindSource, env)
 	}
 	if len(files) == 0 {
 		return 0, nil, "", nil

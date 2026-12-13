@@ -11,6 +11,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/slop"
 )
 
 type langmapEntry struct {
@@ -201,6 +202,13 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 	}
 
 	return claimsName, nil
+}
+
+func couldScanSlopClaim(cfg *config.Config, lm *config.LangMap, rel string, kind slop.Kind) bool {
+	if kind == slop.KindMarkdown {
+		return cfg.ProseGoverns(rel)
+	}
+	return !cfg.Unscans(rel) && cfg.MayScanSource(lm, rel)
 }
 
 func loadLangmap(path string, major int) (*langmapFile, error) {

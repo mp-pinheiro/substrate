@@ -17,7 +17,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -35,6 +35,14 @@ const (
 
 var readNoteSelector = regexp.MustCompile(`:(?:raw(?::` + readRanges + `)?|` + readRanges + `(?::raw)?)$`)
 
+func readNotePolicy(ctx context.Context, e env) []byte {
+	sentence := lifecycle.CommentPolicySentence(ctx, e.paths())
+	if sentence == "" {
+		return nil
+	}
+	return []byte(sentence + "\n")
+}
+
 func readNote(ctx context.Context, e env, payload hookPayload) []byte {
 	obj, ok := payload.value.(*canonjson.Object)
 	if payload.malformed || !ok {
@@ -46,10 +54,10 @@ func readNote(ctx context.Context, e env, payload hookPayload) []byte {
 	if session == "" || !ok {
 		return nil
 	}
-	paths := e.paths()
-	if kitver.Major(paths.RepoRoot) < 1 {
-		return nil
+	if agent := readNoteString(obj, "agent_id"); agent != "" {
+		session += "\x00" + agent
 	}
+	paths := e.paths()
 
 	target := readNotePath(input, readNoteString(obj, "cwd"))
 	if target == "" {
@@ -73,16 +81,15 @@ func readNote(ctx context.Context, e env, payload hookPayload) []byte {
 	if err != nil || (commentCount == 0 && proseCount == 0) {
 		return nil
 	}
-	cfg, err := config.LoadConfig(paths.ConfigPath)
-	if err != nil || cfg.PolicyErr() != nil {
-		return nil
-	}
-
-	note := formatReadNote(commentCount, proseCount, cfg.Directives())
 	repo, err := vcs.Detect(root)
 	if err != nil {
 		return nil
 	}
+	cfg := lifecycle.CommentPolicyConfig(ctx, paths, repo)
+	if cfg == nil {
+		return nil
+	}
+	note := formatReadNote(commentCount, proseCount, cfg.Directives())
 	metadata, err := repo.MetadataDir(ctx)
 	if err != nil {
 		return nil

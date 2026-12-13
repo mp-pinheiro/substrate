@@ -32,6 +32,7 @@ SUITES=(
     vendor-source-test
     workspace-test
     write-refusal-test
+    config-slop-parity-test extract-parity-test prose-parity-test
 )
 
 KEEP_GITLEAKS=" gitleaks-deep-test gitleaks-scope-test golden-vectors-test claims-table-test baseline-test "

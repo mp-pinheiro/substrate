@@ -28,9 +28,9 @@ func TestIntroducedTracksSpansNotLocations(t *testing.T) {
 		{"moved", "\nvalue: 3\n  " + first + "  " + middle + "  " + last + "ready: true\n", nil},
 		{"trimmed", "ready: true\n" + first + last + "value: 3\n", nil},
 		{"single remaining line", "ready: true\n" + middle + "value: 3\n", nil},
-		{"reworded", "ready: true\n" + first + "# Another detail.\n" + last + "value: 3\n", []int{2}},
-		{"reordered", "ready: true\n" + last + middle + first + "value: 3\n", []int{2}},
-		{"copied", first + middle + last + "ready: true\n" + first + middle + last + "value: 3\n", []int{5}},
+		{"reworded", "ready: true\n" + first + "# Another detail.\n" + last + "value: 3\n", []int{3}},
+		{"reordered", "ready: true\n" + last + middle + first + "value: 3\n", nil},
+		{"copied", first + middle + last + "ready: true\n" + first + middle + last + "value: 3\n", []int{1}},
 		{"copied after deletion", first + last + "ready: true\n" + first + middle + last + "value: 3\n", []int{1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -104,12 +104,16 @@ func TestNewMarkersUseCommentSpans(t *testing.T) {
 	const marked = "// Domain contract gate:allow-comment\n"
 	const code = "const x = 1;\n"
 	base := scanCommentFixture(t, scanner, lm, "sample.ts", marked+code+"// Untagged contract\n")
+	const doubled = "// Untagged contract gate:allow-comment gate:allow-comment"
+	const foreign = "// Not a comment exemption gate:allow-commentary"
 	current := scanCommentFixture(t, scanner, lm, "sample.ts", "\n  "+marked+code+"\n"+marked+"\n"+
-		"// Untagged contract gate:allow-comment gate:allow-comment\n"+"const literal = 'gate:allow-comment';\n"+
-		"// Not a marker gate:allow-commentary\n")
+		doubled+"\nconst literal = 'gate:allow-comment';\n"+foreign+"\n")
 	got := NewMarkers(current, base)
 	want := []MarkerUse{
-		{5, strings.TrimSpace(marked)}, {7, "// Untagged contract gate:allow-comment gate:allow-comment"}, {7, "// Untagged contract gate:allow-comment gate:allow-comment"},
+		{Line: 5, Kind: commentMarker, Text: strings.TrimSpace(marked)},
+		{Line: 7, Kind: commentMarker, Text: doubled},
+		{Line: 7, Kind: commentMarker, Text: doubled},
+		{Line: 9, Kind: "gate:allow-commentary", Text: foreign},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("new markers %+v, want %+v", got, want)
@@ -130,7 +134,7 @@ func TestNewMarkersOnOneSourceLine(t *testing.T) {
 		if !strings.Contains(chunk, added) {
 			want = old
 		}
-		if got := NewMarkers(current, base); !slices.Equal(got, []MarkerUse{{1, want}}) {
+		if got := NewMarkers(current, base); !slices.Equal(got, []MarkerUse{{Line: 1, Kind: commentMarker, Text: want}}) {
 			t.Errorf("%q: new markers %v, want %q", chunk, got, want)
 		}
 	}

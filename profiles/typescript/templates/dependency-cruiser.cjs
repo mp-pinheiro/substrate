@@ -1,6 +1,3 @@
-/* Trimmed from `depcruise --init oneshot` (dependency-cruiser@18) to the two
-   load-bearing rules. no-orphans stays warn: any standalone entry file is an
-   orphan, so error severity would red every steady repo. gate:allow-comment */
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
   forbidden: [
@@ -18,7 +15,8 @@ module.exports = {
       severity: 'warn',
       comment:
         "This is an orphan module — nothing imports it and it imports nothing. " +
-        "Use it or remove it; add a pathNot exception here if it is intentional.",
+        "Use it or remove it; add a pathNot exception here if it is intentional. " +
+        "The rule warns instead of failing because every standalone entry file is an orphan.",
       from: {
         orphan: true,
         pathNot: [

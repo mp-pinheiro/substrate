@@ -8,7 +8,8 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/slop"
+	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -38,15 +39,8 @@ func (e *Engine) Start(ctx context.Context, payload []byte) Result {
 	if warning != "" {
 		msg += " " + warning
 	}
-	if kitver.Major(e.paths.RepoRoot) >= 1 {
-		cfg, err := config.LoadConfig(e.paths.ConfigPath)
-		if err == nil && cfg.PolicyErr() == nil {
-			if cfg.Directives() {
-				msg += " This repository allows no authored comments except machine directives, and the hooks refuse any other new comment."
-			} else {
-				msg += " Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit."
-			}
-		}
+	if sentence := CommentPolicySentence(ctx, e.paths); sentence != "" {
+		msg += " " + sentence
 	}
 
 	doc := canonjson.NewObject().Set("hookSpecificOutput", canonjson.NewObject().
@@ -57,6 +51,43 @@ func (e *Engine) Start(ctx context.Context, payload []byte) Result {
 		return Result{Code: 2}
 	}
 	return Result{Stdout: out, Code: 0}
+}
+
+func CommentPolicySentence(ctx context.Context, paths config.Paths) string {
+	repo, err := vcs.Detect(paths.RepoRoot)
+	if err != nil {
+		return ""
+	}
+	cfg := CommentPolicyConfig(ctx, paths, repo)
+	if cfg == nil {
+		return ""
+	}
+	if cfg.Directives() {
+		return "This repository allows no authored comments except machine directives, and the hooks refuse any other new comment."
+	}
+	return "Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit."
+}
+
+func CommentPolicyConfig(ctx context.Context, paths config.Paths, repo *vcs.Repo) *config.Config {
+	if !repo.SlopKitV1(ctx) {
+		return nil
+	}
+	candidate, err := config.LoadConfig(paths.ConfigPath)
+	if err != nil || candidate.PolicyErr() != nil {
+		return nil
+	}
+	revision, err := repo.WorkingParentRevision(ctx)
+	if err != nil {
+		return candidate
+	}
+	effective, err := slop.BaseConfig(func(path string) ([]byte, bool, error) {
+		content, found := repo.BaseContent(ctx, path, revision)
+		return []byte(content), found, nil
+	}, candidate)
+	if err != nil {
+		return nil
+	}
+	return effective
 }
 
 func (e *Engine) reportRefreshWarning(ctx context.Context) string {

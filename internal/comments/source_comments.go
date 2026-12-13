@@ -1,7 +1,8 @@
 package comments
 
 import (
-	"sort"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
@@ -10,13 +11,19 @@ import (
 type sourceToken struct {
 	first, last, row  int
 	pythonDoc, joined bool
+	bareString        bool
+	covered           bool
+	dynamicImport     bool
 	decl              string
+	literal           sgOffsets
 }
 
 type sourceComment struct {
 	start             int
 	lines             []commentLine
 	block, doc        bool
+	bareString        bool
+	dynamicImport     bool
 	pythonDoc, joined bool
 	decl, literal     string
 	before, after     string
@@ -32,22 +39,7 @@ func (c sourceComment) end() int { return c.start + len(c.lines) - 1 }
 func extractSourceComments(name, source string, lines []string, entry config.LangEntry, matches []sgMatch) ([]sourceComment, []string) {
 	var tokens []sourceToken
 	if entry.Mode == "ast" {
-		tokens = make([]sourceToken, 0, len(matches))
-		for _, match := range matches {
-			tokens = append(tokens, sourceToken{
-				first: match.Range.Bytes.Start, last: match.Range.Bytes.End,
-				pythonDoc: match.Rule == "doc", joined: match.Meta.Single.Joined != nil, decl: match.Meta.Single.Decl.Text,
-			})
-		}
-		sort.Slice(tokens, func(i, j int) bool { return tokens[i].first < tokens[j].first })
-		row, offset := 0, 0
-		for i := range tokens {
-			for tokens[i].first > offset+len(lines[row]) {
-				offset += len(lines[row]) + 1
-				row++
-			}
-			tokens[i].row = row
-		}
+		tokens = astSourceTokens(lines, matches)
 	} else {
 		tokens = lexComments(name, source, lines, entry)
 	}
@@ -62,34 +54,43 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		column := t.first - strings.LastIndexByte(source[:t.first], '\n') - 1
 		var pair [2]string
 		doc := t.pythonDoc
-		if !doc {
+		if !doc && !t.bareString {
 			pair, doc = commentBlock(entry, raw)
 		}
 		part := sourceComment{
-			start: t.row + 1, block: pair[0] != "", doc: doc,
+			start: t.row + 1, block: pair[0] != "" || t.bareString, doc: doc, bareString: t.bareString,
 			pythonDoc: t.pythonDoc, joined: t.joined, decl: t.decl, before: code[t.row][:column],
+			dynamicImport: t.dynamicImport,
 		}
 		if t.pythonDoc {
 			part.literal = raw
 		}
 		for row, rest := t.row, raw; ; row++ {
-			segment, tail, more := strings.Cut(rest, "\n")
+			segment, tail, _ := strings.Cut(rest, "\n")
+			last := tail == ""
 			first := row == t.row
 			hi := column + len(segment)
-			if !more {
+			if last {
 				part.after = code[row][hi:]
 			}
-			if !t.pythonDoc {
+			if !t.pythonDoc && !t.covered {
 				code[row] = omitComment(code[row], column, hi)
 			}
-			part.lines = append(part.lines, commentLine{
-				raw: strings.TrimSpace(segment), body: commentBody(segment, entry.Markers, pair, first, !more),
-			})
-			if !more {
+			var line commentLine
+			if !t.bareString {
+				line.raw = strings.TrimSpace(segment)
+				line.body = commentBody(segment, entry.Markers, pair, first, last)
+			}
+			part.lines = append(part.lines, line)
+			if last {
 				break
 			}
 			rest = tail
 			column = 0
+		}
+		if t.bareString {
+			lead := strings.Count(source[t.first:t.literal.Start], "\n")
+			setStringCommentLines(part.lines[lead:], source[t.literal.Start:t.literal.End], isPythonAST(entry.ASTLang), t.joined)
 		}
 		parts[i] = part
 	}
@@ -101,7 +102,7 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		}
 		if len(spans) > 0 && len(part.lines) == 1 && part.fullLineToken() {
 			prev := &spans[len(spans)-1]
-			if prev.fullLineToken() && prev.end()+1 == part.start {
+			if prev.fullLineToken() && prev.end()+1 == part.start && prev.dynamicImport == part.dynamicImport {
 				prev.lines = append(prev.lines, part.lines[0])
 				continue
 			}
@@ -174,19 +175,25 @@ func commentBody(raw string, markers []string, pair [2]string, first, last bool)
 }
 
 func lexComments(name, source string, lines []string, entry config.LangEntry) []sourceToken {
+	ext := filepath.Ext(name)
+	if (ext == ".yml" || ext == ".yaml") && slices.Contains(entry.Markers, "#") {
+		return lexYAMLComments(lines)
+	}
 	var tokens []sourceToken
 	var open sourceToken
-	var closeBlock string
+	var closeBlock, closeDollar string
+	var nestedSQLBlocks int
 	var quote byte
+	var quoteEscapes bool
+	var template []int
 	var heredocs []hereDelimiter
-	arithmeticDepth := 0
+	parenDepth := 0
 	shell := shellSourceFile(name, entry)
-	yaml := strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
+	zsh := strings.HasPrefix(ext, ".zsh") || entry.Heredoc && zshShebang(lines)
+	hcl := ext == ".tf" || ext == ".tfvars" || ext == ".hcl" || entry.Profile == "terraform"
+	sql := ext == ".sql" || entry.Profile == "sql"
 	offset := 0
 	for row, line := range lines {
-		if yaml {
-			quote = 0
-		}
 		start := offset
 		offset += len(line) + 1
 		if len(heredocs) > 0 {
@@ -197,7 +204,12 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 		}
 		for col := 0; col < len(line) || col == 0 && closeBlock != ""; {
 			if closeBlock != "" {
-				n := strings.Index(line[col:], closeBlock)
+				var n int
+				if sql && closeBlock == "*/" {
+					n, nestedSQLBlocks = sqlBlockEnd(line[col:], nestedSQLBlocks)
+				} else {
+					n = strings.Index(line[col:], closeBlock)
+				}
 				if n == -1 {
 					break
 				}
@@ -207,8 +219,17 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				closeBlock = ""
 				continue
 			}
+			if closeDollar != "" {
+				n := strings.Index(line[col:], closeDollar)
+				if n == -1 {
+					break
+				}
+				col += n + len(closeDollar)
+				closeDollar = ""
+				continue
+			}
 			if quote != 0 {
-				end := quoteEnd(line, col, quote)
+				end := scanQuote(line, col, quote, quoteEscapes)
 				if end == -1 {
 					break
 				}
@@ -216,14 +237,30 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				continue
 			}
 			tail := line[col:]
-			if arithmeticDepth > 0 {
+			if len(template) > 0 {
+				var consumed int
+				template, consumed = hclTemplateStep(template, tail)
+				if consumed != 0 {
+					col += consumed
+					continue
+				}
+			}
+			if (shell || zsh) && tail[0] == '$' && strings.HasPrefix(tail, "$'") {
+				quote, quoteEscapes = '\'', true
+				col += 2
+				continue
+			}
+			if parenDepth > 0 {
 				switch tail[0] {
 				case '(':
-					arithmeticDepth++
+					parenDepth++
 				case ')':
-					arithmeticDepth--
+					parenDepth--
+				case '\\':
+					col += 2
+					continue
 				case '\'', '"', '`':
-					quote = tail[0]
+					quote, quoteEscapes = tail[0], tail[0] != '\''
 					col++
 					continue
 				}
@@ -231,16 +268,38 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				continue
 			}
 			switch tail[0] {
+			case '$':
+				if sql && (col == 0 || !sqlIdentifierByte(line[col-1])) {
+					if closeDollar = sqlDollarDelimiter(tail); closeDollar != "" {
+						col += len(closeDollar)
+						continue
+					}
+				}
+			case 'E', 'e':
+				if sql && len(tail) > 1 && tail[1] == '\'' && (col == 0 || !sqlIdentifierByte(line[col-1])) {
+					quote, quoteEscapes = '\'', true
+					col += 2
+					continue
+				}
 			case '\'', '"', '`':
-				quote = tail[0]
+				if hcl && tail[0] == '"' {
+					template = append(template, 0)
+				} else {
+					quote, quoteEscapes = tail[0], !sql && tail[0] != '\''
+				}
 				col++
 				continue
 			case '\\':
 				col += 2
 				continue
 			case '(':
-				if entry.Heredoc && strings.HasPrefix(tail, "((") {
-					arithmeticDepth = 2
+				switch {
+				case (shell || zsh) && entry.Heredoc && strings.HasPrefix(tail, "(("):
+					parenDepth = 2
+				case zsh && zshGlobGroup(line, col):
+					parenDepth = 1
+				}
+				if parenDepth > 0 {
 					col += 2
 					continue
 				}
@@ -267,7 +326,7 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 			}
 			found := false
 			for _, marker := range entry.Markers {
-				if strings.HasPrefix(tail, marker) && validHashPosition(line, col, marker, shell, yaml) {
+				if strings.HasPrefix(tail, marker) && validHashPosition(line, col, marker, shell || zsh) {
 					tokens = append(tokens, sourceToken{first: start + col, last: start + len(line), row: row})
 					found = true
 					break
@@ -289,11 +348,340 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 	return tokens
 }
 
-func validHashPosition(line string, col int, marker string, shell, yaml bool) bool {
-	if marker != "#" || col == 0 || !shell && !yaml || isSpaceByte(line[col-1]) {
+func validHashPosition(line string, col int, marker string, shell bool) bool {
+	if marker != "#" || col == 0 || !shell || isSpaceByte(line[col-1]) {
 		return true
 	}
 	return shell && strings.ContainsRune(";&|()<>", rune(line[col-1]))
+}
+
+func sqlDollarDelimiter(s string) string {
+	if len(s) < 2 {
+		return ""
+	}
+	if s[1] == '$' {
+		return s[:2]
+	}
+	if !sqlIdentifierStart(s[1]) {
+		return ""
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[:i+1]
+		}
+		if !sqlIdentifierByte(s[i]) {
+			break
+		}
+	}
+	return ""
+}
+
+func sqlIdentifierByte(c byte) bool {
+	return sqlIdentifierStart(c) || c >= '0' && c <= '9' || c == '$'
+}
+
+func sqlIdentifierStart(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
+}
+
+func sqlBlockEnd(s string, nested int) (int, int) {
+	for i := 0; i+1 < len(s); {
+		switch s[i : i+2] {
+		case "/*":
+			nested++
+		case "*/":
+			if nested == 0 {
+				return i, 0
+			}
+			nested--
+		default:
+			i++
+			continue
+		}
+		i += 2
+	}
+	return -1, nested
+}
+
+func zshShebang(lines []string) bool {
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "#!") {
+		return false
+	}
+	fields := strings.Fields(lines[0][2:])
+	if len(fields) == 0 {
+		return false
+	}
+	if filepath.Base(fields[0]) == "zsh" {
+		return true
+	}
+	if filepath.Base(fields[0]) != "env" {
+		return false
+	}
+	for _, field := range fields[1:] {
+		if strings.HasPrefix(field, "-") || strings.ContainsRune(field, '=') {
+			continue
+		}
+		return field == "zsh"
+	}
+	return false
+}
+
+func zshGlobGroup(line string, col int) bool {
+	tail := line[col:]
+	if !strings.HasPrefix(tail, "(#") || len(tail) < 3 {
+		return false
+	}
+	if tail[2] == 'q' {
+		return col > 0 && !isSpaceByte(line[col-1]) && !strings.ContainsRune(";&|<>(", rune(line[col-1]))
+	}
+	const flags = "aiIlbBmMsec"
+	group, _, closed := strings.Cut(tail[2:], ")")
+	return closed && group != "" && strings.ContainsRune(flags, rune(group[0])) &&
+		strings.IndexFunc(group, func(r rune) bool { return !strings.ContainsRune(flags+"0123456789,", r) }) == -1
+}
+
+func hclTemplateStep(stack []int, tail string) ([]int, int) {
+	i := len(stack) - 1
+	if stack[i] != 0 {
+		switch tail[0] {
+		case '{':
+			stack[i]++
+		case '}':
+			stack[i]--
+			if stack[i] == 0 {
+				stack = stack[:i]
+			}
+		default:
+			return stack, 0
+		}
+		return stack, 1
+	}
+	switch tail[0] {
+	case '"':
+		return stack[:i], 1
+	case '\\':
+		return stack, 2
+	case '$', '%':
+		if len(tail) >= 3 && tail[1] == tail[0] && tail[2] == '{' {
+			return stack, 3
+		}
+		if len(tail) >= 2 && tail[1] == '{' {
+			return append(stack, 1), 2
+		}
+	}
+	return stack, 1
+}
+
+type yamlNodeState uint8
+
+const (
+	yamlNode yamlNodeState = iota
+	yamlPlain
+	yamlClosed
+)
+
+type yamlLexer struct {
+	flow                            int
+	state                           yamlNodeState
+	quote                           byte
+	plainMin, blockMin, blockIndent int
+	collections                     []int
+}
+
+func lexYAMLComments(lines []string) []sourceToken {
+	var tokens []sourceToken
+	y := yamlLexer{plainMin: -1}
+	offset := 0
+	for row, line := range lines {
+		if col := y.commentColumn(line); col >= 0 {
+			tokens = append(tokens, sourceToken{first: offset + col, last: offset + len(line), row: row})
+		}
+		offset += len(line) + 1
+	}
+	return tokens
+}
+
+func (y *yamlLexer) commentColumn(line string) int {
+	bare := strings.TrimLeft(line, " ")
+	if bare == "" || bare == "\r" {
+		return -1
+	}
+	indent := len(line) - len(bare)
+	if y.blockMin > 0 {
+		if indent >= max(y.blockMin, y.blockIndent) {
+			if y.blockIndent == 0 {
+				y.blockIndent = indent
+			}
+			return -1
+		}
+		y.blockMin, y.blockIndent = 0, 0
+	}
+	plainMin := indent
+	parent := 0
+	if y.flow == 0 && y.quote == 0 {
+		if line := trimLeadingSpace(bare); strings.HasPrefix(line, "#") {
+			y.plainMin = -1
+			return len(bare) - len(line) + indent
+		}
+		for len(y.collections) > 0 {
+			i := len(y.collections) - 1
+			if y.collections[i] < indent {
+				parent = y.collections[i]
+				break
+			}
+			y.collections = y.collections[:i]
+		}
+		y.state = yamlNode
+		if y.plainMin >= 0 && indent >= y.plainMin {
+			y.state, plainMin = yamlPlain, y.plainMin
+		}
+	}
+	y.plainMin = -1
+	col, key := indent, indent
+	if indent == 0 && y.flow == 0 && y.quote == 0 && yamlSeparated(line, 3) {
+		switch {
+		case strings.HasPrefix(line, "---"):
+			col, key, y.state = 3, -1, yamlNode
+		case strings.HasPrefix(line, "..."):
+			col, y.state = 3, yamlClosed
+		}
+	}
+	for col < len(line) {
+		if y.quote != 0 {
+			end := yamlQuoteEnd(line, col, y.quote)
+			if end < 0 {
+				return -1
+			}
+			col, y.quote, y.state = end, 0, yamlClosed
+			continue
+		}
+		c := line[col]
+		if isSpaceByte(c) {
+			col++
+			continue
+		}
+		if c == '#' && (col == indent || isSpaceByte(line[col-1])) {
+			return col
+		}
+		if key < 0 {
+			key = col
+		}
+		switch c {
+		case '\'', '"':
+			if y.state == yamlNode {
+				y.quote = c
+				col++
+				continue
+			}
+		case '[', '{':
+			if y.state == yamlNode {
+				y.flow++
+				col++
+				continue
+			}
+		case ']', '}':
+			if y.flow > 0 {
+				y.flow--
+				y.state = yamlClosed
+				col++
+				continue
+			}
+		case ',':
+			if y.flow > 0 {
+				y.state = yamlNode
+				col++
+				continue
+			}
+		case ':':
+			if yamlSeparated(line, col+1) || y.flow > 0 && (y.state == yamlClosed || strings.ContainsRune("[]{},", rune(line[col+1]))) {
+				if y.flow == 0 {
+					parent, plainMin = key, key+1
+					y.collections = append(y.collections, parent)
+				}
+				y.state, key = yamlNode, -1
+				col++
+				continue
+			}
+		case '-', '?':
+			if y.flow == 0 && y.state == yamlNode && yamlSeparated(line, col+1) {
+				parent, plainMin, key = col, col+1, -1
+				y.collections = append(y.collections, parent)
+				col++
+				continue
+			}
+		case '!', '&':
+			if y.state == yamlNode {
+				col += yamlPropertyLen(line[col:], y.flow > 0)
+				continue
+			}
+		case '|', '>':
+			if y.flow == 0 && y.state == yamlNode {
+				if indicator, ok := yamlBlockHeader(line[col+1:]); ok {
+					y.blockMin = parent + max(1, indicator)
+					if indicator != 0 {
+						y.blockIndent = y.blockMin
+					}
+					y.state = yamlClosed
+				}
+			}
+		}
+		if y.state == yamlNode {
+			y.state = yamlPlain
+		}
+		col++
+	}
+	if y.state == yamlPlain && y.flow == 0 && y.quote == 0 {
+		y.plainMin = plainMin
+	}
+	return -1
+}
+
+func yamlSeparated(line string, col int) bool {
+	return col >= len(line) || isSpaceByte(line[col])
+}
+
+func yamlPropertyLen(text string, flow bool) int {
+	if tail, ok := strings.CutPrefix(text, "!<"); ok {
+		if i := strings.IndexByte(tail, '>'); i >= 0 {
+			return i + 3
+		}
+	}
+	for i := 1; i < len(text); i++ {
+		if isSpaceByte(text[i]) || flow && strings.ContainsRune("[]{},", rune(text[i])) {
+			return i
+		}
+	}
+	return len(text)
+}
+
+func yamlBlockHeader(text string) (int, bool) {
+	indent, chomp := 0, false
+	for i := range text {
+		c := text[i]
+		switch {
+		case c >= '1' && c <= '9' && indent == 0:
+			indent = int(c - '0')
+		case (c == '+' || c == '-') && !chomp:
+			chomp = true
+		case isSpaceByte(c):
+			rest := trimLeadingSpace(text[i:])
+			return indent, rest == "" || rest[0] == '#'
+		default:
+			return 0, false
+		}
+	}
+	return indent, true
+}
+
+func yamlQuoteEnd(s string, start int, quote byte) int {
+	for i := start; i < len(s); i++ {
+		if s[i] == '\\' && quote == '"' || s[i] == quote && quote == '\'' && i+1 < len(s) && s[i+1] == quote {
+			i++
+		} else if s[i] == quote {
+			return i + 1
+		}
+	}
+	return -1
 }
 
 type hereDelimiter struct {
@@ -338,8 +726,12 @@ func skipQuote(s string, start int) int {
 }
 
 func quoteEnd(s string, start int, quote byte) int {
+	return scanQuote(s, start, quote, quote != '\'')
+}
+
+func scanQuote(s string, start int, quote byte, escapes bool) int {
 	for i := start; i < len(s); i++ {
-		if s[i] == '\\' && quote != '\'' {
+		if s[i] == '\\' && escapes {
 			i++
 		} else if s[i] == quote {
 			return i + 1

@@ -19,6 +19,34 @@ type RatchetResult struct {
 	FailureDetails []string
 }
 
+type slopMetricRule struct {
+	source       string
+	allowance    int
+	hasAllowance bool
+	adopting     bool
+}
+
+func moveSlopCeilings(metrics map[string]Number, dirs map[string]string, rules map[string]slopMetricRule) {
+	for _, rule := range rules {
+		if rule.source != "" {
+			delete(metrics, rule.source)
+			delete(dirs, rule.source)
+		}
+	}
+	for name, rule := range rules {
+		if rule.source == "" {
+			continue
+		}
+		if rule.hasAllowance {
+			metrics[name], _ = ParseNumber(strconv.AppendInt(nil, int64(rule.allowance), 10))
+			dirs[name] = "lo"
+		} else {
+			delete(metrics, name)
+			delete(dirs, name)
+		}
+	}
+}
+
 func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlags) (*RatchetResult, int) {
 	result := &RatchetResult{}
 
@@ -61,6 +89,7 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		result.FailureDetails = []string{detail}
 		return result, 1
 	}
+	moveSlopCeilings(baseMetrics, baseDir, flags.slopMetrics)
 	var missing []string
 	for name := range baseMetrics {
 		if name == "max_file_lines" || strings.Contains(name, ":") || baseDir[name] == "hi" {
@@ -96,7 +125,11 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		}
 		base, ok := baseMetrics[name]
 		if !ok {
-			base = Number{Sign: 0, Digits: "0", Exp: 0}
+			if flags.slopMetrics[name].adopting {
+				base = cur
+			} else {
+				base = Number{Sign: 0, Digits: "0", Exp: 0}
+			}
 		}
 		slack := 0.0
 		if ok {

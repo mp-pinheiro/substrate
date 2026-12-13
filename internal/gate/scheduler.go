@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 )
 
@@ -39,12 +38,11 @@ type checkSpec struct {
 	Path string
 }
 
-func DiscoverChecks(repoRoot, subDir string) ([]checkSpec, error) {
+func discoverChecks(repoRoot, subDir string, kitV1, slopV1 bool) ([]checkSpec, error) {
 	seen := make(map[string]bool)
 	var specs []checkSpec
-	kitV1 := kitver.Major(repoRoot) >= 1
 	for name := range NativeRuns {
-		if (name == skippedTestsCheck || name == proseCheck) && !kitV1 {
+		if name == skippedTestsCheck && !kitV1 || name == proseCheck && !slopV1 {
 			continue
 		}
 		seen[name] = true
@@ -156,9 +154,20 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 	results := make(chan CheckResult, len(specs))
 	var wg sync.WaitGroup
 	found := 0
+	var slopInputs *slopGateInputs
+	if ctx.nativeCtx != nil {
+		slopInputs = ctx.nativeCtx.Value(gateBaseKey{}).(*slopGateInputs)
+		_ = slopInputs.load(ctx.nativeCtx, ctx.SubDir)
+	}
 
 	for _, spec := range specs {
-		if isDisabled(spec.Name, ctx.Config) {
+		var disabled bool
+		if slopInputs != nil && (spec.Name == commentsCheck || spec.Name == proseCheck) {
+			disabled = slopInputs.err == nil && slopInputs.cfg.SlopCheckDisabled(spec.Name)
+		} else {
+			disabled = isDisabled(spec.Name, ctx.Config)
+		}
+		if disabled {
 			warn("%s: disabled in substrate.json", spec.Name)
 			continue
 		}
@@ -224,7 +233,7 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 	if spec.Path == "" {
 		runFn := NativeRuns[spec.Name]
 		inv, err := readInventory(ctx.Inventory)
-		if err != nil && (spec.Name == skippedTestsCheck || spec.Name == proseCheck) {
+		if err != nil && (spec.Name == skippedTestsCheck || spec.Name == proseCheck || spec.Name == commentsCheck && ctx.nativeCtx != nil) {
 			return CheckResult{Name: spec.Name, RC: 3, Output: err.Error()}
 		}
 		envMap := make(map[string]string)

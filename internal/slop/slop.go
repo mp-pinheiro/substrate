@@ -1,6 +1,7 @@
 package slop
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sort"
@@ -36,11 +37,13 @@ func Classify(cfg *config.Config, lm *config.LangMap, rel string, content []byte
 	if cfg.Unscans(rel) {
 		return KindNone
 	}
-	if lm != nil {
-		first, _, _ := strings.Cut(string(content), "\n")
-		if entry, ok := lm.EntryForSource(rel, first); ok && (entry.Mode == "exempt" || config.IsSourceMode(entry.Mode, true)) && cfg.ScopeAllows(rel, entry.Profile) {
-			return KindSource
-		}
+	var first string
+	if bytes.HasPrefix(content, []byte("#!")) {
+		line, _, _ := bytes.Cut(content, []byte{'\n'})
+		first = string(line)
+	}
+	if entry, ok := cfg.ScopedEntryForSource(lm, rel, first); ok && (entry.Mode == "exempt" || config.IsSourceMode(entry.Mode, true)) {
+		return KindSource
 	}
 	if cfg.ProseGoverns(rel) {
 		return KindMarkdown
@@ -55,7 +58,7 @@ func NewScanner(cfg *config.Config) *comments.Scanner {
 		var out []comments.Finding
 		for _, f := range prose.CheckText("", doc.Text, prose.DocComment, cfg) {
 			out = append(out, comments.Finding{
-				Line: doc.Start + max(f.Line, 1) - 1,
+				Line: doc.TextLine + max(f.Line, 1) - 1,
 				Rule: "prose/" + f.Pack + ": " + f.Rule,
 				Text: f.Text,
 				Mode: f.Mode,
@@ -105,17 +108,23 @@ func (i Introduction) Lines() []string {
 	return out
 }
 
-func NewMarkers(current, base Result) []string {
-	var out []string
+type Marker struct {
+	Token string
+	Line  int
+	Text  string
+}
+
+func NewMarkers(current, base Result) []Marker {
+	var out []Marker
 	for _, m := range comments.NewMarkers(current.Comments, base.Comments) {
-		out = append(out, fmt.Sprintf("%s:%d: %s", current.Name, m.Line, strings.TrimSpace(m.Text)))
+		out = append(out, Marker{Token: m.Kind, Line: m.Line, Text: strings.TrimSpace(m.Text)})
 	}
 	for _, line := range prose.NewMarkers(current.Prose, base.Prose) {
 		text := ""
 		if line >= 1 && line <= len(current.lines) {
 			text = strings.TrimSpace(current.lines[line-1])
 		}
-		out = append(out, fmt.Sprintf("%s:%d: %s", current.Name, line, text))
+		out = append(out, Marker{Token: "gate:allow-prose", Line: line, Text: text})
 	}
 	return out
 }
@@ -130,7 +139,7 @@ func BaseConfig(read func(rel string) ([]byte, bool, error), cand *config.Config
 	}
 	base, err := config.ParseConfig("substrate.json", data)
 	if err != nil {
-		return nil, fmt.Errorf("parse base substrate.json: %w", err)
+		return cand.WithInvalidBase(err), nil
 	}
 	return config.Stricter(base, cand), nil
 }

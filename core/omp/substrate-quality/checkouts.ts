@@ -1,8 +1,10 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { findGateRoot, firstVcsInvocation, leadingCommand, toolPath } from "./policy";
 import type { VcsInvocation } from "./policy";
-import { engineStatus, kitV1, ledgerSession, sessionLedgerPrefix, withRootLock } from "./runtime";
+import { engineStatus, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, withRootLock } from "./runtime";
 import type { OwnershipStatus, SessionContext } from "./runtime";
 
 type Ledger = {
@@ -13,7 +15,7 @@ type Ledger = {
 };
 type SessionCheckouts = { ledgers: Map<string, string>; lastWritten?: string; bound?: string };
 type ToolInput = { toolName: string; input: object };
-type FileTarget = { root: string; path: string };
+type FileTarget = { path: string; root: string; modern: boolean };
 type BashRoute = {
 	sessionRoot: string | null;
 	root: string | null;
@@ -41,6 +43,17 @@ function checkoutRoot(cwd: string): string | null {
 	const resolved = canonical(cwd);
 	const linked = resolved !== cwd ? findGateRoot(resolved) : null;
 	return linked && kitV1(linked) ? canonical(linked) : null;
+}
+
+function slopCheckoutRoot(cwd: string): string | null {
+	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+		const known = existsSync(join(dir, ".substrate", "VERSION"));
+		if (known || existsSync(join(dir, ".git")) || existsSync(join(dir, ".jj"))) {
+			if (slopKitV1(dir)) return dir;
+			if (known) return null;
+		}
+		if (dirname(dir) === dir) return null;
+	}
 }
 
 function gitDir(root: string): string | null {
@@ -192,36 +205,126 @@ function bashCheckout(event: { input: object }, cwd: string): BashRoute {
 	return route;
 }
 
+const OMP_URL = /^[a-z][a-z0-9+.-]+:\//i;
+const HASHLINE_HEADER = /^\[(?:(.+)#[0-9a-f]{4}|([^#]+))\]$/i;
+const HASHLINE_SECTION = /^\[(?:(.+)#[0-9a-f]{4}|(.+))\]$/i;
+const PATCH_FILE = /^\*\*\*[ \t]+(?:Add|Update|Delete|Edit)[ \t]+File:[ \t]*(.+)$/;
+
+function ompOperand(path: string): string | null {
+	const header = HASHLINE_HEADER.exec(path.trimEnd());
+	path = header?.[1] ?? header?.[2] ?? path;
+	path = path.replace(/^:(?=[/~]|\.\.?\/|[a-z]:)/i, "").replace(/^@(?=\/|~(?:\/|$)|[a-z][a-z0-9+.-]*:\/)/i, "");
+	if (OMP_URL.test(path)) {
+		if (!/^file:\/\//i.test(path)) return null;
+		try {
+			return fileURLToPath(path);
+		} catch {
+			return null;
+		}
+	}
+	if (path === "~" || path.startsWith("~/")) path = join(homedir(), path.slice(1));
+	if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) {
+		const drive = /^([a-z]):[/\\](.*)$/i.exec(path.trim());
+		if (drive) return join("/mnt", drive[1].toLowerCase(), resolve("/", drive[2].replace(/\\/g, "/")));
+	}
+	return path;
+}
+
+function patchPath(raw: string): string {
+	const path = raw.trim();
+	return path.replace(/^(['"])(.*)\1$/, "$2");
+}
+
+function sloppyPaths(rows: string[]): string[] {
+	const paths: string[] = [];
+	for (const row of rows) {
+		if (row === "@@:end") break;
+		if (!row.startsWith("@@:open ")) continue;
+		let path = row.slice(8).trim();
+		if (path.startsWith('"')) {
+			try {
+				path = JSON.parse(path);
+			} catch {
+				continue;
+			}
+		}
+		if (path) paths.push(path);
+	}
+	return paths;
+}
+
+function freeformPaths(patch: string): string[] {
+	const rows = patch.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
+	const first = rows.find((row) => row.trim() !== "") ?? "";
+	if (/^@@:(?:begin$|open )/.test(first)) return sloppyPaths(rows);
+	const paths: string[] = [];
+	let fenced = false;
+	let dialect: "magic" | "patch" | "hashline" | undefined;
+	for (const row of rows) {
+		const line = row.trim();
+		if (!dialect) {
+			if (!line || /^\*\*\*[ \t]+Begin Patch$/.test(line)) continue;
+			if (row.startsWith("# ")) dialect = "magic";
+			else if (HASHLINE_SECTION.test(row.trimEnd())) dialect = "hashline";
+			else if (PATCH_FILE.test(line)) dialect = "patch";
+			else break;
+		}
+		let path: string | undefined;
+		switch (dialect) {
+			case "magic":
+				if (!fenced) path = /^# +(\S.*?)\s*$/.exec(row)?.[1];
+				if (/^\s*```/.test(row)) fenced = !fenced;
+				break;
+			case "patch":
+				path = PATCH_FILE.exec(line)?.[1] ?? /^\*\*\*[ \t]+Move[ \t]+to:[ \t]*(.+)$/.exec(line)?.[1];
+				break;
+			case "hashline": {
+				const header = HASHLINE_SECTION.exec(line);
+				const move = /^MV[ \t]+(.+)$/.exec(line)?.[1];
+				path = header?.[1] ?? header?.[2] ?? (move && patchPath(move));
+				break;
+			}
+		}
+		if (path) paths.push(path);
+	}
+	return paths;
+}
+
 function fileTargets(event: ToolInput, cwd: string): FileTarget[] {
 	const primary = toolPath(event.input);
+	const writes = event.toolName === "edit" || event.toolName === "write" || event.toolName === "apply_patch";
 	const targets: FileTarget[] = [];
-	const add = (path: string, extra: boolean) => {
-		if (!path || (extra && /^[a-z][a-z0-9+.-]*:\/\//i.test(path))) return;
-		const abs = resolve(cwd, path);
+	const add = (raw: string, extra: boolean) => {
+		if (!raw) return;
+		const normalized = writes ? ompOperand(raw) : raw;
+		if (normalized) {
+			const abs = resolve(cwd, normalized);
+			const lexical = writes ? slopCheckoutRoot(dirname(abs)) : findGateRoot(dirname(abs));
+			if (lexical && (writes || kitV1(lexical))) {
+				const root = canonical(lexical);
+				const path = lexical === root ? abs : join(root, relative(lexical, abs));
+				if (!targets.some((item) => item.path === path)) targets.push({ path, root, modern: true });
+				return;
+			}
+		}
+		if (extra) return;
+		const abs = resolve(cwd, raw);
 		const root = findGateRoot(dirname(abs));
-		if (!root) return;
-		const v1 = kitV1(root);
-		if (extra && !v1) return;
-		const resolved = v1 ? canonical(root) : root;
-		const target = resolved === root ? abs : join(resolved, relative(root, abs));
-		if (!targets.some((item) => item.path === target)) targets.push({ root: resolved, path: target });
+		if (root && !kitV1(root) && (normalized !== null || !slopKitV1(root))) targets.push({ root, path: abs, modern: false });
 	};
 	add(primary, false);
-	if (event.toolName === "edit" || event.toolName === "write") {
+	if (writes) {
 		const input = event.input;
 		if ("file_path" in input && typeof input.file_path === "string" && input.file_path !== primary) add(input.file_path, true);
 		if ("paths" in input && Array.isArray(input.paths)) {
 			for (const path of input.paths) if (typeof path === "string") add(path, true);
 		}
+		if ("edits" in input && Array.isArray(input.edits)) {
+			for (const edit of input.edits) if (edit && typeof edit.rename === "string") add(edit.rename, true);
+		}
 		const patch = "input" in input && typeof input.input === "string" ? input.input :
 			"_input" in input && typeof input._input === "string" ? input._input : "";
-		if (/^\*\*\* Begin Patch\r?\n/.test(patch)) {
-			const headers = /^(?:\[([^\r\n#]+)#[0-9a-f]{4}\][ \t]*|[ \t]*(?:MV|\*\*\* (?:Add File|Update File|Delete File|Move to):)[ \t]+([^\r\n]+))\r?$/gim;
-			for (const match of patch.matchAll(headers)) {
-				const path = (match[1] ?? match[2]).trim().replace(/^(['"])(.*)\1$/, "$2");
-				add(path, true);
-			}
-		}
+		if (patch) for (const path of freeformPaths(patch)) add(path, true);
 	}
 	return targets;
 }
@@ -265,6 +368,7 @@ export {
 	checkoutRoot,
 	checkoutRoots,
 	chooseCheckout,
+	ompOperand,
 	fileTargets,
 	markWritten,
 	mayNeedCheckoutRail,
@@ -272,5 +376,6 @@ export {
 	observedFingerprint,
 	rememberCheckout,
 	restoreCheckouts,
+	slopCheckoutRoot,
 };
 export type { CheckoutSelection, ToolInput };

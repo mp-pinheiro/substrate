@@ -1,6 +1,33 @@
 #!/usr/bin/env bash
 # User-scoped harness installation sourced by core/install-lib.sh.
 
+omp_runtime_modules=(runtime.ts lifecycle.ts identity.ts policy.ts transactions.ts restructure.ts checkouts.ts read-note.ts)
+
+omp_runtime_installed() {
+    local path="$1" module
+    [ -f "$path" ] || return 1
+    for module in "${omp_runtime_modules[@]}"; do
+        [ -f "${path%.ts}/$module" ] || return 1
+    done
+}
+
+omp_runtime_matches_kit() {
+    local path="$1" kit="$KIT_ROOT/core/omp/substrate-quality" module
+    cmp -s "$path" "$kit.ts" || return 1
+    for module in "${omp_runtime_modules[@]}"; do
+        cmp -s "${path%.ts}/$module" "$kit/$module" || return 1
+    done
+}
+
+omp_runtime_checksum() {
+    local kit="$KIT_ROOT/core/omp/substrate-quality" module
+    local paths=("$kit.ts")
+    for module in "${omp_runtime_modules[@]}"; do
+        paths+=("$kit/$module")
+    done
+    cat "${paths[@]}" | sha256sum
+}
+
 migrate_repo_omp_extension() {
     local path=.omp/extensions/substrate-quality.ts hash="" rest=""
     repo_path_safe .omp/extensions "omp extension directory" || return 1

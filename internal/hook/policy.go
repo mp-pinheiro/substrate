@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
@@ -92,7 +93,9 @@ func preToolUseOutput(doc *canonjson.Object) (stdout, stderr []byte, code int) {
 	return append(body, '\n'), nil, 0
 }
 
-func pathInput(e env, payload hookPayload) (policy.Input, *config.Config, error) {
+var ompPathURL = regexp.MustCompile(`^@?[A-Za-z][A-Za-z0-9+.-]+:/`)
+
+func pathInput(e env, payload hookPayload, major int) (policy.Input, *config.Config, error) {
 	if payload.malformed {
 		return policy.Input{}, nil, nil
 	}
@@ -102,10 +105,18 @@ func pathInput(e env, payload hookPayload) (policy.Input, *config.Config, error)
 		in.FilePath, _ = jqAlt(payload.value, "tool_input.notebook_path")
 	}
 	paths := e.paths()
-	major := kitver.Major(paths.RepoRoot)
 	if major >= 1 {
 		if in.FilePath == "" {
 			in.FilePath = payloadFilePath(payload.value)
+		}
+		if path := policy.FileURLPath(in.FilePath); path != "" {
+			in.FilePath = path
+		}
+		operand, _ := jqAlt(payload.value, "tool_input.path")
+		if ompPathURL.MatchString(in.FilePath) ||
+			(tool == "write" || tool == "edit") && ompPathURL.MatchString(operand) && policy.FileURLPath(operand) == "" {
+			in.FilePath = ""
+			return in, nil, nil
 		}
 		if in.FilePath != "" && !filepath.IsAbs(in.FilePath) && filepath.IsAbs(in.Cwd) {
 			in.FilePath = filepath.Join(in.Cwd, in.FilePath)
@@ -123,25 +134,29 @@ func pathInput(e env, payload hookPayload) (policy.Input, *config.Config, error)
 }
 
 func dispatchProtectPaths(ctx context.Context, e env, payload hookPayload) int {
-	in, cfg, err := pathInput(e, payload)
+	major := kitver.Major(e.paths().RepoRoot)
+	if major < 1 && hasCommittedCheckoutKit(ctx, e.repoRoot) {
+		major = 1
+	}
+	in, cfg, err := pathInput(e, payload, major)
 	if in.FilePath == "" {
 		return 0
 	}
 	if err != nil {
 		return failVerifierPolicy(err)
 	}
-	return render(in, protectWriteDecision(ctx, e, payload, in, cfg))
+	return render(in, protectWriteDecision(ctx, e, payload, in, cfg, major >= 1))
 }
 
 func dispatchCheckHard(e env, payload hookPayload) int {
-	in, cfg, err := pathInput(e, payload)
+	major := kitver.Major(e.paths().RepoRoot)
+	in, cfg, err := pathInput(e, payload, major)
 	if in.FilePath == "" {
 		return 0
 	}
 	if err != nil {
 		return failVerifierPolicy(err)
 	}
-	major := kitver.Major(e.paths().RepoRoot)
 	path := in.FilePath
 	if major >= 1 && filepath.IsAbs(path) {
 		if rel, err := filepath.Rel(e.repoRoot, path); err == nil {
@@ -186,7 +201,25 @@ func dispatchProtectCommand(ctx context.Context, e env, payload hookPayload) int
 			}
 		}
 	}
-	return render(in, policy.ProtectCommandWithCheckoutRail(ctx, in, cfg, major, present, corrupt, os.Getenv("REPO_ROOT") != "", otherOwnedCheckout))
+	decision := policy.ProtectCommandWithCheckoutRail(ctx, in, cfg, major, present, corrupt, os.Getenv("REPO_ROOT") != "", otherOwnedCheckout)
+	if major >= 1 {
+		decision = withMessageDecision(decision, conventionalCommitDecision(e, in))
+		if decision.Level == policy.LevelAsk && cannotAskWritePolicy(payload) {
+			decision = writeApprovalBlock(decision.Message)
+		}
+	}
+	return render(in, decision)
+}
+
+func withMessageDecision(guard, message policy.Decision) policy.Decision {
+	switch {
+	case message.Level == policy.LevelAllow:
+		return guard
+	case guard.Level == policy.LevelAllow || message.Level == policy.LevelBlock && guard.Level != policy.LevelBlock:
+		return message
+	}
+	guard.Message = strings.TrimRight(guard.Message, "\n") + "\n" + message.Message
+	return guard
 }
 
 func otherOwnedCheckout(metadata, session, target string) (string, string, error) {
@@ -228,12 +261,19 @@ func dispatchEnforceConventionalCommits(e env, payload hookPayload) int {
 	if decodeFailed {
 		in.Command = ""
 	}
+	if kitver.Major(e.repoRoot) >= 1 {
+		return 0
+	}
+	return render(in, conventionalCommitDecision(e, in))
+}
+
+func conventionalCommitDecision(e env, in policy.Input) policy.Decision {
 	decision := policy.EnforceConventionalCommits(in, e.repoRoot)
 	if decision.Level == policy.LevelBlock && kitver.Major(e.repoRoot) >= 1 {
 		in.RepoRoot = e.repoRoot
 		if !policy.HasGovernedJJCommit(in) {
-			return 0
+			return policy.Decision{Level: policy.LevelAllow}
 		}
 	}
-	return render(in, decision)
+	return decision
 }

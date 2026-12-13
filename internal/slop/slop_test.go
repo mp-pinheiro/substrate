@@ -69,14 +69,14 @@ func TestNewMarkersNameTheLine(t *testing.T) {
 	base := "echo start\n"
 	marked := base + "cat g " + "#" + " gate:allow-comment keeps the fallback path\n"
 	got := NewMarkers(scan(t, cfg, lm, "run.sh", marked), scan(t, cfg, lm, "run.sh", base))
-	if len(got) != 1 || !strings.HasPrefix(got[0], "run.sh:2: ") {
-		t.Fatalf("comment markers %q", got)
+	if len(got) != 1 || got[0].Token != "gate:allow-comment" || got[0].Line != 2 || !strings.Contains(got[0].Text, "keeps the fallback path") {
+		t.Fatalf("comment markers %+v", got)
 	}
 	doc := "# Guide\n\nThe tool reads the file.\n"
 	markedDoc := doc + "\nThe parser keeps the input order. <!-- gate:allow-prose -->\n"
 	got = NewMarkers(scan(t, cfg, lm, "docs/guide.md", markedDoc), scan(t, cfg, lm, "docs/guide.md", doc))
-	if len(got) != 1 || !strings.HasPrefix(got[0], "docs/guide.md:5: The parser keeps") {
-		t.Fatalf("prose markers %q", got)
+	if len(got) != 1 || got[0].Token != "gate:allow-prose" || got[0].Line != 5 || !strings.HasPrefix(got[0].Text, "The parser keeps") {
+		t.Fatalf("prose markers %+v", got)
 	}
 }
 
@@ -92,7 +92,36 @@ func TestBaseConfigKeepsTheStricterPolicy(t *testing.T) {
 	if err != nil || got != cand {
 		t.Fatal("a base without substrate.json keeps the candidate config")
 	}
-	if _, err := BaseConfig(func(string) ([]byte, bool, error) { return []byte("{"), true, nil }, cand); err == nil {
-		t.Fatal("an unparsable base config is an error")
+}
+
+func TestBaseConfigRecoversInvalidCommittedPolicy(t *testing.T) {
+	cand, _ := fixture(t, `{"comment":{"policy":"directives"}}`)
+	for _, committed := range []string{`{`, `{"comment":{"policy":"intent","task_format":"("}}`} {
+		got, err := BaseConfig(func(string) ([]byte, bool, error) {
+			return []byte(committed), true, nil
+		}, cand)
+		if err != nil || got.PolicyErr() != nil || !got.Directives() {
+			t.Errorf("valid repair of %q: config = %+v, err = %v", committed, got, err)
+		}
+	}
+	broken, _ := fixture(t, `{"comment":{"policy":"directives","task_format":"("}}`)
+	got, err := BaseConfig(func(string) ([]byte, bool, error) {
+		return []byte(`{"comment":{"policy":"intent"}}`), true, nil
+	}, broken)
+	if err == nil && got.PolicyErr() == nil {
+		t.Error("an invalid candidate must still fail closed")
+	}
+}
+
+func TestDocProseFindingUsesSourceLine(t *testing.T) {
+	cfg, _ := fixture(t, `{}`)
+	lm, err := config.ParseLangMap("langmap.json", []byte(`{".js":{"mode":"line","markers":["//"],"block":[["/*","*/"]]}}`), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "/**\n *\n * The log cites oaicite here.\n */\nfunction start() { return 1 }\n"
+	findings := scan(t, cfg, lm, "lib.js", content).Comments.Findings
+	if len(findings) != 1 || findings[0].Line != 3 || !strings.HasPrefix(findings[0].Rule, "prose/artifacts:") {
+		t.Fatalf("doc prose findings = %v, want artifact on lib.js:3", findings)
 	}
 }

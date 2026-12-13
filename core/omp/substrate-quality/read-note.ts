@@ -1,29 +1,22 @@
-import { readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { checkoutRoot } from "./checkouts";
+import { slopCheckoutRoot } from "./checkouts";
 import { runCommand, toolPath } from "./policy";
-import { engineBaseCmd, engineHookEnv, handlerBudgetMs, kitV1 } from "./runtime";
-
-const INTENT = "Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit.";
-const DIRECTIVES = "This repository allows no authored comments except machine directives, and the hooks refuse any other new comment.";
+import { engineBaseCmd, engineHookEnv, handlerBudgetMs } from "./runtime";
 
 function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function policySentence(root: string): string | undefined {
+async function policySentence(root: string): Promise<string | undefined> {
 	try {
-		const config: unknown = JSON.parse(readFileSync(join(root, "substrate.json"), "utf8"));
-		if (!record(config)) return;
-		const comment = config.comment;
-		if (comment == null) return INTENT;
-		if (!record(comment)) return;
-		const policy = comment.policy;
-		if (policy === "directives") return DIRECTIVES;
-		if (policy == null || policy === "intent") return INTENT;
-	} catch (error) {
-		if (record(error) && error.code === "ENOENT") return INTENT;
+		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "read-note", "--policy"], {
+			env: engineHookEnv(root, true),
+			signal: AbortSignal.timeout(handlerBudgetMs()),
+		});
+		if (result.exitCode === 0) return result.stdout.trim() || undefined;
+	} catch {
+		return;
 	}
 }
 
@@ -35,14 +28,14 @@ export function registerReadNote(pi: ExtensionAPI): void {
 		const details = "details" in event && event.details;
 		const resolved = record(details) ? details.resolvedPath : undefined;
 		const path = typeof resolved === "string" && isAbsolute(resolved) ? resolved : null;
-		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(operand) && !(path && operand.startsWith("file://"))) return;
-		const root = checkoutRoot(dirname(resolve(ctx.cwd, path ?? operand)));
-		if (!root || !kitV1(root)) return;
+		if (/^[a-z][a-z0-9+.-]+:\/\//i.test(operand) && !(path && /^file:\/\//i.test(operand))) return;
+		const root = slopCheckoutRoot(dirname(resolve(ctx.cwd, path ?? operand)));
+		if (!root) return;
 
 		const deadline = AbortSignal.timeout(handlerBudgetMs());
 		try {
 			const result = await runCommand(root, [...engineBaseCmd(root), "hook", "read-note"], {
-				env: engineHookEnv(root),
+				env: engineHookEnv(root, true),
 				signal: deadline,
 				stdin: JSON.stringify({
 					hook_event_name: "PostToolUse",
@@ -62,12 +55,14 @@ export function registerReadNote(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("before_agent_start", (event, ctx) => {
-		const root = checkoutRoot(ctx.cwd);
-		if (!root || !kitV1(root)) return;
-		const sentence = policySentence(root);
-		if (!sentence) return;
-		const prompt = event.systemPrompt.filter((part) => part !== INTENT && part !== DIRECTIVES);
-		return { systemPrompt: [...prompt, sentence] };
+	const seenSentences = new Set<string>();
+	pi.on("before_agent_start", async (event, ctx) => {
+		const root = slopCheckoutRoot(ctx.cwd);
+		if (!root) return;
+		const sentence = await policySentence(root);
+		if (sentence) seenSentences.add(sentence);
+		const prompt = event.systemPrompt.filter((part) => !seenSentences.has(part));
+		if (sentence) prompt.push(sentence);
+		if (sentence || prompt.length !== event.systemPrompt.length) return { systemPrompt: prompt };
 	});
 }

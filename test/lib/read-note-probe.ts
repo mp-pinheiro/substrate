@@ -28,6 +28,10 @@ const second = await probe.runTool({
 }, liveContext);
 const legacyRead = await probe.runTool({ ...readEvent, toolCallId: "legacy" }, legacyContext);
 assert(second === null && legacyRead === null, "a repeated or legacy read received a note");
+const childContext = probe.context(join(live, "src"), approval, "read-note-child");
+const child = await probe.runTool({ ...readEvent, toolCallId: "child-first" }, childContext) as typeof first;
+const childRepeat = await probe.runTool({ ...readEvent, toolCallId: "child-repeat" }, childContext);
+assert(childRepeat === null, "a subagent's second read received a note");
 const clean = await probe.runTool({
 	...readEvent,
 	input: { path: "clean.sh" },
@@ -47,23 +51,69 @@ async function sessionPrompt(context: typeof liveContext, systemPrompt = ["Probe
 	return systemPrompt;
 }
 
+function claudeSessionPrompt(): string {
+	const result = Bun.spawnSync(["substrate-engine", "hook", "agent-lifecycle", "start"], {
+		cwd: live, stdout: "pipe", stderr: "pipe", stdin: new TextEncoder().encode('{"session_id":"parity-claude-start"}'),
+	});
+	assert(result.exitCode === 0, `Claude SessionStart failed: ${new TextDecoder().decode(result.stderr)}`);
+	return JSON.parse(new TextDecoder().decode(result.stdout)).hookSpecificOutput.additionalContext;
+}
+
 const directives = "This repository allows no authored comments except machine directives, and the hooks refuse any other new comment.";
 const intent = "Under this repository's comment policy, a comment states a reason, invariant, unit or external constraint the code cannot show; the hooks refuse new comments that narrate, restate or annotate the edit.";
 const initialPrompt = await sessionPrompt(liveContext);
 assert(initialPrompt[0] === "Probe instruction." && initialPrompt.at(-1) === directives, "directives policy did not append to the prompt");
+assert(claudeSessionPrompt().endsWith(initialPrompt.at(-1)!), "Claude and omp described different directives policies");
 const legacyPrompt = await sessionPrompt(legacyContext);
 assert(!legacyPrompt.includes(intent) && !legacyPrompt.includes(directives), "legacy prompt received a policy sentence");
 
+const showRuntime = probe.commands.substrate as { handler(args: string, ctx: typeof liveContext): Promise<void> };
+await showRuntime.handler("", liveContext);
+
 const configPath = join(live, "substrate.json");
 const savedConfig = readFileSync(configPath, "utf8");
+const versionPath = join(live, ".substrate", "VERSION");
+function claudeReadNote(session: string): string {
+	const result = Bun.spawnSync(["substrate-engine", "hook", "read-note"], {
+		cwd: live, stdout: "pipe", stderr: "pipe",
+		stdin: new TextEncoder().encode(JSON.stringify({
+			cwd: live, session_id: session, tool_name: "Read", hook_event_name: "PostToolUse",
+			tool_input: { file_path: join(live, "src", "debt.sh") },
+		})),
+	});
+	const stdout = new TextDecoder().decode(result.stdout);
+	return stdout ? JSON.parse(stdout).hookSpecificOutput.additionalContext : "";
+}
 try {
 	const config = JSON.parse(savedConfig);
 	delete config.comment;
 	writeFileSync(configPath, JSON.stringify(config));
 	const upgradedPrompt = await sessionPrompt(liveContext, initialPrompt);
-	assert(upgradedPrompt.at(-1) === intent && !upgradedPrompt.includes(directives), "an unset policy did not replace directives with intent");
+	assert(upgradedPrompt.at(-1) === directives && !upgradedPrompt.includes(intent), "an uncommitted policy switch overrode committed directives in omp");
+	assert(claudeSessionPrompt().endsWith(upgradedPrompt.at(-1)!), "Claude and omp described different committed policies");
+	writeFileSync(versionPath, "0.4.7\n");
+	try {
+		const downgradedCtx = probe.context(join(live, "src"), approval, "read-note-downgrade");
+		const result = await probe.runTool({ ...readEvent, toolCallId: "downgraded" }, downgradedCtx) as typeof first;
+		const claude = claudeReadNote("read-note-claude-downgrade");
+		assert(claude.includes("allows no authored comments") &&
+			result?.content?.[1]?.text === `\n[substrate comment debt]\n${claude}`,
+			"a working-copy downgrade or policy switch changed the read note across harnesses");
+		assert((await sessionPrompt(liveContext)).at(-1) === directives && claudeSessionPrompt().endsWith(directives),
+			"a working-copy downgrade hid the session policy");
+	} finally {
+		writeFileSync(versionPath, "1.0.0\n");
+	}
+	for (const comment of [{ Policy: "directives" }, { policy: "directives", POLICY: "intent" }]) {
+		writeFileSync(configPath, JSON.stringify({ ...config, comment }));
+		const invalidPrompt = await sessionPrompt(liveContext, upgradedPrompt);
+		assert(!invalidPrompt.includes(directives) && !invalidPrompt.includes(intent),
+			`omp described a policy the engine rejects: ${JSON.stringify(comment)}`);
+		const claude = claudeSessionPrompt();
+		assert(!claude.includes(directives) && !claude.includes(intent), "Claude described an invalid policy");
+	}
 } finally {
 	writeFileSync(configPath, savedConfig);
 }
 
-console.log(JSON.stringify({ first: first.content[1].text, second, legacy: legacyRead }));
+console.log(JSON.stringify({ first: first.content[1].text, child: child?.content?.[1]?.text, second, legacy: legacyRead }));

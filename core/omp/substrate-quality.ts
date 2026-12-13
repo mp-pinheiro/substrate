@@ -14,6 +14,7 @@ import {
 	markWritten,
 	mayNeedCheckoutRail,
 	observedFingerprint,
+	ompOperand,
 	rememberCheckout,
 } from "./substrate-quality/checkouts";
 import type { ToolInput } from "./substrate-quality/checkouts";
@@ -87,7 +88,8 @@ function trackingTargets(event: ToolInput, ctx: SessionContext): ScanTarget[] {
 		return checkoutRoots(ctx, root).map((checkout) => ({ root: checkout, primary: checkout === root }));
 	}
 	const pathsByRoot = new Map<string, string[]>();
-	for (const { root, path } of fileTargets(event, ctx.cwd)) {
+	for (const { root, path, modern } of fileTargets(event, ctx.cwd)) {
+		if (!modern && /^file:\/\//i.test(toolPath(event.input))) continue;
 		const paths = pathsByRoot.get(root);
 		if (paths) paths.push(path);
 		else pathsByRoot.set(root, [path]);
@@ -323,11 +325,20 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 
 	// mirrors: protect-paths.sh
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "write" && event.toolName !== "edit") return;
-		const decisions = await Promise.all(fileTargets(event, ctx.cwd).map(async ({ root, path }) => {
+		if (event.toolName !== "write" && event.toolName !== "edit" && event.toolName !== "apply_patch") return;
+		const targets = fileTargets(event, ctx.cwd).filter(({ modern }) => event.toolName !== "apply_patch" || modern);
+		if (targets.length === 0) return;
+		const operand = ompOperand(toolPath(event.input)) ?? undefined;
+		const hashlineDisplay = event.toolName === "write" && targets.some(({ modern }) => modern) &&
+			"content" in event.input && typeof event.input.content === "string" &&
+			/^\s*(?:[\[>+*\-.…]|\p{Nd})/u.test(event.input.content) &&
+			pi.getActiveTools?.().includes("edit") &&
+			pi.getAllTools?.().some(({ name, description, sourceInfo }) =>
+				name === "edit" && sourceInfo?.source === "builtin" && description.startsWith("Hashline patches"));
+		const decisions = await Promise.all(targets.map(async ({ root, path, modern }) => {
 			const result = await runCommand(root, [...engineBaseCmd(root), "hook", "protect-paths"], {
-				env: engineHookEnv(root),
-				stdin: pathPolicyPayload(root, path, event, ctx.cwd),
+				env: engineHookEnv(root, modern),
+				stdin: pathPolicyPayload(path, event, ctx.cwd, { operand, hashlineDisplay, noUI: !ctx.hasUI, modern }),
 			});
 			return hookDecision(result, "blocked: protected-path guard failed");
 		}));
@@ -344,18 +355,19 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		if (event.toolName !== "bash") return;
 		const route = bashCheckout(event, ctx.cwd);
 		const cmd = String(event.input.command ?? "");
-		if (await hasCommitFormV1(cmd, ctx.cwd) && !mayNeedCheckoutRail(ctx, route)) return blockedBash(DIRECT_COMMIT);
 		const root = route.root ?? route.sessionRoot;
+		if ((!root || !kitV1(root)) && await hasCommitFormV1(cmd, ctx.cwd) && !mayNeedCheckoutRail(ctx, route)) return blockedBash(DIRECT_COMMIT);
 		if (!root) return;
 		const env = engineHookEnv(root);
+		const stdin = JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_input: event.input,
+			cwd: ctx.cwd,
+			substrate_no_ui: !ctx.hasUI,
+			session_id: env ? ledgerSession(ctx, root) : undefined,
+		});
 		const result = await runCommand(root, [...engineBaseCmd(root), "hook", "protect-command"], {
-			env,
-			stdin: JSON.stringify({
-				hook_event_name: "PreToolUse",
-				tool_input: event.input,
-				cwd: ctx.cwd,
-				session_id: env ? ledgerSession(ctx, root) : undefined,
-			}),
+			env, stdin,
 		});
 		return applyPolicyDecision(hookDecision(result, "BLOCKED: Bash governance guard failed"), ctx);
 	});
@@ -402,8 +414,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 				env: engineHookEnv(root),
 				stdin: JSON.stringify({ tool_input: { command: jj ? "jj git push" : "git push" }, cwd: ctx.cwd }),
 			});
-			if (result.exitCode === 0) return;
-			return blockedBash(`blocked: push guard rejected this state\n${[result.stdout, result.stderr].join("\n").trim()}`);
+			return applyPolicyDecision(hookDecision(result, "blocked: push guard failed"), ctx);
 		}
 		if (explicitRepo) return;
 		const result = await runCommand(root, [".substrate/push-gate.sh"]);
@@ -471,19 +482,19 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 					cwd: ctx.cwd,
 				}),
 			});
-			if (deadline.aborted) return "";
+			if (deadline.aborted) return null;
 			const status = result.exitCode === 0 ? "pass" : "fail";
 			writeRuntimeState(root, { lastScan: { status, at: new Date().toISOString() } });
-			const report = status === "fail" || (result.stderr && kitV1(root)) ? result.stderr.trim() : "";
-			return report && eligible.length > 1 ? `Checkout ${root}\n${report}` : report;
+			const output = result.stderr.trim();
+			const report = output && eligible.length > 1 ? `Checkout ${root}\n${output}` : output;
+			return { blocking: status === "fail" ? report : "", warning: status === "pass" && kitV1(root) ? report : "" };
 		}));
-		const report = reports.filter(Boolean).join("\n");
-		if (!report) return;
-		return {
-			content: [
-				...event.content,
-				{ type: "text", text: `\n[substrate — fix before proceeding]\n${report}` },
-			],
-		};
+		const blocking = reports.map((report) => report?.blocking).filter(Boolean).join("\n");
+		const warnings = reports.map((report) => report?.warning).filter(Boolean).join("\n");
+		if (!blocking && !warnings) return;
+		const content = [...event.content];
+		if (blocking) content.push({ type: "text", text: `\n[substrate — fix before proceeding]\n${blocking}` });
+		if (warnings) content.push({ type: "text", text: `\n[substrate — non-blocking warning]\n${warnings}` });
+		return { content };
 	});
 }

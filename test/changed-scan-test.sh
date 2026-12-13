@@ -164,7 +164,7 @@ compare_battery() (
     printf 'printf "more records\\n" # check records\n' >> "$file"
     expect 2 "$file:3: restates-code"
     printf 'printf "other records\\n" # check records\n' >> "$file"
-    expect 2 'grandfathered allowance is 2'
+    expect 2 "$file:4: restates-code"
 
     printf 'printf "groups\\n" # check groups\n' > "$file"
     save 'test: change the committed finding' || fail "$vcs: commit changed finding"

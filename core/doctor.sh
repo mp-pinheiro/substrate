@@ -53,26 +53,10 @@ cmd_doctor() {
         success "repo-local omp extension absent (user-level runtime is authoritative)"
     fi
     local omp_dest="$HOME/.omp/agent/extensions/substrate-quality.ts"
-    local omp_module_root="$HOME/.omp/agent/extensions/substrate-quality" expected_hash=""
-    local version=""
-    if [ -f .substrate/VERSION ]; then
-        IFS= read -r version < .substrate/VERSION || true
-    fi
-    if [ -f "$omp_dest" ] && [ -f "$omp_module_root/runtime.ts" ] \
-        && [ -f "$omp_module_root/lifecycle.ts" ] && [ -f "$omp_module_root/identity.ts" ]; then
-        if cmp -s "$omp_dest" "$KIT_ROOT/core/omp/substrate-quality.ts" \
-            && cmp -s "$omp_module_root/runtime.ts" "$KIT_ROOT/core/omp/substrate-quality/runtime.ts" \
-            && cmp -s "$omp_module_root/lifecycle.ts" "$KIT_ROOT/core/omp/substrate-quality/lifecycle.ts" \
-            && cmp -s "$omp_module_root/identity.ts" "$KIT_ROOT/core/omp/substrate-quality/identity.ts" \
-            && { [[ ! $version =~ ^0*[1-9][0-9]*(\.|$) ]] \
-                || cmp -s "$omp_module_root/read-note.ts" "$KIT_ROOT/core/omp/substrate-quality/read-note.ts"; }; then
-            read -r expected_hash _ < <(
-                cat "$KIT_ROOT/core/omp/substrate-quality.ts" \
-                    "$KIT_ROOT/core/omp/substrate-quality/runtime.ts" \
-                    "$KIT_ROOT/core/omp/substrate-quality/lifecycle.ts" \
-                    "$KIT_ROOT/core/omp/substrate-quality/identity.ts" |
-                    sha256sum
-            )
+    local expected_hash=""
+    if omp_runtime_installed "$omp_dest"; then
+        if omp_runtime_matches_kit "$omp_dest"; then
+            read -r expected_hash _ < <(omp_runtime_checksum)
             success "user-level omp extension current (sha256 ${expected_hash:0:12})"
         else
             warn "user-level omp extension stale — run: substrate bootstrap"

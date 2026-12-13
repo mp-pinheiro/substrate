@@ -13,6 +13,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
@@ -81,6 +82,9 @@ func payloadCheckout(ctx context.Context, name, processRoot string, payload hook
 		return ""
 	}
 	target := payloadFilePath(payload.value)
+	if path := policy.FileURLPath(target); path != "" {
+		target = path
+	}
 	cwd, _ := jqAlt(payload.value, "cwd")
 	if !filepath.IsAbs(cwd) {
 		if target == "" {
@@ -105,6 +109,9 @@ func payloadCheckout(ctx context.Context, name, processRoot string, payload hook
 		if name == "changed-files-scan" && (!hasVersion || dir != processRoot) && hasCommittedCheckoutKit(ctx, dir) {
 			return dir
 		}
+		if (name == "protect-paths" || name == "read-note") && hasCommittedCheckoutKit(ctx, dir) {
+			return dir
+		}
 		if hasVersion {
 			return ""
 		}
@@ -126,8 +133,7 @@ func hasCommittedCheckoutKit(ctx context.Context, root string) bool {
 	if err != nil {
 		return false
 	}
-	version, ok := repo.BaseContent(ctx, kitVersionPath, "")
-	return ok && kitver.ParseMajor(version) >= 1
+	return repo.CommittedSlopKitV1(ctx)
 }
 
 func hookReadsPayload(name string, args []string) bool {
@@ -141,7 +147,9 @@ func hookReadsPayload(name string, args []string) bool {
 		}
 	case "changed-files-scan":
 		return len(args) != 1 || args[0] != "--index"
-	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push", "read-note":
+	case "read-note":
+		return len(args) != 1 || args[0] != "--policy"
+	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push":
 		return true
 	}
 	return false
@@ -180,6 +188,10 @@ func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) 
 		}
 		return dispatchChangedFilesScan(ctx, e, payload)
 	case "read-note":
+		if len(args) == 1 && args[0] == "--policy" {
+			writeResult(readNotePolicy(ctx, e), nil)
+			return 0
+		}
 		writeResult(readNote(ctx, e, payload), nil)
 		return 0
 	case "comment-ratchet":

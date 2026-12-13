@@ -20,7 +20,6 @@ type scopedState struct {
 	codeRun     int
 	codeStart   int
 	codeSpan    int
-	codeID      string
 }
 
 func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string, matches []sgMatch, bundle *regexBundle, inventory bool, without int) FileScan {
@@ -30,11 +29,19 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 	}
 	lines := splitSourceLines(source)
 	spans, code := extractSourceComments(name, source, lines, entry, matches)
-	ext := filepath.Ext(name)
+	if len(spans) == 0 {
+		return result
+	}
 	st := scopedState{
 		scanner: s, name: name, entry: entry, bundle: bundle, lines: lines, code: code,
-		python: entry.ASTLang == "python" || ext == ".py",
+		python: entry.ASTLang == "python" || filepath.Ext(name) == ".py",
 		shell:  shellSourceFile(name, entry),
+	}
+	directives := newDirectiveScan(name, entry, source, lines, code, spans)
+	directivesOnly := s.cfg.Directives()
+	if inventory {
+		result.lines = lines
+		result.Spans = make([]Span, 0, len(spans))
 	}
 
 	next := 0
@@ -54,30 +61,34 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 				span.literal = removeMarkerOnLine(span.literal, without-span.start)
 			}
 		}
+		var doc DocSpan
+		if span.doc {
+			doc = span.docSpan(name, entry.ASTLang, code)
+			if span.pythonDoc {
+				span.setPythonDocBodies(doc)
+			}
+			if inventory {
+				result.Docs = append(result.Docs, doc)
+			}
+		}
+		exempt := directives.exemptions(span, doc, directivesOnly)
+		var tails []string
+		if !directivesOnly {
+			exempt, tails = directives.intentDirectiveTails(span, exempt)
+		}
 		if inventory {
-			result.Spans = append(result.Spans, span.inventory())
+			result.Spans = append(result.Spans, span.inventory(exempt))
 			for i, line := range span.lines {
-				for range commentMarkerCount(line.raw) {
-					result.Markers = append(result.Markers, MarkerUse{Line: span.start + i, Text: line.raw})
-				}
+				result.Markers = appendMarkerUses(result.Markers, span.start+i, line.raw)
 			}
 		}
 
 		if span.doc {
-			doc := span.docSpan(name, entry.ASTLang, code)
-			if inventory {
-				result.Docs = append(result.Docs, doc)
-			}
-			result.Findings = st.checkDoc(result.Findings, span, i+1, doc)
-		} else if s.cfg.Directives() {
-			header := !st.inline.codeSeen && !hasNonSpace(span.before)
-			if !span.allowComment() {
-				if n := authoredLine(span, code, header, st.python); n != 0 {
-					result.Findings = append(result.Findings, st.finding(n, i+1, config.RuleAuthored, lines[n-1], span.identity()))
-				}
-			}
+			result.Findings = st.checkDoc(result.Findings, span, i+1, doc, exempt)
+		} else if directivesOnly {
+			result.Findings = st.checkAuthored(result.Findings, span, i+1, exempt)
 		} else {
-			result.Findings = st.checkInline(result.Findings, span, i+1)
+			result.Findings = st.checkInline(result.Findings, span, i+1, exempt, tails)
 			continue
 		}
 		st.breakRuns()
@@ -89,39 +100,28 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 	return result
 }
 
-func (c sourceComment) allowComment() bool {
-	for _, line := range c.lines {
-		if commentMarkerCount(line.raw) > 0 {
-			return true
+func (c sourceComment) setPythonDocBodies(doc DocSpan) {
+	text := doc.Text
+	for i := range c.lines {
+		c.lines[i].body = ""
+		if c.start+i >= doc.TextLine {
+			c.lines[i].body, text, _ = strings.Cut(text, "\n")
 		}
 	}
-	return false
 }
 
-func (c sourceComment) identity() string {
-	if len(c.lines) == 1 {
-		return c.lines[0].raw
-	}
-	var text strings.Builder
-	for i, line := range c.lines {
-		if i > 0 {
-			text.WriteByte('\n')
-		}
-		text.WriteString(line.raw)
-	}
-	return text.String()
-}
-
-func (c sourceComment) inventory() Span {
+func (c sourceComment) inventory(exempt []bool) Span {
 	lines := make([]string, len(c.lines))
+	normalized := make([]string, len(c.lines))
 	for i, line := range c.lines {
 		lines[i] = line.raw
+		normalized[i] = normalizeCommentText(line.body)
 	}
-	return Span{Start: c.start, End: c.end(), Identity: strings.Join(lines, "\n"), Lines: lines, Doc: c.doc}
+	return Span{Start: c.start, End: c.end(), Identity: strings.Join(lines, "\n"), Lines: lines, Doc: c.doc, normalized: normalized, exempt: exempt}
 }
 
-func (st *scopedState) finding(line, span int, rule, text, identity string) Finding {
-	return Finding{Name: st.name, Line: line, Rule: rule, Text: text, Mode: st.scanner.cfg.CommentRuleMode(rule), identity: identity, span: span}
+func (st *scopedState) finding(line, span int, rule, text string) Finding {
+	return Finding{Name: st.name, Line: line, Rule: rule, Text: text, Mode: st.scanner.cfg.CommentRuleMode(rule), span: span}
 }
 
 func (st *scopedState) seeCode(line string) {
@@ -142,18 +142,38 @@ func shellSourceFile(name string, entry config.LangEntry) bool {
 	return entry.ASTLang == "bash" || entry.Profile == "shell" || strings.HasPrefix(ext, ".zsh") || ext == ".sh" || ext == ".bash"
 }
 
-func (st *scopedState) checkDoc(out []Finding, span sourceComment, index int, doc DocSpan) []Finding {
-	if span.allowComment() || !span.pythonDoc && (onlyDocMarkers(span) || onlyTypeTags(span)) {
-		return out
+func (st *scopedState) checkAuthored(out []Finding, span sourceComment, index int, exempt []bool) []Finding {
+	if row := authoredRow(span, exempt); row >= 0 {
+		n := span.start + row
+		f := st.finding(n, index, config.RuleAuthored, st.lines[n-1])
+		f.endLine = span.end()
+		out = append(out, f)
 	}
-	if st.scanner.cfg.Directives() {
-		if !st.scanner.cfg.DocCommentsAllowed() {
-			out = append(out, st.finding(doc.Start, index, config.RuleAuthored, docExcerpt(doc, span), span.identity()))
+	return out
+}
+
+func authoredRow(span sourceComment, exempt []bool) int {
+	for i, line := range span.lines {
+		if strings.TrimSpace(line.body) != "" && (exempt == nil || !exempt[i]) {
+			return i
 		}
+	}
+	if exempt == nil {
+		return 0
+	}
+	return -1
+}
+
+func (st *scopedState) checkDoc(out []Finding, span sourceComment, index int, doc DocSpan, exempt []bool) []Finding {
+	directives := st.scanner.cfg.Directives()
+	if directives && !st.scanner.cfg.DocCommentsAllowed() {
+		return st.checkAuthored(out, span, index, exempt)
+	}
+	if doc.Text == "" || authoredRow(span, exempt) == -1 {
 		return out
 	}
-	if docRestatesName(doc) {
-		out = append(out, st.finding(doc.Start, index, "doc-restates-name", docExcerpt(doc, span), span.identity()))
+	if !directives && !exemptLine(exempt, doc.TextLine-span.start) && docRestatesName(doc) {
+		out = append(out, st.finding(doc.TextLine, index, "doc-restates-name", docExcerpt(doc, span)))
 	}
 	if st.scanner.DocCheck != nil {
 		for _, finding := range st.scanner.DocCheck(doc) {
@@ -161,28 +181,16 @@ func (st *scopedState) checkDoc(out []Finding, span sourceComment, index int, do
 				finding.Name = st.name
 			}
 			if finding.Line == 0 {
-				finding.Line = doc.Start
+				finding.Line = doc.TextLine
+			}
+			if finding.Line >= span.start && finding.Line <= span.end() && exemptLine(exempt, finding.Line-span.start) {
+				continue
 			}
 			finding.span = index
-			finding.identity = span.identity()
 			out = append(out, finding)
 		}
 	}
 	return out
-}
-
-func onlyDocMarkers(span sourceComment) bool {
-	hasMarker := false
-	for _, line := range span.lines {
-		if line.body == "" {
-			continue
-		}
-		if !markerExempts(line.raw, true) {
-			return false
-		}
-		hasMarker = true
-	}
-	return hasMarker
 }
 
 func docExcerpt(doc DocSpan, span sourceComment) string {
@@ -193,19 +201,16 @@ func docExcerpt(doc DocSpan, span sourceComment) string {
 	return first
 }
 
-func (st *scopedState) checkInline(out []Finding, span sourceComment, index int) []Finding {
-	blockIdentity := ""
-	if span.block && span.allowComment() {
-		st.breakRuns()
-		st.inline.prevFullline = true
-		return out
-	}
+func (st *scopedState) checkInline(out []Finding, span sourceComment, index int, exempt []bool, tails []string) []Finding {
 	var blockText string
 	blockFirst := 0
 	if span.block {
 		var text strings.Builder
 		for i, line := range span.lines {
-			if line.body != "" {
+			if tails != nil && tails[i] != "" {
+				line.body = tails[i]
+			}
+			if line.body != "" && !exemptLine(exempt, i) && !st.hasAllowTag(line.body) {
 				if text.Len() == 0 {
 					blockFirst = i
 				} else {
@@ -219,48 +224,48 @@ func (st *scopedState) checkInline(out []Finding, span sourceComment, index int)
 
 	for i, line := range span.lines {
 		n := span.start + i
-		if markerExempts(line.raw, true) || isDirectiveExempt(line.raw, st.scanner.allowTagsRe) ||
-			span.block && isDirectiveExempt(line.body, st.scanner.allowTagsRe) {
+		st.seeCode(st.code[n-1])
+		fromBlock := span.block || span.bareString
+		if tails != nil && tails[i] != "" {
+			line.body = tails[i]
+			fromBlock = true
+		}
+		if exemptLine(exempt, i) || st.hasAllowTag(line.body) {
 			st.breakRuns()
 			st.inline.prevFullline = true
 			continue
 		}
-		st.seeCode(st.code[n-1])
 		comment := line.raw
-		if span.block {
+		if fromBlock {
 			comment = line.body
-		}
-		identity := line.raw
-		if span.block {
-			if blockIdentity == "" {
-				blockIdentity = span.identity()
-			}
-			identity = blockIdentity
 		}
 		text := st.lines[n-1]
 		if comment != "" {
-			if f, ok := classify(st.name, n, text, comment, span.block, st.entry.Markers, st.bundle, line.full, st.inline.prevFullline, st.scanner.cfg, line.body); ok {
-				f.identity, f.span = identity, index
+			if f, ok := classify(st.name, n, text, comment, fromBlock, st.entry.Markers, st.bundle, line.full, st.inline.prevFullline, st.scanner.cfg, line.body); ok {
+				f.span = index
 				out = append(out, f)
 			}
 		}
-		out = updateProseRun(&st.inline, out, st.name, n, line.full, comment, true)
+		out = updateProseRun(&st.inline, out, st.name, n, line.full, comment, index)
 		st.inline.prevFullline = line.full
 
 		var next string
 		if i+1 < len(span.lines) {
 			next = span.lines[i+1].body
+			if tails != nil && tails[i+1] != "" {
+				next = tails[i+1]
+			}
 		}
 		if answerPreamble(line.body, next) {
-			out = append(out, st.finding(n, index, "chat-residue", "[answer-preamble] "+text, identity))
+			out = append(out, st.finding(n, index, "chat-residue", "[answer-preamble] "+text))
 		} else if isChatResidue(line.body) {
-			out = append(out, st.finding(n, index, "chat-residue", text, identity))
+			out = append(out, st.finding(n, index, "chat-residue", text))
 		}
 		if isChangeNote(line.body) {
-			out = append(out, st.finding(n, index, "change-note", text, identity))
+			out = append(out, st.finding(n, index, "change-note", text))
 		}
 		if hasEmoji(line.body) {
-			out = append(out, st.finding(n, index, "emoji", text, identity))
+			out = append(out, st.finding(n, index, "emoji", text))
 		}
 		if !span.block || i == blockFirst {
 			candidate := line.body
@@ -268,16 +273,18 @@ func (st *scopedState) checkInline(out []Finding, span sourceComment, index int)
 				candidate = blockText
 			}
 			if op, object := templateObject(candidate); op != "" && restatesTemplate(op, object, span, st.code, st.python, st.shell) {
-				out = append(out, st.finding(n, index, "restates-template", text, identity))
+				out = append(out, st.finding(n, index, "restates-template", text))
 			}
 		}
 		if line.full && looksLikeCode(line.body) {
 			st.codeRun++
 			switch st.codeRun {
 			case 1:
-				st.codeStart, st.codeSpan, st.codeID = n, index, identity
+				st.codeStart, st.codeSpan = n, index
 			case 2:
-				out = append(out, st.finding(st.codeStart, st.codeSpan, "commented-out-code", st.lines[st.codeStart-1], st.codeID))
+				f := st.finding(st.codeStart, st.codeSpan, "commented-out-code", st.lines[st.codeStart-1])
+				f.endLine = n
+				out = append(out, f)
 			}
 		} else {
 			st.codeRun = 0
@@ -286,17 +293,19 @@ func (st *scopedState) checkInline(out []Finding, span sourceComment, index int)
 	return out
 }
 
-func commentMarkerCount(text string) int {
-	if !strings.Contains(text, commentMarker) {
-		return 0
-	}
-	count := 0
-	for _, kind := range markerRe.FindAllString(text, -1) {
-		if kind == commentMarker {
-			count++
+func exemptLine(exempt []bool, row int) bool {
+	return exempt != nil && exempt[row]
+}
+
+func (st *scopedState) hasAllowTag(body string) bool {
+	if st.scanner.cfg != nil {
+		for _, tag := range st.scanner.cfg.CommentTags {
+			if tag != "" && strings.HasPrefix(body, tag) {
+				return true
+			}
 		}
 	}
-	return count
+	return false
 }
 
 func stripCommentMarker(text string) string {

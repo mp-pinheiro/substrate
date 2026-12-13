@@ -2,6 +2,7 @@ package comments
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
@@ -10,6 +11,7 @@ import (
 var (
 	shellcheckRe = regexp.MustCompile(`^[[:space:]]*#[[:space:]]*shellcheck`)
 	todoRemoveRe = regexp.MustCompile(`todo:?[[:space:]]remove[[:space:]]in[[:space:]]`)
+	intentTodoRemoveRe = regexp.MustCompile(`(?i)` + todoRemoveRe.String())
 )
 
 func buildAllowTagsRegex(cfg *config.Config) *regexp.Regexp {
@@ -27,6 +29,8 @@ func buildAllowTagsRegex(cfg *config.Config) *regexp.Regexp {
 const commentMarker = "gate:allow-comment"
 
 var markerRe = regexp.MustCompile(`\bgate:allow-[\w-]+`)
+
+var bareMarkers = regexp.MustCompile(`^gate:allow-[\w-]+(?:[ \t]+gate:allow-[\w-]+)*$`)
 
 func removeCommentMarker(kind string) string {
 	if kind == commentMarker {
@@ -49,6 +53,29 @@ func markerExempts(text string, scoped bool) bool {
 		}
 	}
 	return len(kinds) > 0 && !hasAlnum(markerRe.ReplaceAllString(text, ""))
+}
+
+func scopedMarkerExempts(line commentLine) bool {
+	if !strings.Contains(line.raw, "gate:allow-") {
+		return false
+	}
+	kinds := markerRe.FindAllString(line.raw, -1)
+	return slices.Contains(kinds, commentMarker) ||
+		bareMarkers.MatchString(line.body) && slices.Equal(kinds, strings.Fields(line.body))
+}
+
+func appendMarkerUses(uses []MarkerUse, line int, text string) []MarkerUse {
+	if !strings.Contains(text, "gate:allow-") {
+		return uses
+	}
+	for _, kind := range markerRe.FindAllString(text, -1) {
+		switch kind {
+		case "gate:allow-prose", "gate:allow-skip":
+		default:
+			uses = append(uses, MarkerUse{Line: line, Kind: kind, Text: text})
+		}
+	}
+	return uses
 }
 
 func isDirectiveExempt(text string, allowTagsRe *regexp.Regexp) bool {

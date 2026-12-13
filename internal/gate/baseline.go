@@ -35,6 +35,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 			warn("baseline: cannot load existing baseline: %v", err)
 			return 1
 		}
+		moveSlopCeilings(oldMetrics, oldDir, flags.slopMetrics)
 		delete(oldMetrics, "max_file_lines")
 		delete(oldDir, "max_file_lines")
 
@@ -97,6 +98,16 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 					}
 				}
 			}
+			for key, rule := range flags.slopMetrics {
+				if rule.source == "" {
+					continue
+				}
+				delete(acceptedEntries, rule.source)
+				delete(acceptedEntries, key)
+				if entry, ok := oldAccepted[rule.source]; ok {
+					acceptedEntries[key] = entry
+				}
+			}
 			today := time.Now().UTC().Format("2006-01-02")
 			for _, k := range acceptedNow {
 				if k == "max_file_lines" {
@@ -104,13 +115,11 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 				}
 				from := "0"
 				sticky := false
-				if oldAccepted != nil {
-					if prev, ok := oldAccepted[k].(map[string]interface{}); ok {
-						if f, ok := prev["from"]; ok {
-							if b, err := json.Marshal(f); err == nil {
-								from = string(b)
-								sticky = true
-							}
+				if prev, ok := acceptedEntries[k].(map[string]interface{}); ok {
+					if f, ok := prev["from"]; ok {
+						if b, err := json.Marshal(f); err == nil {
+							from = string(b)
+							sticky = true
 						}
 					}
 				}
@@ -178,6 +187,14 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 				if k == nk {
 					found = true
 					break
+				}
+			}
+			if !found {
+				for _, rule := range flags.slopMetrics {
+					if rule.source == k {
+						found = true
+						break
+					}
 				}
 			}
 			if !found {

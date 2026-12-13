@@ -13,11 +13,36 @@ const (
 
 type textRange struct{ start, end int }
 
+type inlineShift struct{ at, removed int }
+
 type inlineScan struct {
-	text              string
-	markerLines       []int
-	linkStarts        []int
-	multilineComments []textRange
+	text          string
+	markerLines   []int
+	linkStarts    []int
+	shifts        []inlineShift
+	hasReferences bool
+}
+
+func (s inlineScan) localSource(raw string, positions bool) inlineScan {
+	if s.hasReferences {
+		return stripInline(raw, true, nil, positions)
+	}
+	return s
+}
+
+func (s inlineScan) sourceRange(r textRange) textRange {
+	return textRange{s.sourceOffset(r.start), s.sourceOffset(r.end-1) + 1}
+}
+
+func (s inlineScan) sourceOffset(at int) int {
+	i, exact := slices.BinarySearchFunc(s.shifts, at, func(p inlineShift, offset int) int { return p.at - offset })
+	if !exact {
+		i--
+	}
+	if i >= 0 {
+		at += s.shifts[i].removed
+	}
+	return at
 }
 
 var (
@@ -26,7 +51,7 @@ var (
 	blankRun = regexp.MustCompile(`\n[ \t\r]*\n`)
 )
 
-func stripInline(text string, markdown bool) inlineScan {
+func stripInline(text string, markdown bool, references map[string]struct{}, positions bool) inlineScan {
 	result := inlineScan{text: text}
 	if !strings.ContainsAny(text, "`[<\\") {
 		return result
@@ -46,6 +71,7 @@ func stripInline(text string, markdown bool) inlineScan {
 		}
 	}
 	var brackets []int
+	noMoreComments := false
 	line := 0
 	for i := 0; i < len(text); {
 		end := i + 1
@@ -69,7 +95,8 @@ func stripInline(text string, markdown bool) inlineScan {
 			if markdown && len(brackets) > 0 {
 				open := brackets[len(brackets)-1]
 				brackets = brackets[:len(brackets)-1]
-				if close := linkSuffixEnd(text, end); close > end {
+				if close, reference := linkEnd(text, open, i, references); close >= end {
+					result.hasReferences = result.hasReferences || reference
 					if open > 0 && text[open-1] == '!' && !escaped(text, open-1) {
 						mark(open-1, open, false)
 					}
@@ -84,18 +111,17 @@ func stripInline(text string, markdown bool) inlineScan {
 				break
 			}
 			rest := text[i:]
-			if strings.HasPrefix(rest, "<!--") {
-				body := i + len("<!--")
-				close := strings.Index(text[body:], "-->")
+			if !noMoreComments && strings.HasPrefix(rest, "<!--") {
+				close := strings.Index(rest[2:], "-->")
 				if close < 0 {
-					result.multilineComments = append(result.multilineComments, textRange{i, len(text) + 1})
-					end = len(text)
-				} else {
-					end = body + close + len("-->")
-					comment := text[body : body+close]
-					if strings.ContainsRune(comment, '\n') {
-						result.multilineComments = append(result.multilineComments, textRange{i, end})
-					} else if strings.TrimSpace(comment) == "gate:allow-prose" {
+					noMoreComments = true
+					break
+				}
+				body, stop := i+4, i+2+close
+				end = stop + 3
+				if body <= stop {
+					comment := text[body:stop]
+					if !strings.ContainsRune(comment, '\n') && strings.TrimSpace(comment) == "gate:allow-prose" {
 						if len(result.markerLines) == 0 || result.markerLines[len(result.markerLines)-1] != line {
 							result.markerLines = append(result.markerLines, line)
 						}
@@ -125,12 +151,18 @@ func stripInline(text string, markdown bool) inlineScan {
 		out := mask[:0]
 		slices.Sort(result.linkStarts)
 		next := 0
+		track := positions && (len(references) == 0 || result.hasReferences)
+		removed := 0
 		for i, char := range mask {
 			for next < len(result.linkStarts) && result.linkStarts[next] == i {
 				result.linkStarts[next] = len(out)
 				next++
 			}
 			if char != omitted {
+				if track && i-len(out) != removed {
+					removed = i - len(out)
+					result.shifts = append(result.shifts, inlineShift{at: len(out), removed: removed})
+				}
 				out = append(out, char)
 			}
 		}
@@ -182,42 +214,76 @@ func linkSpace(text string, start int) int {
 	return start
 }
 
-func linkSuffixEnd(text string, start int) int {
-	if start >= len(text) {
+func linkEnd(text string, open, close int, references map[string]struct{}) (int, bool) {
+	start := close + 1
+	if start < len(text) && text[start] == '(' {
+		if end := inlineLinkEnd(text, start); end >= 0 {
+			if open > 0 && text[open-1] == '^' && !escaped(text, open-1) && chatAttributionTarget.MatchString(text[start:end]) {
+				return -1, false
+			}
+			return end, false
+		}
+	}
+	if len(references) == 0 {
+		return -1, false
+	}
+	end := start
+	if start < len(text) && text[start] == '[' {
+		if labelEnd := linkLabelEnd(text, start+1); labelEnd >= 0 {
+			if labelEnd > start+1 {
+				if _, ok := references[referenceKey(text[start+1:labelEnd])]; ok {
+					return labelEnd + 1, true
+				}
+				return -1, false
+			}
+			end = labelEnd + 1
+		}
+	}
+	if linkLabelEnd(text, open+1) == close {
+		if _, ok := references[referenceKey(text[open+1:close])]; ok {
+			return end, true
+		}
+	}
+	return -1, false
+}
+
+func referenceKey(label string) string {
+	return strings.ToUpper(strings.ToLower(identity(label)))
+}
+
+func linkLabelEnd(text string, start int) int {
+	for at := start; at < len(text); at++ {
+		switch text[at] {
+		case '[':
+			return -1
+		case ']':
+			return at
+		case '\\':
+			if at+1 < len(text) && isASCIIPunctuation(text[at+1]) {
+				at++
+			}
+		}
+	}
+	return -1
+}
+
+func inlineLinkEnd(text string, start int) int {
+	at := linkSpace(text, start+1)
+	if at < len(text) && text[at] == ')' {
+		return at + 1
+	}
+	end := destinationEnd(text, at)
+	if end < 0 {
 		return -1
 	}
-	switch text[start] {
-	case '(':
-		at := linkSpace(text, start+1)
-		if at < len(text) && text[at] == ')' {
-			return at + 1
+	at = linkSpace(text, end)
+	if at != end {
+		if title := linkTitleEnd(text, at); title >= 0 {
+			at = linkSpace(text, title)
 		}
-		end := destinationEnd(text, at)
-		if end < 0 {
-			return -1
-		}
-		at = linkSpace(text, end)
-		if at != end {
-			if title := linkTitleEnd(text, at); title >= 0 {
-				at = linkSpace(text, title)
-			}
-		}
-		if at < len(text) && text[at] == ')' {
-			return at + 1
-		}
-	case '[':
-		for at := start + 1; at < len(text); at++ {
-			switch text[at] {
-			case '[':
-				return -1
-			case ']':
-				return at + 1
-			case '\\':
-				if at+1 < len(text) && isASCIIPunctuation(text[at+1]) {
-					at++
-				}
-			}
-		}
+	}
+	if at < len(text) && text[at] == ')' {
+		return at + 1
 	}
 	return -1
 }

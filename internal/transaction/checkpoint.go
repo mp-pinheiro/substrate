@@ -33,8 +33,7 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 
 	repoRoot, err := checkpointRoot(opts.message)
 	if err != nil {
-		logx.Err().Line("checkpoint blocked: %v", err)
-		return ExitPreflight
+		return checkpointRootFailure(opts, repoRoot, err)
 	}
 
 	baselinePath := filepath.Join(repoRoot, "substrate-baseline.json")

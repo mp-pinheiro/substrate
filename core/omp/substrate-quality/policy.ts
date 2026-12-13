@@ -50,15 +50,13 @@ function toolPath(input: object): string {
 	return "";
 }
 
-function pathPolicyPayload(root: string, abs: string, event: { toolName: string; input: object }, cwd?: string): string {
-	let major = 0;
-	try {
-		const head = readFileSync(join(root, ".substrate", "VERSION"), "utf8").split(/[.\n]/, 1)[0];
-		if (/^[0-9]+$/.test(head)) major = Number(head);
-	} catch {}
+function pathPolicyPayload(abs: string, event: { toolName: string; input: object }, cwd: string, options: {
+	operand?: string; hashlineDisplay?: boolean; noUI: boolean; modern: boolean;
+}): string {
 	const hook_event_name = "PreToolUse";
-	if (major < 1) return JSON.stringify({ hook_event_name, tool_input: { file_path: abs } });
-	return JSON.stringify({ hook_event_name, tool_name: event.toolName, cwd, tool_input: { ...event.input, file_path: abs } });
+	if (!options.modern) return JSON.stringify({ hook_event_name, tool_input: { file_path: abs } });
+	return JSON.stringify({ hook_event_name, tool_name: event.toolName, cwd, substrate_resolved_target: true, substrate_no_ui: options.noUI,
+		tool_input: { ...event.input, path: options.operand, file_path: abs, hashline_display: options.hashlineDisplay } });
 }
 
 function commandArgv(command: string): string[][] {
@@ -704,7 +702,7 @@ async function applyPolicyDecision(decision: PolicyDecision, ctx: ApprovalContex
 	if (decision.level === "allow") return undefined;
 	if (decision.level === "warn") {
 		if (ctx.hasUI) ctx.ui.notify(decision.reason, "warning");
-		return { additionalContext: `Substrate warning: ${decision.reason}` };
+		return { additionalContext: decision.reason };
 	}
 	if (decision.level === "block") return { block: true, reason: decision.reason };
 	if (!ctx.hasUI) {

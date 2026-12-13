@@ -44,8 +44,7 @@ type scanState struct {
 	runExempt          bool
 	prevFullline       bool
 	lastCodeWasFuncdef bool
-	prosePrefix        [2]string
-	proseText          strings.Builder
+	proseSpan          int
 	proseFinding       int
 }
 
@@ -110,8 +109,15 @@ func (s *Scanner) scanSource(ctx context.Context, lm *config.LangMap, name strin
 		}
 	}
 	first, _, _ := bytes.Cut(content, []byte{'\n'})
-	entry, ok := lm.EntryForSource(name, string(first))
-	if !ok || !config.IsSourceMode(entry.Mode, s.Scoped) || !s.cfg.ScopeAllows(name, entry.Profile) {
+	var entry config.LangEntry
+	var ok bool
+	if s.Scoped {
+		entry, ok = s.cfg.ScopedEntryForSource(lm, name, string(first))
+	} else {
+		entry, ok = lm.EntryForSource(name, string(first))
+		ok = ok && config.IsSourceMode(entry.Mode, false) && s.cfg.ScopeAllows(name, entry.Profile)
+	}
+	if !ok {
 		return result, nil
 	}
 	bundle, err := buildBundle(entry.Markers)
@@ -254,14 +260,11 @@ func scanLines(name string, entry config.LangEntry, lines []string, fileComments
 
 		if comment != "" {
 			if f, ok := classify(name, lineno, line, comment, fromBlock, entry.Markers, bundle, fullline, st.prevFullline, nil, ""); ok {
-				if scoped {
-					f.identity = commentIdentity(markerText)
-				}
 				findings = append(findings, f)
 			}
 		}
 
-		findings = updateProseRun(st, findings, name, lineno, fullline, comment, scoped)
+		findings = updateProseRun(st, findings, name, lineno, fullline, comment, 0)
 		st.prevFullline = fullline
 	}
 	return findings
@@ -296,23 +299,6 @@ func removeMarkerOnLine(text string, line int) string {
 		return text[:start] + segment + "\n" + rest
 	}
 	return text[:start] + segment
-}
-
-func commentIdentity(text string) string {
-	first, rest, multiline := strings.Cut(text, "\n")
-	if !multiline {
-		return strings.TrimSpace(first)
-	}
-	var b strings.Builder
-	b.WriteString(strings.TrimSpace(first))
-	for {
-		b.WriteByte('\n')
-		first, rest, multiline = strings.Cut(rest, "\n")
-		b.WriteString(strings.TrimSpace(first))
-		if !multiline {
-			return b.String()
-		}
-	}
 }
 
 func computeFullline(entry config.LangEntry, lm *lmState, bundle *regexBundle, line, comment string) bool {
@@ -359,41 +345,28 @@ func classify(name string, lineno int, line, comment string, fromBlock bool, mar
 	return Finding{}, false
 }
 
-func updateProseRun(st *scanState, findings []Finding, name string, lineno int, fullline bool, comment string, scoped bool) []Finding {
+func updateProseRun(st *scanState, findings []Finding, name string, lineno int, fullline bool, comment string, span int) []Finding {
 	if !fullline || !hasAlnum(comment) {
 		st.proseRun = 0
 		return findings
 	}
-	if st.proseRun == 0 {
+	if st.proseRun == 0 || span != 0 && lineno != st.proseStart+st.proseRun {
 		st.proseStart = lineno
+		st.proseRun = 0
+		st.proseSpan = span
 		st.runExempt = !st.codeSeen || st.lastCodeWasFuncdef
-		st.proseText.Reset()
 	}
 	st.proseRun++
-	if scoped && !st.runExempt {
-		text := strings.TrimSpace(comment)
-		switch st.proseRun {
-		case 1, 2:
-			st.prosePrefix[st.proseRun-1] = text
-		case 3:
-			st.proseText.WriteString(st.prosePrefix[0])
-			st.proseText.WriteByte('\n')
-			st.proseText.WriteString(st.prosePrefix[1])
-			fallthrough
-		default:
-			st.proseText.WriteByte('\n')
-			st.proseText.WriteString(text)
-		}
-	}
 	if st.proseRun == 3 && !st.runExempt {
-		st.proseFinding = len(findings)
 		findings = append(findings, Finding{
 			Name: name, Line: st.proseStart, Rule: "prose-block",
 			Text: "3+ consecutive comment lines starting here", Mode: config.ModeBlock,
+			span: st.proseSpan,
 		})
+		st.proseFinding = len(findings) - 1
 	}
-	if scoped && !st.runExempt && st.proseRun >= 3 {
-		findings[st.proseFinding].identity = st.proseText.String()
+	if span != 0 && !st.runExempt && st.proseRun >= 3 {
+		findings[st.proseFinding].endLine = lineno
 	}
 	return findings
 }

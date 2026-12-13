@@ -2,6 +2,7 @@ package prose
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -57,10 +58,18 @@ type FileScan struct {
 	marked       map[int]bool
 }
 
+var conventionalSubject = regexp.MustCompile(`^[a-z][a-z0-9-]*(?:\([^\r\n)]+\))?!?:[ \t]+`)
+
 func CheckText(name, text string, ctx Context, cfg *config.Config) []Finding {
-	text = stripInline(text, false).text
+	text = stripInline(text, false, nil, false).text
 	c := newChecker(ctx, cfg)
-	found := c.matches(text, nil, syntax{})
+	var src syntax
+	if ctx == CommitMessage {
+		if loc := conventionalSubject.FindStringIndex(text); loc != nil {
+			src.subjectStart = loc[1]
+		}
+	}
+	found := c.matches(text, nil, src)
 	lines := indexLines(text)
 	blank := false
 	for line := range len(lines) + 1 {
@@ -97,60 +106,47 @@ func (c checker) finding(name, text string, line int, m match) Finding {
 	}
 }
 
-func (s *markdownScanner) emit(kind blockKind, line int, raw string) {
-	inline := stripInline(raw, true)
-	text := inline.text
-	lines := indexLines(text)
-	units := unitsIn(text, kind)
+func (s *markdownScanner) emit(block markdownBlock) {
+	if block.kind == tableRow {
+		s.emitTableRow(block)
+		return
+	}
+	kind, line, raw := block.kind, block.line+1, block.raw
+	inline := stripInline(raw, true, s.references, len(s.references) != 0)
+	source := inline.localSource(raw, true)
+	sourceLines := indexLines(source.text)
+	units := unitsIn(source.text, kind)
 	firstUnit := len(s.result.Units)
 	for _, u := range units {
 		s.result.Units = append(s.result.Units, Unit{
-			Line: line + 1 + lines.lineAt(u.start), Identity: identity(text[u.start:u.end]),
+			Line: line + sourceLines.lineAt(u.start), Identity: identity(source.text[u.start:u.end]),
 		})
 	}
 	for _, marker := range inline.markerLines {
-		start, end := lines.bounds(text, marker)
-		s.result.Markers = append(s.result.Markers, line+1+marker)
-		key := identity(text[start:end])
-		if key != "" {
-			within := intersectUnits(units, start, end)
-			if within.start != within.end {
-				var parts strings.Builder
-				parts.WriteString(key)
-				if s.result.marked == nil {
-					s.result.marked = make(map[int]bool)
-				}
-				for i := firstUnit + within.start; i < firstUnit+within.end; i++ {
-					s.result.marked[i] = true
-					parts.WriteByte(0)
-					parts.WriteString(s.result.Units[i].Identity)
-				}
-				key = parts.String()
-			}
-		}
-		s.result.markerKeys = append(s.result.markerKeys, key)
+		start, end := sourceLines.bounds(source.text, marker)
+		within := intersectUnits(units, start, end)
+		s.addMarker(line+marker, identity(source.text[start:end]), firstUnit+within.start, firstUnit+within.end)
 	}
 	if len(units) == 0 {
 		return
 	}
 
-	var found []match
-	switch kind {
-	case thematicBreak:
-		found = append(found, match{units[0].start, units[0].end, headingsPack, "horizontal-rule"})
-	case tableRow:
-		for _, cell := range tableCells(text) {
-			added := len(found)
-			found = s.checker.matches(text[cell.start:cell.end], found, syntax{linkStarts: inline.linkStarts, offset: cell.start})
-			for i := added; i < len(found); i++ {
-				found[i].start += cell.start
-				found[i].end += cell.start
-			}
+	text := inline.text
+	lines := sourceLines
+	if inline.hasReferences {
+		lines = indexLines(text)
+		for i, u := range units {
+			units[i] = source.sourceRange(u)
 		}
-	default:
+	}
+	var found []match
+	if kind == thematicBreak {
+		found = append(found, match{units[0].start, units[0].end, headingsPack, "horizontal-rule"})
+	} else {
 		found = s.checker.matches(text, found, syntax{linkStarts: inline.linkStarts, listLabel: kind == listParagraph})
 		if kind == heading && titleCase.MatchString(identity(text)) {
-			found = append(found, match{units[0].start, units[0].end, headingsPack, "title-case"})
+			span := trimSpan(text, 0, len(text))
+			found = append(found, match{span.start, span.end, headingsPack, "title-case"})
 		}
 	}
 	for _, m := range orderMatches(found) {
@@ -158,9 +154,72 @@ func (s *markdownScanner) emit(kind blockKind, line int, raw string) {
 		if slices.Contains(inline.markerLines, i) {
 			continue
 		}
-		within := intersectUnits(units, m.start, m.end)
-		s.result.Findings = append(s.result.Findings, s.checker.finding(s.result.Name, text, line+1+i, m))
+		span := textRange{m.start, m.end}
+		if inline.hasReferences {
+			span = inline.sourceRange(span)
+		}
+		within := intersectUnits(units, span.start, span.end)
+		s.result.Findings = append(s.result.Findings, s.checker.finding(s.result.Name, text, line+i, m))
 		s.result.findingUnits = append(s.result.findingUnits, textRange{firstUnit + within.start, firstUnit + within.end})
+	}
+}
+
+func (s *markdownScanner) addMarker(line int, key string, start, end int) {
+	s.result.Markers = append(s.result.Markers, line)
+	if key != "" && start != end {
+		var parts strings.Builder
+		parts.WriteString(key)
+		if s.result.marked == nil {
+			s.result.marked = make(map[int]bool)
+		}
+		for i := start; i < end; i++ {
+			s.result.marked[i] = true
+			parts.WriteByte(0)
+			parts.WriteString(s.result.Units[i].Identity)
+		}
+		key = parts.String()
+	}
+	s.result.markerKeys = append(s.result.markerKeys, key)
+}
+
+func (s *markdownScanner) emitTableRow(block markdownBlock) {
+	line := block.line + 1
+	firstFinding := len(s.result.Findings)
+	var row strings.Builder
+	row.WriteByte('|')
+	marked := false
+	var found []match
+	for i, cell := range tableCells(block.raw) {
+		raw := block.raw[cell.start:cell.end]
+		part := stripInline(raw, true, s.references, false)
+		marker := len(part.markerLines) != 0
+		marked = marked || marker
+		key := identity(part.localSource(raw, false).text)
+		if key != "" {
+			row.WriteByte(' ')
+			row.WriteString(key)
+		}
+		if !marker || key != "" || cell.start == 0 || cell.end != len(block.raw) {
+			row.WriteString(" |")
+		}
+		if i < block.columns && !marked {
+			found = s.checker.matches(part.text, found[:0], syntax{linkStarts: part.linkStarts})
+			for _, m := range orderMatches(found) {
+				s.result.Findings = append(s.result.Findings, s.checker.finding(s.result.Name, part.text, line, m))
+			}
+		}
+	}
+	key := row.String()
+	unit := len(s.result.Units)
+	s.result.Units = append(s.result.Units, Unit{Line: line, Identity: key})
+	if marked {
+		clear(s.result.Findings[firstFinding:])
+		s.result.Findings = s.result.Findings[:firstFinding]
+		s.addMarker(line, key, unit, unit+1)
+		return
+	}
+	for range len(s.result.Findings) - firstFinding {
+		s.result.findingUnits = append(s.result.findingUnits, textRange{unit, unit + 1})
 	}
 }
 
@@ -197,10 +256,8 @@ func (lines lineIndex) bounds(text string, line int) (int, int) {
 func unitsIn(text string, kind blockKind) []textRange {
 	var units []textRange
 	appendUnit := func(start, end int) {
-		start = end - len(strings.TrimLeftFunc(text[start:end], gap))
-		end = start + len(strings.TrimRightFunc(text[start:end], gap))
-		if start < end {
-			units = append(units, textRange{start, end})
+		if span := trimSpan(text, start, end); span.start < span.end {
+			units = append(units, span)
 		}
 	}
 	start := 0
@@ -214,6 +271,12 @@ func unitsIn(text string, kind blockKind) []textRange {
 	}
 	appendUnit(start, len(text))
 	return units
+}
+
+func trimSpan(text string, start, end int) textRange {
+	start = end - len(strings.TrimLeftFunc(text[start:end], gap))
+	end = start + len(strings.TrimRightFunc(text[start:end], gap))
+	return textRange{start, end}
 }
 
 func intersectUnits(units []textRange, start, end int) textRange {

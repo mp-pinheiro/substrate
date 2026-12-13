@@ -42,9 +42,19 @@ func rule(pack, id, expr string, checks ...boundary) pattern {
 	return p
 }
 
+const chatAttribution = `\([ \t]*\{[ \t]*["“]attribution["”][ \t]*:[ \t]*\{[ \t]*["“]attributableIndex["”][ \t]*:[ \t]*["“][0-9]+-[0-9]+["”][ \t]*\}[ \t]*\}?[ \t]*\)`
+
+var chatAttributionTarget = regexp.MustCompile("^" + chatAttribution + "$")
+
 var patterns = []pattern{
-	rule(config.PackArtifacts, "chat-citation", `(?i):?contentReference\[oaicite:[0-9]+\](?:\{index=[0-9]+\})?|\x{E200}(?:cite|filecite)\x{E202}[^\x{E201}\n]+\x{E201}|(?:\[[0-9]+(?::[0-9]+)?†source\]|【[0-9]+(?::[0-9]+)?†source】|\[sources?:[ \t]*[0-9]+\])|\b(?:oaicite|contentReference|turn[0-9]+(?:search|view|news|image|video|finance|sports|weather|time|calculator|product|file|open|fetch|ref)[0-9]+)\b`),
-	rule(config.PackChatbotVoice, "assistant-identity", `(?i)\b(?:as an AI(?: language model)?|as a large language model)\b`),
+	rule(config.PackArtifacts, "chat-citation", `(?i):?contentReference\[oaicite:[0-9]+\](?:\{index=[0-9]+\})?|`+
+		`\x{E200}(?:cite|filecite)\x{E202}[^\x{E201}\n]+\x{E201}|\x{EA01}[0-9]+\x{EA02}|`+
+		`\[[0-9]+(?::[0-9]+)?†source\]|【[0-9]+(?::[0-9]+)?†source】|\[sources?:[ \t]*[0-9]+\]|`+
+		`【[0-9]+†L[0-9]+-L?[0-9]+】|\[(?:attached_file|web):[0-9]+\]|`+
+		chatAttribution+`|\boai_citation:[0-9]+‡[a-z0-9]+(?:[.-][a-z0-9]+)*\b|`+
+		`\b(?:oaicite|turn[0-9]+(?:search|view|news|image|video|finance|sports|weather|time|calculator|product|file|open|fetch|ref)[0-9]+)\b`),
+	rule(config.PackChatbotVoice, "assistant-identity", `(?i)\b(?:as an AI language model|as a large language model)\b`),
+	rule(config.PackChatbotVoice, "assistant-identity", `(?i)\b(?:but )?as an AI(?: agent| assistant| model| developed by [[:alnum:]][[:alnum:] .-]*)?[ \t]*,`, clauseStart),
 	rule(config.PackChatbotVoice, "knowledge-cutoff", `(?i)\b(?:as of my (?:last|latest) (?:knowledge|training)|(?:up to|as of) my (?:knowledge cutoff|last (?:training|knowledge) update))\b`),
 
 	rule(config.PackChatbotVoice, "praise", `(?i)\b(?:great (?:question|point|catch|idea)|excellent (?:question|point)|(?:you're|you are) (?:absolutely|totally|completely|exactly) (?:right|correct))\b`),
@@ -53,9 +63,11 @@ var patterns = []pattern{
 	rule(config.PackChatbotVoice, "opener", `(?i)(?:com certeza|claro)!`, latinBounds),
 	rule(config.PackChatbotVoice, "service-closer", `(?i)\b(?:I hope (?:this|that|it) helps|hope (?:this|that) helps|happy (?:coding|hacking))\b`),
 	rule(config.PackChatbotVoice, "service-closer", `(?i)(?:espero que (?:isso |isto )?(?:ajude|tenha ajudado)|qualquer dúvida,? (?:é só|estou))`, latinBounds),
-	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:let me know if|feel free to|(?:I'm|I am|I'd be) (?:happy|glad) to help|is there anything else|would you like me to|if you(?:'d| would) like,? I can)\b`),
+	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:let me know if|(?:I'm|I am|I'd be) (?:happy|glad) to help|is there anything else|would you like me to|if you(?:'d| would) like,? I can)\b`),
+	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:please )?feel free to\b`, listClauseStart),
 	rule(config.PackChatbotVoice, "offer", `(?i)(?:fique à vontade para|me avise se|se quiser,? posso)`, latinBounds),
-	rule(config.PackChatbotVoice, "availability", `(?i)\b(?:(?:while|although) specific details (?:are|remain) (?:limited|scarce)|based on (?:the )?available information)\b`),
+	rule(config.PackChatbotVoice, "availability", `(?i)\b(?:while|although) specific details (?:are|remain) (?:limited|scarce)\b`),
+	rule(config.PackChatbotVoice, "availability", `(?i)\bbased on (?:the )?available information\b`, clauseStart),
 
 	rule(vocabularyPack, "ai-word", `(?i)(?:delv(?:ing|ed|es|e)|tapestr(?:ies|y)|testaments?|pivotal|vibrant|meticulous(?:ly)?|intricac(?:ies|y)|intricate(?:ly)?|interplay|bolster(?:s|ed|ing)?|garner(?:s|ed|ing)?|showcas(?:ing|ed|es|e)|foster(?:s|ed|ing)?|enduring|groundbreaking|renowned|nestled|unwavering|indelible|multifaceted|seamless(?:ly)?|leverag(?:ing|ed|es|e)|crucial(?:ly)?|enhanc(?:ing|ed|es|e)|empower(?:s|ed|ing)?|paramount|transformative|holistic(?:ally)?|synerg(?:ies|istic|y)|game[- ]?chang(?:ers|er|ing)|cutting[- ]edge|ever[- ](?:evolving|changing))`, vocabularyBounds),
 	rule(vocabularyPack, "inflation", `(?i)\b(?:(?:stands?|serves?|functions?) as (?:a|an|the)|is a (?:testament|reminder)|plays? (?:a|an) (?:crucial|pivotal|vital|significant|key|central|important|essential|major) role|(?:crucial|pivotal|vital|key|significant|defining) (?:moment|turning point)|underscor(?:e|es|ed|ing) (?:the |its |their |how |why |that )|highlight(?:s|ed|ing)? (?:the |its |their )?(?:importance|significance|need|value|role)|reflect(?:s|ed|ing)? (?:a |the )?broader|(?:sets?|setting) the stage|mark(?:s|ed|ing)? a (?:shift|turning point|milestone|new era)|(?:evolving|ever-changing|shifting|dynamic|digital|modern|competitive) landscape|indelible mark|deeply rooted|focal point|rich (?:history|heritage|tradition|culture|cultural)|diverse (?:array|range)|in the heart of|natural beauty|commitment to|boasts? (?:a|an|over|more)|(?:valuable|key|deeper|actionable) insights?|resonat(?:e|es|ed|ing) with|a wide (?:array|range|variety) of)\b`),
@@ -108,9 +120,9 @@ func newChecker(ctx Context, cfg *config.Config) checker {
 }
 
 type syntax struct {
-	linkStarts []int
-	offset     int
-	listLabel  bool
+	linkStarts   []int
+	listLabel    bool
+	subjectStart int
 }
 
 func (s syntax) exemptsColon(p pattern, text string, start, end int) bool {
@@ -121,7 +133,7 @@ func (s syntax) exemptsColon(p pattern, text string, start, end int) bool {
 		return false
 	}
 	_, tail := colonParts(text[start:end])
-	_, linked := slices.BinarySearch(s.linkStarts, s.offset+end-len(tail))
+	_, linked := slices.BinarySearch(s.linkStarts, end-len(tail))
 	return linked
 }
 
@@ -132,9 +144,16 @@ func (c checker) matches(text string, out []match, src syntax) []match {
 				if p.colon && src.exemptsColon(p, text, loc[0], loc[1]) {
 					continue
 				}
-				if p.accept == nil || p.accept(text, loc[0], loc[1]) {
-					out = append(out, match{loc[0], loc[1], p.pack, p.rule})
+				if p.accept != nil {
+					origin := 0
+					if loc[0] >= src.subjectStart {
+						origin = src.subjectStart
+					}
+					if !p.accept(text[origin:], loc[0]-origin, loc[1]-origin) {
+						continue
+					}
 				}
+				out = append(out, match{loc[0], loc[1], p.pack, p.rule})
 			}
 		}
 	}
@@ -145,9 +164,14 @@ func (c checker) matches(text string, out []match, src syntax) []match {
 			}
 		}
 	}
+	placeholderText := text
+	if len(c.placeholders) != 0 {
+		placeholderText = strings.ReplaceAll(text, string(hidden), " ")
+	}
 	for _, re := range c.placeholders {
-		for _, loc := range re.FindAllStringIndex(text, -1) {
-			if loc[0] != loc[1] && !strings.ContainsRune(text[loc[0]:loc[1]], hidden) {
+		for _, loc := range re.FindAllStringIndex(placeholderText, -1) {
+			span := text[loc[0]:loc[1]]
+			if span != "" && (!strings.ContainsRune(span, hidden) || strings.TrimFunc(span, gap) != "") {
 				out = append(out, match{loc[0], loc[1], config.PackArtifacts, "placeholder"})
 			}
 		}

@@ -25,6 +25,7 @@ type PreflightFlags struct {
 	AcceptReason      string
 	JSON              bool
 	nativeSkipMetrics map[string]MetricRecord
+	slopMetrics       map[string]slopMetricRule
 }
 
 func ResolveRoots() (subDir, repoRoot string, err error) {

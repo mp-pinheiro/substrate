@@ -48,6 +48,7 @@ type shebangRule struct {
 type LangMap struct {
 	byExt   map[string]LangEntry
 	shebang []shebangRule
+	base    *LangMap
 }
 
 type langEntryJSON struct {
@@ -116,12 +117,37 @@ func ParseLangMap(path string, data []byte, major int) (*LangMap, error) {
 	return lm, nil
 }
 
+func StricterLangMap(base, cand *LangMap) *LangMap {
+	if base == nil || base == cand {
+		return cand
+	}
+	if cand == nil {
+		return base
+	}
+	out := *cand
+	out.base = base
+	return &out
+}
+
 func (m *LangMap) EntryForExt(ext string) (LangEntry, bool) {
 	e, ok := m.byExt[ext]
+	if m.base != nil {
+		previous, present := m.base.EntryForExt(ext)
+		return stricterLangEntry(previous, present, e, ok)
+	}
 	return e, ok
 }
 
 func (m *LangMap) EntryForInterpreter(interp string) (LangEntry, bool) {
+	entry, ok := m.entryForInterpreter(interp)
+	if m.base != nil {
+		previous, present := m.base.EntryForInterpreter(interp)
+		return stricterLangEntry(previous, present, entry, ok)
+	}
+	return entry, ok
+}
+
+func (m *LangMap) entryForInterpreter(interp string) (LangEntry, bool) {
 	for _, r := range m.shebang {
 		for _, want := range r.match {
 			if want == interp {
@@ -133,6 +159,19 @@ func (m *LangMap) EntryForInterpreter(interp string) (LangEntry, bool) {
 }
 
 func (m *LangMap) EntryFor(path string) (LangEntry, bool) {
+	if m.base != nil {
+		var interp string
+		var lookedUp, found bool
+		return m.sourceEntry(extOf(path), func() (string, bool) {
+			if !lookedUp {
+				lookedUp = true
+				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+					interp, found = shebangInterp(path)
+				}
+			}
+			return interp, found
+		})
+	}
 	if e, ok := m.byExt[extOf(path)]; ok {
 		return e, true
 	}
@@ -148,14 +187,101 @@ func (m *LangMap) EntryFor(path string) (LangEntry, bool) {
 }
 
 func (m *LangMap) EntryForSource(path, firstLine string) (LangEntry, bool) {
-	if e, ok := m.byExt[extOf(path)]; ok {
-		return e, true
-	}
-	interp, ok := parseShebang(firstLine)
-	if !ok {
+	return m.sourceEntry(extOf(path), func() (string, bool) {
+		return parseShebang(firstLine)
+	})
+}
+
+func (c *Config) ScopedEntryForSource(m *LangMap, rel, firstLine string) (LangEntry, bool) {
+	if m == nil {
 		return LangEntry{}, false
 	}
-	return m.EntryForInterpreter(interp)
+	ext := extOf(rel)
+	interpreter := func() (string, bool) { return parseShebang(firstLine) }
+	if m.base == nil || c.basePolicyErr != nil {
+		entry, ok := m.ownSourceEntry(ext, interpreter)
+		return entry, ok && c.ScopeAllows(rel, entry.Profile)
+	}
+	base, present := m.base.sourceEntry(ext, interpreter)
+	if prior := c.comparison; prior != nil {
+		present = present && scopeAllows(prior.Scopes, rel, base.Profile)
+		if present && IsSourceMode(base.Mode, true) {
+			if !prior.Unscans(rel) {
+				return base, true
+			}
+			present = false
+		} else if (!present || base.Mode != "exempt") && prior.ProseGoverns(rel) {
+			return base, present
+		}
+	}
+	entry, ok := m.ownSourceEntry(ext, interpreter)
+	ok = ok && scopeAllows(c.Scopes, rel, entry.Profile)
+	return stricterLangEntry(base, present, entry, ok)
+}
+
+func (c *Config) MayScanSource(m *LangMap, rel string) bool {
+	if m == nil {
+		return false
+	}
+	ext := extOf(rel)
+	if m.base == nil {
+		return m.mayScanSource(ext, func(profile string) bool { return c.ScopeAllows(rel, profile) })
+	}
+	if m.mayScanSource(ext, func(profile string) bool { return scopeAllows(c.Scopes, rel, profile) }) {
+		return true
+	}
+	return c.basePolicyErr == nil && m.base.mayScanSource(ext, func(profile string) bool {
+		return c.comparison == nil || scopeAllows(c.comparison.Scopes, rel, profile)
+	})
+}
+
+func (m *LangMap) mayScanSource(ext string, allowed func(string) bool) bool {
+	if entry, ok := m.byExt[ext]; ok {
+		return IsSourceMode(entry.Mode, true) && allowed(entry.Profile)
+	}
+	for _, rule := range m.shebang {
+		if IsSourceMode(rule.entry.Mode, true) && allowed(rule.entry.Profile) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *LangMap) sourceEntry(ext string, interpreter func() (string, bool)) (LangEntry, bool) {
+	if m.base != nil {
+		previous, present := m.base.sourceEntry(ext, interpreter)
+		if present && IsSourceMode(previous.Mode, true) {
+			return previous, true
+		}
+		entry, ok := m.ownSourceEntry(ext, interpreter)
+		return stricterLangEntry(previous, present, entry, ok)
+	}
+	return m.ownSourceEntry(ext, interpreter)
+}
+
+func (m *LangMap) ownSourceEntry(ext string, interpreter func() (string, bool)) (LangEntry, bool) {
+	entry, ok := m.byExt[ext]
+	if !ok {
+		if interp, found := interpreter(); found {
+			entry, ok = m.entryForInterpreter(interp)
+		}
+	}
+	return entry, ok
+}
+
+func stricterLangEntry(base LangEntry, baseOK bool, cand LangEntry, candOK bool) (LangEntry, bool) {
+	switch {
+	case baseOK && IsSourceMode(base.Mode, true):
+		return base, true
+	case candOK && IsSourceMode(cand.Mode, true):
+		return cand, true
+	case candOK && cand.Mode == "exempt":
+		return base, baseOK
+	case candOK:
+		return cand, true
+	default:
+		return base, baseOK && base.Mode != "exempt"
+	}
 }
 
 func extOf(path string) string {

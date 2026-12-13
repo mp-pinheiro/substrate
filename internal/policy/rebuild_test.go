@@ -50,11 +50,24 @@ func TestRebuildEdit(t *testing.T) {
 		{"Claude Write", "Write", base, file, "clear\n", editFields{"content": "clear\n"}},
 		{"Claude Write new", "Write", "", file, "clear\n", editFields{"content": "clear\n"}},
 		{"Claude Edit", "Edit", base, file, "gamma\nbeta\n", replace("alpha", "gamma")},
-		{"Claude Edit remove", "Edit", base, file, "alpha\n", replace("beta\n", "")},
 		{"Claude Edit replace all", "Edit", base + base, file, "gamma\nbeta\ngamma\nbeta\n", all},
 		{"Claude Edit empty old", "Edit", "", file, "alpha\n", replace("", "alpha\n")},
 		{"Claude MultiEdit", "MultiEdit", base, file, "delta\nbeta\n", editFields{"edits": []editFields{replace("alpha", "gamma"), replace("gamma", "delta")}}},
 		{"omp write", "write", base, file, "clear\n", editFields{"content": "clear\n"}},
+		{"omp write copies a hashline projection", "write", base, file, "alpha\nbeta\nextra\n", editFields{
+			"content": "[sample.yml#0063]\n1:alpha\n2:beta\n3:extra\n", "hashline_display": true,
+		}},
+		{"omp write keeps a discontinuous line index", "write", base, file, "1:alpha\n42:extra\n", editFields{
+			"content": "1:alpha\n42:extra\n", "hashline_display": true,
+		}},
+		{"omp write outside hashline mode", "write", base, file, "[sample.yml#0063]\n1:alpha\n2:extra\n", editFields{
+			"content": "[sample.yml#0063]\n1:alpha\n2:extra\n",
+		}},
+		{"omp sloppy substring replacement", "edit", base, file, "alpha\nbetamax\n", editFields{"input": "@@:open sample.yml\n@@:find\neta\n@@:rep\netamax\n"}},
+		{"omp sloppy single whole word", "edit", base, file, "alpha\ngamma\n", editFields{"input": "@@:open sample.yml\n@@:find\nbeta\n@@:repn\ngamma\n"}},
+		{"omp sloppy blank row deletion", "edit", "alpha\n\nbeta\n", file, base, editFields{"input": "@@:open sample.yml\n@@:find\n\n@@:rep\n"}},
+		{"omp sloppy insertion beside a substring", "edit", base, file, "alpha\nbeta\ngamma\n", editFields{"input": "@@:open sample.yml\n@@:find\neta\n@@:after\ngamma\n"}},
+		{"omp unwrapped hashline", "edit", base, file, "alpha\ngamma\nbeta\n", editFields{"input": "[sample.yml#0063]\nPUT <2:\n+gamma\n"}},
 		{"omp replace", "edit", plain, file, "gamma\nbeta", replace("alpha", "gamma")},
 		{"omp replace all", "edit", base + base, file, "gamma\nbeta\ngamma\nbeta\n", all},
 		{"omp replace batch", "edit", base, file, "delta\nbeta\n", editFields{"edits": []editFields{replace("alpha", "gamma"), replace("gamma", "delta")}}},
@@ -98,9 +111,9 @@ func TestRebuildEdit(t *testing.T) {
 			}
 			path := filepath.Join(root, tc.target)
 			input := rebuildPayload(t, tc.tool, root, file, tc.input)
-			before, after, certain := RebuildEdit(path, input)
+			before, after, source, certain := RebuildEdit(path, input)
 			wantBefore := tc.before
-			if tc.target != file {
+			if tc.target != file && source == "" {
 				wantBefore = ""
 			}
 			if !certain || before != wantBefore || after != tc.want {
@@ -126,6 +139,11 @@ func TestRebuildEditUncertain(t *testing.T) {
 		name, tool, file string
 		input            editFields
 	}{
+		{"Claude Edit empty new string", "Edit", "sample.yml", editFields{"old_string": "alpha", "new_string": ""}},
+		{"Claude Edit empty new string with newline", "Edit", "sample.yml", editFields{"old_string": "alpha\n", "new_string": ""}},
+		{"Claude Edit empty new string replace all", "Edit", "repeat.yml", editFields{"old_string": "alpha", "new_string": "", "replace_all": true}},
+		{"Claude MultiEdit contains a deletion", "MultiEdit", "sample.yml", editFields{"edits": []editFields{{"old_string": "alpha", "new_string": ""}, {"old_string": "beta", "new_string": "gamma"}}}},
+		{"omp numbered write needs session snapshot evidence", "write", "sample.yml", editFields{"content": "1:alpha\n2:beta\n3:extra\n", "hashline_display": true}},
 		{"missing old string", "Edit", "sample.yml", editFields{"old_string": "absent", "new_string": "present"}},
 		{"missing old string replace all", "Edit", "sample.yml", editFields{"old_string": "absent", "new_string": "present", "replace_all": true}},
 		{"ambiguous replacement", "edit", "repeat.yml", editFields{"old_string": "alpha", "new_string": "present"}},
@@ -153,13 +171,38 @@ func TestRebuildEditUncertain(t *testing.T) {
 		{"line diff with unmatched context", "edit", "sample.yml", patchFields("*** Update File: sample.yml\n@@ absent\n-beta\n+present")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, certain := RebuildEdit(filepath.Join(root, tc.file), rebuildPayload(t, tc.tool, root, tc.file, tc.input)); certain {
+			if _, _, _, certain := RebuildEdit(filepath.Join(root, tc.file), rebuildPayload(t, tc.tool, root, tc.file, tc.input)); certain {
 				t.Fatal("unexpected certain rebuild")
 			}
 		})
 	}
 	input := rebuildPayload(t, "write", root, "sample.yml", editFields{"content": "present\n"})
-	if _, _, certain := RebuildEdit(filepath.Join(root, "repeat.yml"), input); certain {
+	if _, _, _, certain := RebuildEdit(filepath.Join(root, "repeat.yml"), input); certain {
 		t.Fatal("write was rebuilt for a different path")
+	}
+}
+
+func TestRebuildEditUsesPhysicalWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "sample.yml")
+	if err := os.WriteFile(file, []byte("alpha\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool  string
+		input editFields
+	}{
+		{"write", editFields{"content": "alpha\ngamma\n"}},
+		{"edit", editFields{"old_string": "beta", "new_string": "gamma"}},
+		{"edit", patchFields("[sample.yml#0063]\nPUT 2.=2:\n+gamma")},
+	} {
+		_, after, _, certain := RebuildEdit(file, rebuildPayload(t, tc.tool, alias, "sample.yml", tc.input))
+		if !certain || after != "alpha\ngamma\n" {
+			t.Errorf("%v via symlinked cwd: rebuilt %q, certain=%v", tc.input, after, certain)
+		}
 	}
 }

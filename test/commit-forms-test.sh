@@ -142,14 +142,5 @@ probe "cd -- '$outside' | cat; jj ci" 2 0
 probe "cd -- '$outside' & jj ci" 2 0
 probe "bash -c \"cd '$outside' && jj ci\"" 0 0
 
-export COMMIT_FORMS_ENGINE="$engine" COMMIT_FORMS_TRACE="$T/protect-command-calls"
-cat > "$T/traced-engine" <<'SH'
-#!/usr/bin/env bash
-if [[ ${1:-} == hook && ${2:-} == protect-command ]]; then
-    printf 'protect-command\n' >> "$COMMIT_FORMS_TRACE"
-fi
-exec "$COMMIT_FORMS_ENGINE" "$@"
-SH
-chmod +x "$T/traced-engine"
-SUBSTRATE_ENGINE_BIN="$T/traced-engine" bun "$KIT_ROOT/test/lib/commit-forms-omp.ts" "$KIT_ROOT" "$T/cases.jsonl" "$one" "$zero"
+SUBSTRATE_ENGINE_BIN="$engine" bun "$KIT_ROOT/test/lib/commit-forms-omp.ts" "$KIT_ROOT" "$T/cases.jsonl" "$one" "$zero"
 printf '%s passed\n' "$SUITE"

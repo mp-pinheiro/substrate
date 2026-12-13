@@ -1,9 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -67,36 +67,18 @@ func TestCommentPolicySettings(t *testing.T) {
 }
 
 func TestCommentPolicyCannotDemoteDefaultBlocks(t *testing.T) {
-	attempts := []struct{ name, body string }{
-		{"empty block lists", `{"comment":{"policy":%q,"block":[]},"prose":{"block":[]}}`},
-		{"advisory lists", `{
-			"comment":{"policy":%q,"advisory":["banner","todo-chatter","narration","step-numbering","prose-block","restates-code","authored-comment"]},
-			"prose":{"advisory":["artifacts"]}
-		}`},
-		{"rule maps", `{
-			"comment":{"policy":%q,"rules":{
-				"banner":"advisory","todo-chatter":"advisory","narration":"advisory","step-numbering":"advisory",
-				"prose-block":"advisory","restates-code":"advisory","authored-comment":"advisory"
-			}},
-			"prose":{"rules":{"artifacts":"advisory"}}
-		}`},
-	}
 	for _, policy := range []string{PolicyIntent, PolicyDirectives} {
-		for _, tc := range attempts {
-			t.Run(policy+"/"+tc.name, func(t *testing.T) {
-				cfg := loadPolicyConfig(t, fmt.Sprintf(tc.body, policy))
-				if err := cfg.PolicyErr(); err != nil || cfg.PolicyName() != policy {
-					t.Fatalf("policy = %q, err = %v; want %q without error", cfg.PolicyName(), err, policy)
-				}
-				for _, rule := range []string{"banner", "todo-chatter", "narration", "step-numbering", "prose-block", "restates-code", RuleAuthored} {
-					if got := cfg.CommentRuleMode(rule); got != ModeBlock {
-						t.Errorf("rule %s mode %v, want %v", rule, got, ModeBlock)
-					}
-				}
-				if got := cfg.ProsePackMode(PackArtifacts, false); got != ModeBlock {
-					t.Errorf("pack %s mode %v, want %v", PackArtifacts, got, ModeBlock)
-				}
-			})
+		cfg := loadPolicyConfig(t, `{"comment":{"policy":"`+policy+`","block":[]},"prose":{"block":[]}}`)
+		if err := cfg.PolicyErr(); err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range []string{"banner", "todo-chatter", "narration", "step-numbering", "prose-block", "restates-code", "authored-comment"} {
+			if got := cfg.CommentRuleMode(rule); got != ModeBlock {
+				t.Errorf("%s: rule %s mode %v, want block", policy, rule, got)
+			}
+		}
+		if got := cfg.ProsePackMode(PackArtifacts, false); got != ModeBlock {
+			t.Errorf("%s: artifacts mode %v, want block", policy, got)
 		}
 	}
 }
@@ -113,6 +95,35 @@ func TestCommentPolicyRejectsInvalidValues(t *testing.T) {
 	} {
 		if loadPolicyConfig(t, body).PolicyErr() == nil {
 			t.Errorf("%s: invalid value accepted", name)
+		}
+	}
+}
+
+func TestPolicyRejectsMisspelledAndDuplicateKeys(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"comment typo", `{"comment":{"polcy":"directives"}}`, `comment: unknown key "polcy"`},
+		{"prose typo", `{"prose":{"includes":["guide.md"]}}`, `prose: unknown key "includes"`},
+		{"advisory list", `{"comment":{"advisory":["narration"]}}`, `comment: unknown key "advisory"`},
+		{"rule map", `{"prose":{"rules":{"artifacts":"advisory"}}}`, `prose: unknown key "rules"`},
+		{"case variant", `{"comment":{"Policy":"directives"}}`, `comment: unknown key "Policy"`},
+		{"comment duplicate", `{"comment":{"policy":"directives","POLICY":"intent"}}`, `comment: duplicate key "POLICY"`},
+		{"prose duplicate", `{"prose":{"Include":["guide.md"],"include":[]}}`, `prose: duplicate key "include"`},
+		{"empty tag", `{"comment":{"allow_tags":["WHY:",""]}}`, `comment.allow_tags`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := loadPolicyConfig(t, tc.body).PolicyErr()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestProseIncludeRejectsNonCanonicalRepoPaths(t *testing.T) {
+	for _, pattern := range []string{`""`, `"."`, `"./docs/**"`, `"/docs/**"`, `"../docs/**"`, `"docs/../**"`, `"docs//**"`, `"docs/"`, `"docs/.git/**"`, `"docs\\**"`, `"docs:/**/*"`, `"docs/\u007f*"`} {
+		cfg := loadPolicyConfig(t, `{"prose":{"include":[`+pattern+`]}}`)
+		if err := cfg.PolicyErr(); err == nil || !strings.Contains(err.Error(), "prose.include") {
+			t.Errorf("prose.include %s: want validation error, got %v", pattern, err)
 		}
 	}
 }
@@ -138,6 +149,37 @@ func TestStricterKeepsTheStricterExemptions(t *testing.T) {
 	}
 }
 
+func TestStricterKeepsCommittedPolicyUntilSwitchLands(t *testing.T) {
+	intent := loadPolicyConfig(t, `{"comment":{"policy":"intent"}}`)
+	directives := loadPolicyConfig(t, `{"comment":{"policy":"directives","doc_comments":"allowed"}}`)
+	for _, pair := range [][2]*Config{{intent, directives}, {directives, intent}} {
+		if got := Stricter(pair[0], pair[1]).PolicyName(); got != pair[0].PolicyName() {
+			t.Errorf("switch from %s to %s judged by %s", pair[0].PolicyName(), pair[1].PolicyName(), got)
+		}
+	}
+}
+
+func TestStricterKeepsScopesFromEitherSide(t *testing.T) {
+	base := loadPolicyConfig(t, `{"scopes":{"both/":{"profiles":["go"]},"new/":{"profiles":["docs"]}}}`)
+	cand := loadPolicyConfig(t, `{"scopes":{"both/":{"profiles":["lua"]},"old/":{"profiles":["docs"]}}}`)
+	got := Stricter(base, cand)
+	for _, tc := range []struct {
+		path, profile string
+		want          bool
+	}{
+		{"both/a.go", "go", true},
+		{"both/a.lua", "lua", true},
+		{"both/a.sh", "base", false},
+		{"old/a.go", "go", true},
+		{"new/a.go", "go", true},
+		{"elsewhere/a.go", "go", true},
+	} {
+		if allows := got.ScopeAllows(tc.path, tc.profile); allows != tc.want {
+			t.Errorf("scope allows %s for %s = %t, want %t", tc.path, tc.profile, allows, tc.want)
+		}
+	}
+}
+
 func TestStricterTaskFormatsNeedBothSides(t *testing.T) {
 	none := loadPolicyConfig(t, `{"comment":{"policy":"intent"}}`)
 	issue := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\(#[0-9]+\\)"}}`)
@@ -155,5 +197,19 @@ func TestStricterTaskFormatsNeedBothSides(t *testing.T) {
 	}
 	if !Stricter(issue, issue).TaskAccepted(linked) {
 		t.Fatal("an unchanged task_format stopped accepting its tasks")
+	}
+}
+
+func TestSlopChecksDisabledByPathOnlyWhenBothSidesMatch(t *testing.T) {
+	base := loadPolicyConfig(t, `{"checks":{"disabled":["checks.d/10-comments.sh","checks.d/11-prose.sh"]}}`)
+	cand := loadPolicyConfig(t, `{"checks":{"disabled":["10-comments.sh","checks.d/11-prose.sh.backup"]}}`)
+	enabled := loadPolicyConfig(t, `{}`)
+	for _, name := range []string{"10-comments.sh", "11-prose.sh"} {
+		if !Stricter(base, cand).SlopCheckDisabled(name) {
+			t.Errorf("both configurations disable %s by the gate's substring rule", name)
+		}
+		if Stricter(base, enabled).SlopCheckDisabled(name) || Stricter(enabled, cand).SlopCheckDisabled(name) {
+			t.Errorf("one side cannot disable %s", name)
+		}
 	}
 }

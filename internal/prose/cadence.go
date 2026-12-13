@@ -59,8 +59,20 @@ func sentenceStart(text string, start, _ int) bool {
 	return startsAfter(text, start, ".!?", false)
 }
 
-func listSentenceStart(text string, start, end int) bool {
-	if sentenceStart(text, start, end) {
+func clauseStart(text string, start, _ int) bool {
+	return startsAfter(text, start, ".!?,", false)
+}
+
+func listSentenceStart(text string, start, _ int) bool {
+	return listStartsAfter(text, start, ".!?")
+}
+
+func listClauseStart(text string, start, _ int) bool {
+	return listStartsAfter(text, start, ".!?,")
+}
+
+func listStartsAfter(text string, start int, punctuation string) bool {
+	if startsAfter(text, start, punctuation, false) {
 		return true
 	}
 	prefix := strings.TrimLeft(linePrefix(text, start), " \t")

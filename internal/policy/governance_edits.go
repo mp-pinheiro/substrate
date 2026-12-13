@@ -3,6 +3,8 @@ package policy
 import (
 	"encoding/binary"
 	"math/bits"
+	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -13,7 +15,7 @@ import (
 )
 
 func governanceEditNotes(path string, raw []byte) string {
-	before, after, _ := rebuildEdit(path, raw, true)
+	before, after, _ := rebuildEdit(path, raw, true, nil)
 	return addedGovernanceContent(before, after)
 }
 
@@ -22,13 +24,18 @@ type rebuildSection struct {
 	body                    []string
 }
 
-func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool) (string, bool) {
+type rebuildOrigin struct {
+	path, text string
+}
+
+func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool, origin *rebuildOrigin) (string, bool) {
 	patch = strings.ReplaceAll(patch, "\r\n", "\n")
 	if !preview {
 		patch = strings.Trim(patch, "\n")
 		first, _, _ := strings.Cut(patch, "\n")
 		last := patch[strings.LastIndexByte(patch, '\n')+1:]
-		if strings.TrimSpace(first) != "*** Begin Patch" || strings.TrimSpace(last) != "*** End Patch" {
+		if kind, _, _ := rebuildPatchHeader(first); kind != "hashline" &&
+			(strings.TrimSpace(first) != "*** Begin Patch" || strings.TrimSpace(last) != "*** End Patch") {
 			return file.text, false
 		}
 	}
@@ -43,12 +50,18 @@ func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool
 		}
 		if destination {
 			source := resolveRebuildPath(cwd, section.source)
+			if !preview {
+				source = WriteTargetPath(cwd, section.source)
+			}
 			if source == "" || !preview && file.exists {
 				return file.text, false
 			}
 			target, ok = readRebuildFile(source)
 			if !ok || !preview && (!target.exists || !target.rebuildable()) {
 				return file.text, false
+			}
+			if origin != nil {
+				origin.path, origin.text = source, target.text
 			}
 		}
 		if !preview {
@@ -72,7 +85,7 @@ func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool
 	case "hashline":
 		if !preview {
 			tag, _ := strconv.ParseUint(section.tag, 16, 16)
-			if !target.exists || uint16(tag) != hashlineSnapshotTag(target.text) {
+			if section.tag == "" || !target.exists || uint16(tag) != hashlineSnapshotTag(target.text) {
 				return file.text, false
 			}
 		}
@@ -117,10 +130,54 @@ func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool
 	return after, ok
 }
 
+var magicFileHeader = regexp.MustCompile(`^# +(\S.*?)\s*$`)
+
+func magicMarkerText(patch, path, cwd string) (string, bool) {
+	first, _, _ := strings.Cut(strings.TrimLeftFunc(patch, unicode.IsSpace), "\n")
+	if !magicFileHeader.MatchString(first) {
+		return "", false
+	}
+	var out strings.Builder
+	fenced, matching := false, false
+	for patch != "" {
+		var line string
+		line, patch, _ = strings.Cut(patch, "\n")
+		if !fenced {
+			if header := magicFileHeader.FindStringSubmatch(line); header != nil {
+				matching = WriteTargetPath(cwd, header[1]) == path
+				continue
+			}
+		}
+		if strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "```") {
+			fenced = !fenced
+		}
+		if matching && strings.Contains(line, "gate:allow-") {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String(), true
+}
+
 func selectRebuildSection(path, cwd string, lines []string, preview bool) (rebuildSection, bool, bool) {
 	var selected rebuildSection
 	var destination, unique bool
 	best := noRebuildPathMatch
+	found := visitRebuildSections(lines, preview, func(section rebuildSection) {
+		for idx, name := range [2]string{section.source, section.moveTo} {
+			rank := rebuildPathMatch(path, cwd, name, preview)
+			switch {
+			case rank > best:
+				selected, destination, unique, best = section, idx == 1, true, rank
+			case rank != noRebuildPathMatch && rank == best:
+				unique = false
+			}
+		}
+	})
+	return selected, destination, unique && found
+}
+
+func visitRebuildSections(lines []string, preview bool, visit func(rebuildSection)) bool {
 	for i := 0; i < len(lines); {
 		op, name, tag := rebuildPatchHeader(lines[i])
 		i++
@@ -130,7 +187,11 @@ func selectRebuildSection(path, cwd string, lines []string, preview bool) (rebui
 		if op == "" {
 			continue
 		}
-		section := rebuildSection{op: op, source: cleanRebuildPath(name), tag: tag}
+		source := strings.TrimSpace(name)
+		if preview {
+			source = cleanRebuildPath(name)
+		}
+		section := rebuildSection{op: op, source: source, tag: tag}
 		start := i
 		movePrefix := ""
 		switch op {
@@ -144,44 +205,41 @@ func selectRebuildSection(path, cwd string, lines []string, preview bool) (rebui
 				break
 			}
 			if movePrefix != "" {
-				if dest, ok := strings.CutPrefix(lines[i], movePrefix); ok {
+				if dest, ok := strings.CutPrefix(strings.TrimSpace(lines[i]), movePrefix); ok {
 					if !preview && section.moveTo != "" {
-						return rebuildSection{}, false, false
+						return false
 					}
-					section.moveTo = cleanRebuildPath(dest)
+					section.moveTo = strings.TrimSpace(dest)
+					if preview || op == "hashline" {
+						section.moveTo = cleanRebuildPath(dest)
+					}
 				}
 			}
 		}
 		section.body = lines[start:i]
-		for idx, name := range [2]string{section.source, section.moveTo} {
-			rank := rebuildPathMatch(path, cwd, name, preview)
-			switch {
-			case rank > best:
-				selected, destination, unique, best = section, idx == 1, true, rank
-			case rank != noRebuildPathMatch && rank == best:
-				unique = false
-			}
-		}
+		visit(section)
 	}
-	return selected, destination, unique
+	return true
 }
 
-var rebuildHashlineHeader = regexp.MustCompile(`^\[(.*)#([0-9A-Fa-f]{4})\]$`)
+var (
+	rebuildHashlineHeader = regexp.MustCompile(`^\[(?:(.+)#([0-9A-Fa-f]{4})|(.+))\]$`)
+	rebuildApplyHeader    = regexp.MustCompile(`^\*\*\*[ \t]+(Add|Update|Delete)[ \t]+File:[ \t]*(.+)$`)
+)
 
 func rebuildPatchHeader(line string) (string, string, string) {
-	line = strings.TrimRightFunc(line, unicode.IsSpace)
+	line = strings.TrimSpace(line)
 	if line == "*** End Patch" {
 		return "end", "", ""
 	}
 	if match := rebuildHashlineHeader.FindStringSubmatch(line); match != nil {
+		if match[1] == "" {
+			return "hashline", match[3], ""
+		}
 		return "hashline", match[1], match[2]
 	}
-	for _, entry := range [...]struct{ prefix, op string }{
-		{"*** Add File: ", "add"}, {"*** Update File: ", "update"}, {"*** Delete File: ", "delete"},
-	} {
-		if name, ok := strings.CutPrefix(line, entry.prefix); ok {
-			return entry.op, name, ""
-		}
+	if match := rebuildApplyHeader.FindStringSubmatch(line); match != nil {
+		return strings.ToLower(match[1]), match[2], ""
 	}
 	return "", "", ""
 }
@@ -207,6 +265,50 @@ func resolveRebuildPath(cwd, name string) string {
 	return ""
 }
 
+func FileURLPath(name string) string {
+	name = strings.TrimPrefix(name, "@")
+	if len(name) < 7 || !strings.EqualFold(name[:7], "file://") {
+		return ""
+	}
+	u, err := url.Parse(name)
+	if err != nil || u.User != nil || u.Host != "" && !strings.EqualFold(u.Host, "localhost") ||
+		!filepath.IsAbs(u.Path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+		return ""
+	}
+	return u.Path
+}
+
+var windowsDrivePath = regexp.MustCompile(`^[A-Za-z]:[/\\]`)
+
+func WriteTargetPath(cwd, name string) string {
+	if path := FileURLPath(name); path != "" {
+		name = path
+	}
+	if path, ok := strings.CutPrefix(name, ":"); ok &&
+		(strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")) {
+		name = path
+	}
+	if strings.HasPrefix(name, "@/") || strings.HasPrefix(name, "@~/") || name == "@~" {
+		name = name[1:]
+	}
+	if name == "~" || strings.HasPrefix(name, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		name = filepath.Join(home, name[1:])
+	}
+	if os.Getenv("WSL_INTEROP") != "" || os.Getenv("WSL_DISTRO_NAME") != "" {
+		drive := strings.TrimSpace(name)
+		if windowsDrivePath.MatchString(drive) {
+			tail := filepath.Clean("/" + strings.ReplaceAll(drive[3:], "\\", "/"))
+			name = filepath.Join("/mnt", strings.ToLower(drive[:1]), tail)
+		}
+	}
+	path, _ := readlinkF(resolveRebuildPath(cwd, name))
+	return path
+}
+
 const (
 	noRebuildPathMatch = iota
 	suffixRebuildPathMatch
@@ -217,7 +319,7 @@ func rebuildPathMatch(path, cwd, name string, preview bool) int {
 	switch {
 	case name == "":
 		return noRebuildPathMatch
-	case resolveRebuildPath(cwd, name) == path:
+	case !preview && WriteTargetPath(cwd, name) == path, preview && resolveRebuildPath(cwd, name) == path:
 		return exactRebuildPathMatch
 	case preview && !filepath.IsAbs(name) && strings.HasSuffix(path, "/"+name):
 		return suffixRebuildPathMatch

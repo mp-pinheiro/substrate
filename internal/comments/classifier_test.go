@@ -79,8 +79,8 @@ func TestMultilineASTMarkers(t *testing.T) {
 	scanner, lm, root := profileScanner(t, "typescript")
 	const name = "sample.ts"
 	source := strings.Join([]string{
-		"/* Fetch the record", " * gate:allow-direct-install", " */", "const first = fetchRecord();",
-		"/* Fetch the record", " * gate:allow-comment", " */", "const second = fetchRecord();",
+		"/* Fetch the record", " * gate:allow-skip", " */", "const first = fetchRecord();",
+		"/* Fetch the record gate:allow-comment", " * The handler uses the fallback key.", " */", "const second = fetchRecord();",
 		"/* Records can be stale after login.", " * gate:allow-comment", " */", "const third = fetchRecord();",
 		"const text = 'gate:allow-comment';",
 	}, "\n") + "\n"
@@ -99,7 +99,7 @@ func TestMultilineASTMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Marker{{Name: name, Line: 2, Kind: "direct-install"}, {Name: name, Line: 6, Kind: "comment"}, {Name: name, Line: 10, Kind: "comment", Unused: true}}
+	want := []Marker{{Name: name, Line: 2, Kind: "skip"}, {Name: name, Line: 5, Kind: "comment"}, {Name: name, Line: 10, Kind: "comment", Unused: true}}
 	if len(report.Markers) != len(want) {
 		t.Fatalf("markers: %+v, want %+v", report.Markers, want)
 	}

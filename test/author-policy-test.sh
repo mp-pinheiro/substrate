@@ -6,7 +6,7 @@ KIT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 suite_begin author-policy-test
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export SUBSTRATE_NO_USER_HARNESS=1
-unset REPO_ROOT SUBSTRATE_DIR CI GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL JJ_CONFIG
+unset REPO_ROOT SUBSTRATE_DIR CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL JJ_CONFIG
 mkdir -p "$HOME" "$T/kit" "$T/bin"
 if [ -n "${SUBSTRATE_AUTHOR_TEST_ENGINE:-}" ]; then
     ln -s "$(realpath "$SUBSTRATE_AUTHOR_TEST_ENGINE")" "$T/bin/substrate-engine"
@@ -126,6 +126,28 @@ clean_root=$(printf 'feat: authorised initial history\n' | GIT_AUTHOR_EMAIL="$al
 expect pass '' substrate-engine author-policy ci "$zero" "$clean_root"
 expect pass '' substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$good" refs/heads/separate
 expect block "$rejected" substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$bad" refs/heads/separate
+advanced=$(printf 'fix: advance the target branch\n' | GIT_AUTHOR_EMAIL="$allowed" git commit-tree "$published^{tree}" -p "$published")
+expect pass '' substrate-engine author-policy ci "$advanced" "$good" refs/pull/1/merge
+expect block "$rejected" substrate-engine author-policy ci "$advanced" "$bad" refs/pull/1/merge
+expect block 'cannot inspect outgoing range' substrate-engine author-policy ci 1111111111111111111111111111111111111111 "$good" refs/pull/1/merge
+expect block 'has no comparable previous tip' substrate-engine author-policy ci "$advanced" "$good" refs/heads/main
+git update-ref refs/remotes/origin/release "$published"
+printf '{"ref":"refs/heads/release","repository":{"default_branch":"release"}}\n' > "$T/release-event"
+expect block 'has no comparable previous tip' env GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH="$T/release-event" \
+    substrate-engine author-policy ci "$advanced" "$good" refs/heads/release
+expect pass '' substrate-engine author-policy ci "$bad" "$published" refs/heads/separate
+expect pass '' substrate-engine author-policy ci "$zero" "$published" refs/tags/release-fixture
+expect pass '' substrate-engine author-policy ci "$bad" "$published" refs/tags/release-fixture
+expect pass '' substrate-engine author-policy ci "$advanced" "$good" refs/tags/feature
+expect block "$rejected" substrate-engine author-policy ci "$advanced" "$bad" refs/tags/feature
+git clone -q --depth=1 "file://$T/git" "$T/git-shallow"
+(
+    cd "$T/git-shallow"
+    expect block 'fetch-depth: 0' substrate-engine author-policy ci "$base" "$(git rev-parse HEAD)" refs/heads/main
+    git fetch -q --deepen=1 origin main
+    tip=$(git rev-parse HEAD)
+    expect pass '' substrate-engine author-policy ci "$(git rev-parse "$tip^")" "$tip" refs/heads/main
+)
 expect block 'valid event base and head object IDs' substrate-engine author-policy ci malformed "$good" refs/heads/separate
 expect pass '' substrate-engine author-policy ci "$bad" "$zero" refs/heads/separate
 git symbolic-ref --delete refs/remotes/origin/HEAD
