@@ -117,7 +117,7 @@ for pjson in .substrate/profiles/*/profile.json; do
         printf '%s\n' "$target" >> "$LIST"
         out=$($GATE 2>&1)
         rc=$?
-        if [ "$rc" -ne 0 ] && grep -qE "^$target:[0-9]+: (narration|restates-code|prose-block|todo-chatter|banner|step-numbering):" <<< "$out"; then
+        if [ "$rc" -ne 0 ] && grep -qE "^$target:[0-9]+: (narration|restates-code|prose-block|todo-chatter|banner|step-numbering|authored-comment):" <<< "$out"; then
             ok "profile $pname: injected $(basename "$fixture") went red, named at the original path"
         else
             printf '%s\n' "$out"
