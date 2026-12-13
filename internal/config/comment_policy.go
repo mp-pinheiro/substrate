@@ -294,7 +294,10 @@ func Stricter(base, cand *Config) *Config {
 			out.Comment.DocComments = DocCommentsAllowed
 		}
 	}
-	out.Comment.TaskFormats = union(base.Comment.TaskFormats, cand.Comment.TaskFormats)
+	out.Comment.TaskFormats = nil
+	if len(base.Comment.TaskFormats) > 0 && len(cand.Comment.TaskFormats) > 0 {
+		out.Comment.TaskFormats = union(base.Comment.TaskFormats, cand.Comment.TaskFormats)
+	}
 	out.CommentTags = intersect(base.CommentTags, cand.CommentTags)
 	baseUnscanned := append([]string(nil), base.Unscanned...)
 	out.baseUnscanned = &baseUnscanned

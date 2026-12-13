@@ -206,6 +206,21 @@ func TestWriteRefusalUsesCommittedConfigForAllowTags(t *testing.T) {
 	}
 }
 
+func TestWriteRefusalUsesCommittedConfigForTaskFormat(t *testing.T) {
+	const after = writeTestSource + "# TODO(#42) retire the proxy\n"
+	committed := `{"comment":{"policy":"intent"}}`
+	e := writeFixture(t, &committed)
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", `{"comment":{"policy":"intent","task_format":"^TODO\\(#[0-9]+\\)"}}`)
+	writeGit(t, e.repoRoot, "add", "substrate.json")
+	if d := writeFixtureDecision(t, e, "job.yml", after); d.Level != policy.LevelBlock {
+		t.Fatalf("staged task format: got %v, want block", d)
+	}
+	writeGit(t, e.repoRoot, "commit", "-qm", "accept issue-linked tasks")
+	if d := writeFixtureDecision(t, e, "job.yml", after); d.Level != policy.LevelAllow {
+		t.Fatalf("committed task format: got %v, want allow", d)
+	}
+}
+
 func TestWriteRefusalUnavailableCommittedConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

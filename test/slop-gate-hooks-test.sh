@@ -72,6 +72,20 @@ git commit -qm 'chore: permit the Note tag'
 git add source.sh
 expect 0 'gate: all checks passed' substrate-engine gate
 
+fixture "$T/task-format" 1.0.0 intent
+jq '.comment.task_format = "^TODO\\(#[0-9]+\\)"' substrate.json > "$T/config.json"
+mv "$T/config.json" substrate.json
+printf '%s\n' '# TODO(#42) retire the proxy' >> source.sh
+git add source.sh substrate.json
+task_finding='source.sh:3: todo-chatter: # TODO(#42) retire the proxy'
+expect 1 "$task_finding" substrate-engine gate
+expect 1 "$task_finding" git commit -qm 'fix: cannot exempt this task'
+expect 2 "$task_finding" post_scan
+git restore --staged -- source.sh
+git commit -qm 'chore: accept issue-linked tasks'
+git add source.sh
+expect 0 'gate: all checks passed' substrate-engine gate
+
 fixture "$T/messages"
 printf 'printf "checkpoint\\n"\n' > target.sh
 msg="fix: remove $artifact"

@@ -137,3 +137,23 @@ func TestStricterKeepsTheStricterExemptions(t *testing.T) {
 		t.Fatal("a base without substrate.json leaves the candidate config")
 	}
 }
+
+func TestStricterTaskFormatsNeedBothSides(t *testing.T) {
+	none := loadPolicyConfig(t, `{"comment":{"policy":"intent"}}`)
+	issue := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\(#[0-9]+\\)"}}`)
+	prefix := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\("}}`)
+	const linked, owned = "TODO(#42) retire the proxy", "TODO(@ana) retire the proxy"
+	if Stricter(none, issue).TaskAccepted(linked) {
+		t.Fatal("a first task_format must not exempt the change that adds it")
+	}
+	if Stricter(issue, none).TaskAccepted(linked) {
+		t.Fatal("removing task_format must apply to the change that removes it")
+	}
+	both := Stricter(prefix, issue)
+	if !both.TaskAccepted(linked) || both.TaskAccepted(owned) {
+		t.Fatalf("two formats must both match: linked=%v owned=%v", both.TaskAccepted(linked), both.TaskAccepted(owned))
+	}
+	if !Stricter(issue, issue).TaskAccepted(linked) {
+		t.Fatal("an unchanged task_format stopped accepting its tasks")
+	}
+}
