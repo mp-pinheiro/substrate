@@ -42,7 +42,9 @@ unverifiable_exit() {
     [ "$1" -eq 3 ] && [ "$kit_major" -lt 1 ]
 }
 
-declare -A slot_of
+declare -A slot_of diagnosed
+suite_diagnostics=0
+[ "${SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS:-}" = 1 ] && suite_diagnostics=1
 slots=0
 running=0
 launch() {
@@ -267,6 +269,12 @@ for plan in "${plans[@]}"; do
         while [ ! -s "$results/$slot.rc" ]; do sleep 0.1; done
         cmd_rc=$(cat "$results/$slot.rc")
         out=$(cat "$results/$slot.out")
+        if [ "$suite_diagnostics" -eq 1 ] && [ "$cmd_rc" -ne 0 ] && [ "$cmd" = 'bash test/run.sh' ] && [ -z "${diagnosed[$slot]+set}" ]; then
+            diagnosed[$slot]=1
+            printf '  suite diagnostics: %s (rc=%s)\n' "$cmd" "$cmd_rc"
+            awk '/^\[FAIL\] / { print; next } /^--- output of failing suites ---$/ { on = 1 } on { print } /^failed suites: / { on = 0 }' "$results/$slot.out" \
+                | while IFS= read -r ol; do printf '       | %s\n' "$ol"; done
+        fi
         if [ "$cmd_rc" -eq 0 ]; then
             printf '  '
             success "$claim"
