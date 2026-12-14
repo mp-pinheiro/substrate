@@ -214,34 +214,6 @@ ratchet() (
     printf '# Retry once more on failure.\n' >> source.sh
     expect 1 'source.sh:3: authored-comment:' substrate-engine gate
     ! grep -Fq "$comment_finding" "$T/out" || fail 'the gate reported a grandfathered comment as new'
-
-    fixture "$T/unchanged" 1.0.0 intent
-    printf '# Explain the first part of the flow here.\n# Explain the second part of the flow here.\n# Explain the third part of the flow here.\nprintf "x\\n"\n' > x.sh
-    git add x.sh
-    git -c core.hooksPath=/dev/null commit -qm 'feat: establish the comment run'
-    git update-ref refs/remotes/origin/main HEAD
-    { printf 'set -eu\n'; git show HEAD:x.sh; } > x.sh
-    expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/unchanged-metrics" substrate-engine gate
-    jq -es 'any(.[]; .name == "comments:x.sh" and .value == 0 and .dir == "lo")' "$T/unchanged-metrics" >/dev/null \
-        || fail 'a code-only edit raised the comment ceiling'
-    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
-
-    fixture "$T/policy-switch" 1.0.0 intent
-    printf 'printf "first\\n"\n# Driver retries use exponential backoff.\nprintf "second\\n"\n' > y.sh
-    git add y.sh
-    git -c core.hooksPath=/dev/null commit -qm 'feat: establish intent-policy text'
-    jq '.comment.policy = "directives"' substrate.json > "$T/config.json"
-    mv "$T/config.json" substrate.json
-    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
-    git add substrate.json substrate-baseline.json
-    git -c core.hooksPath=/dev/null commit -qm 'chore: switch to directives'
-    git update-ref refs/remotes/origin/main HEAD
-    expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/policy-metrics" substrate-engine gate
-    jq -es 'any(.[]; .name == "comments:y.sh" and .value == 0)' "$T/policy-metrics" >/dev/null \
-        || fail 'a policy switch granted a new comment ceiling'
-    printf '# Retry once more on failure.\n' >> y.sh
-    expect 1 'y.sh:4: authored-comment:' substrate-engine gate
-    ! grep -Fq 'y.sh:2: authored-comment:' "$T/out" || fail 'the switched policy reported unchanged text as new'
 )
 
 jj_base_and_receipt() (
@@ -289,6 +261,24 @@ docs_upgrade() (
     source "$KIT_ROOT/test/lib/docs-kit.sh"
     docs_kit_copy "$KIT_ROOT" "$T/upgrade-kit" "${SUBSTRATE_UPGRADE_TEST_ENGINE:-}" > "$T/kit-pin" 2>&1 \
         || fail "could not prepare the 1.x upgrade kit: $(<"$T/kit-pin")"
+    upgrade() {
+        env PATH="$T/upgrade-kit/build:$PATH" SUBSTRATE_ENGINE_BIN="$T/upgrade-kit/build/substrate-engine" \
+            SUBSTRATE_KIT_ROOT="$T/upgrade-kit" "$T/upgrade-kit/bin/substrate" "$@"
+    }
+    (
+        git init -q -b main "$T/initial-message"
+        cd "$T/initial-message"
+        git config user.name substrate
+        git config user.email substrate@localhost
+        printf 'Application fixture\n' > README.md
+        git add README.md
+        git commit -qm 'docs: seed the application'
+        local original
+        original=$(git rev-parse HEAD)
+        expect 2 'prose/chatbot-voice: service-closer: hope this helps' upgrade \
+            init --from-worktree --profile base --vcs git --checkpoint --accept-baseline --repo-only --message 'chore: initialize kit, hope this helps'
+        [ "$(git rev-parse HEAD)" = "$original" ] && [ ! -e .substrate ] || fail 'refused initialization applied the candidate'
+    )
     fixture "$T/legacy-docs" 0.4.7
     jq 'del(.prose) | .profiles += ["docs"] | .unscanned += ["*.sh"]
         | .docs = {include:["guide.md"],entrypoints:["guide.md"],exceptions:[
@@ -303,14 +293,17 @@ docs_upgrade() (
     git -c core.hooksPath=/dev/null commit -qm 'docs: govern the legacy guide'
     local old
     old=$(git rev-parse HEAD)
-    expect 0 '' env PATH="$T/upgrade-kit/build:$PATH" \
-        SUBSTRATE_ENGINE_BIN="$T/upgrade-kit/build/substrate-engine" SUBSTRATE_KIT_ROOT="$T/upgrade-kit" \
-        "$T/upgrade-kit/bin/substrate" update --from-worktree --apply --checkpoint --accept-baseline --repo-only
+    expect 2 'prose/chatbot-voice: service-closer: hope this helps' upgrade \
+        update --from-worktree --apply --checkpoint --repo-only --message 'chore: update kit, hope this helps'
+    [ "$(git rev-parse HEAD)" = "$old" ] && [ "$(<.substrate/VERSION)" = 0.4.7 ] || fail 'refused upgrade applied the candidate'
+    expect 0 '' upgrade update --from-worktree --apply --checkpoint --repo-only
     [ "$(git show HEAD:.substrate/VERSION)" = 1.0.0 ] || fail 'the docs upgrade did not checkpoint the new kit'
     git diff --quiet "$old" HEAD -- guide.md || fail 'the docs upgrade rewrote the grandfathered text'
     git show HEAD:substrate-baseline.json | jq -e '.metrics["prose:guide.md"] == 1' >/dev/null \
         || fail 'the docs upgrade did not record the grandfathered artifact'
     expect 0 'gate: all checks passed' "$T/upgrade-kit/build/substrate-engine" gate
+    push_event "$old" "$(git rev-parse HEAD)"
+    expect 0 'gate: all checks passed' ci push "$T/upgrade-kit/build/substrate-engine" gate
 )
 
 first_push() (
@@ -322,7 +315,7 @@ first_push() (
     push_event "$zeros" "$(git rev-parse HEAD)"
     expect 1 'source.sh:3: authored-comment:' ci push substrate-engine gate
     push_event "$zeros" "$(git rev-parse HEAD)" refs/heads/feature
-    expect 0 'gate: all checks passed' ci push substrate-engine gate
+    expect 1 'comments:source.sh: 2 (best 1)' ci push substrate-engine gate
 )
 
 local_head_count() (
@@ -390,29 +383,30 @@ tighten_before_adoption() (
     git -c core.hooksPath=/dev/null commit -qm 'chore: widen the comment and prose policy'
     if [ "$comparison" = origin ]; then git update-ref refs/remotes/origin/main HEAD; fi
     printf 'printf "pending\\n"\n' > target.sh
-    expect 0 'checkpoint complete:' checkpoint --path target.sh
-    jq -e '.metrics | (has("comments:y.sh") or has("prose:docs/existing.md") or has("comments:vendor/helper.sh")) | not' \
-        substrate-baseline.json >/dev/null || fail 'tightening froze a missing slop key before adoption'
-    expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
-    jq -e '.metrics["comments:y.sh"] == 1 and .metrics["prose:docs/existing.md"] == 1
-        and .metrics["comments:vendor/helper.sh"] == 1' substrate-baseline.json >/dev/null \
-        || fail 'adoption did not record the newly governed debt'
+    expect 1 'prose:docs/existing.md: 1 (best 0)' checkpoint --path target.sh
+    expect 1 'prose:docs/existing.md: 1 (best 0)' "$KIT_ROOT/bin/substrate" baseline
+    local reason='Review the debt from the previously unchecked policy switch'
+    expect 0 'gate: all checks passed' "$KIT_ROOT/bin/substrate" baseline \
+        --accept-regression=comments:y.sh,comments:vendor/helper.sh,prose:docs/existing.md --reason "$reason"
+    jq -e --arg reason "$reason" '.metrics["comments:y.sh"] == 1 and .metrics["prose:docs/existing.md"] == 1
+        and .metrics["comments:vendor/helper.sh"] == 1 and .accepted["prose:docs/existing.md"].reason == $reason
+        and .accepted["comments:y.sh"].reason == $reason' \
+        substrate-baseline.json >/dev/null || fail 'the baseline did not record the reviewed debt from the unchecked switch'
 )
 
 accept_counts() (
-    local comparison="$1" selection="$2" reason='Keep the reviewed comments and prose after enabling directives'
+    local comparison="$1" selection="$2" reason='Keep the reviewed comments and prose from the unchecked commit'
     local -a compare=()
-    fixture "$T/accept-counts-$comparison-$selection" 1.0.0 intent
+    fixture "$T/accept-counts-$comparison-$selection"
     printf '# Driver timeout is in milliseconds.\nprintf "a\\n"\n# The API drops the first request after deploy.\nprintf "b\\n"\n' > source.sh
     printf '# The old parser shares its cache across requests.\nprintf "fixture\\n"\n' > unrecorded.sh
     printf 'The log shows %s after the label.\n\nThe report retains %s in the next paragraph.\n' "$artifact" "$artifact" > guide.md
-    jq --arg comparison "$comparison" '.comment.policy = "directives"
-        | if $comparison == "first-push" then
+    jq --arg comparison "$comparison" 'if $comparison == "first-push" then
             .ratchet.tolerance["comments:source.sh"] = 1 | .budgets["prose:guide.md"] = 5
           else . end' substrate.json > "$T/config.json"
     mv "$T/config.json" substrate.json
     git add source.sh unrecorded.sh guide.md substrate.json
-    git -c core.hooksPath=/dev/null commit -qm 'chore: commit the stricter policy with existing debt'
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed unchecked debt under directives'
     if [ "$comparison" = first-push ]; then
         git update-ref refs/remotes/origin/main HEAD
         push_event "$zeros" "$(git rev-parse HEAD)"
@@ -421,21 +415,27 @@ accept_counts() (
     expect 1 'comments:source.sh: 2 (best 1)' "${compare[@]}" substrate-engine gate
     local accept=--accept-regression
     if [ "$selection" = keyed ]; then
-        expect 1 'source.sh:3: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=dup_pct "--reason=$reason"
-        grep -Fq 'guide.md:3: prose/artifacts:' "$T/out" || fail 'an unrelated acceptance hid a prose finding'
-        grep -Fq 'FAIL 11-prose.sh' "$T/out" || fail 'an unrelated acceptance marked the prose check green'
-        expect 1 'source.sh:3: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=prose:guide.md "--reason=$reason"
-        grep -Fq 'FAIL 10-comments.sh' "$T/out" || fail 'a prose-only acceptance marked the comment check green'
-        expect 1 'unrecorded.sh:1: authored-comment:' "${compare[@]}" substrate-engine gate --accept-regression=comments:source.sh "--reason=$reason"
-        ! grep -Fq 'source.sh:3: authored-comment:' "$T/out" || fail 'the accepted comment key still reported findings'
+        expect 1 'non-accepted metrics regressed' "$KIT_ROOT/bin/substrate" baseline --accept-regression=dup_pct --reason "$reason"
+        grep -Fq 'prose:guide.md: 2 (best 1)' "$T/out" || fail 'an unrelated acceptance hid a prose regression'
+        expect 1 'comments:source.sh: 2 (best 1)' "$KIT_ROOT/bin/substrate" baseline --accept-regression=prose:guide.md --reason "$reason"
+        expect 1 'comments:unrecorded.sh: 1 (best 0)' "$KIT_ROOT/bin/substrate" baseline --accept-regression=comments:source.sh --reason "$reason"
         accept='--accept-regression=comments:source.sh,comments:unrecorded.sh,prose:guide.md'
     fi
-    expect 0 'gate: all checks passed' "${compare[@]}" "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"
+    if [ "$comparison" = first-push ]; then
+        expect 1 'CI cannot write the slop baseline' ci push "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"
+        git diff --quiet -- substrate-baseline.json || fail 'CI modified its candidate baseline'
+    fi
+    expect 0 'gate: all checks passed' "$KIT_ROOT/bin/substrate" baseline "$accept" --reason "$reason"
     jq -e --arg why "$reason" '. as $ledger | .metrics["comments:source.sh"] == 2 and .metrics["comments:unrecorded.sh"] == 1
         and .metrics["prose:guide.md"] == 2
         and all(["comments:source.sh","comments:unrecorded.sh","prose:guide.md"][];
             . as $key | $ledger.accepted[$key].reason == $why)' substrate-baseline.json >/dev/null \
         || fail 'reviewed slop acceptance did not record all real counts and reasons'
+    if [ "$comparison" = first-push ]; then
+        git add substrate-baseline.json
+        git commit -qm 'chore: record the reviewed ceiling'
+        push_event "$zeros" "$(git rev-parse HEAD)"
+    fi
     expect 0 'gate: all checks passed' "${compare[@]}" substrate-engine gate
     if [ "$comparison" = local ]; then
         printf '# Retry once more on failure.\n' >> source.sh
@@ -455,6 +455,261 @@ accept_initial_counts() (
         substrate-baseline.json >/dev/null || fail 'initial reviewed acceptance did not record counts and reasons'
 )
 
+red_tip() (
+    fixture "$T/red-tip" 1.0.0 intent
+    local base red
+    jq '.metrics["comments:target.sh"] = 0 | .direction["comments:target.sh"] = "lo"' substrate-baseline.json > "$T/baseline"
+    mv "$T/baseline" substrate-baseline.json
+    git commit -qam 'chore: record zero comment ceilings'
+    base=$(git rev-parse HEAD)
+    printf '# Now we loop over the items and print them.\nprintf "seed\\n"\n' > target.sh
+    git -c core.hooksPath=/dev/null commit -qam 'fix: bypass the checkpoint'
+    red=$(git rev-parse HEAD)
+    push_event "$base" "$red"
+    expect 1 'target.sh:1: narration:' ci push substrate-engine gate
+    git update-ref refs/remotes/origin/main "$red"
+    printf 'printf "unrelated\\n"\n' > imported.sh
+    printf 'imported.sh\n' > "$T/scope"
+    expect 1 'comments:target.sh: 1 (best 0)' env SUBSTRATE_FILE_LIST="$T/scope" substrate-engine checkpoint \
+        --path imported.sh --message 'fix: check the whole candidate'
+    [ "$(git rev-parse HEAD)" = "$red" ] || fail 'checkpoint committed on an unchecked tip'
+    expect 2 'comments:target.sh: 1 (best 0)' /usr/bin/bash .substrate/push-gate.sh
+    git -c core.hooksPath=/dev/null commit -qam 'fix: push unrelated change'
+    push_event "$red" "$(git rev-parse HEAD)"
+    expect 1 'comments:target.sh: 1 (best 0)' ci push substrate-engine gate
+)
+
+context_debt() (
+    local mode="$1" base tip
+    fixture "$T/context-debt-$mode" 1.0.0 intent
+    printf '# The cache keeps the last response for each tenant.\n# Entries expire after the configured window elapses.\n# The window comes from the deploy settings file.\nprintf "x\\n"\n' > target.sh
+    jq '.metrics["comments:target.sh"] = 0 | .direction["comments:target.sh"] = "lo"' substrate-baseline.json > "$T/baseline"
+    mv "$T/baseline" substrate-baseline.json
+    git add -A
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed a file-top comment block'
+    base=$(git rev-parse HEAD)
+    git update-ref refs/remotes/origin/main "$base"
+    { printf 'set -eu\n'; git show HEAD:target.sh; } > target.sh
+    expect 0 'findings on unchanged text in comments:target.sh; the next checkpoint records them' \
+        env SUBSTRATE_METRICS_OUT="$T/context-metrics" substrate-engine gate
+    jq -es 'any(.[]; .name == "comments:target.sh" and .value == 1 and .dir == "lo")' "$T/context-metrics" >/dev/null \
+        || fail 'the gate did not emit the plain contextual comment count'
+    expect 0 'findings on unchanged text in comments:target.sh; the next checkpoint records them' /usr/bin/bash .substrate/push-gate.sh
+    git add target.sh
+    expect 2 'Findings on unchanged text are recorded by substrate checkpoint or substrate baseline' substrate-engine hook changed-files-scan --index
+    case "$mode" in
+        bare)
+            git -c core.hooksPath=/dev/null commit -qm 'fix: bypass the checkpoint'
+            push_event "$base" "$(git rev-parse HEAD)"
+            expect 1 'Findings on unchanged text are recorded by substrate checkpoint or substrate baseline' ci push substrate-engine gate
+            ;;
+        checkpoint)
+            expect 0 'checkpoint complete:' checkpoint --path target.sh
+            ;;
+        baseline)
+            expect 0 'baseline tightened' "$KIT_ROOT/bin/substrate" baseline
+            git add substrate-baseline.json
+            git commit -qm 'fix: record the contextual comment count'
+            ;;
+    esac
+    if [ "$mode" != bare ]; then
+        tip=$(git rev-parse HEAD)
+        git show HEAD:substrate-baseline.json | jq -e '.metrics["comments:target.sh"] == 1' >/dev/null \
+            || fail 'the contextual finding was not recorded'
+        push_event "$base" "$tip"
+        expect 0 'gate: all checks passed' ci push substrate-engine gate
+        printf 'printf "next\\n"\n' > imported.sh
+        expect 0 'checkpoint complete:' checkpoint --path imported.sh
+        push_event "$tip" "$(git rev-parse HEAD)"
+        expect 0 'gate: all checks passed' ci push substrate-engine gate
+    fi
+)
+
+zero_ceiling_read_note() (
+    fixture "$T/zero-ceiling"
+    printf 'printf "first\\n"\n# Driver retries use exponential backoff.\nprintf "second\\n"\n' > y.sh
+    jq '.metrics["comments:y.sh"] = 0 | .direction["comments:y.sh"] = "lo"' substrate-baseline.json > "$T/baseline"
+    mv "$T/baseline" substrate-baseline.json
+    git add -A
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed a zero ceiling under directives'
+    git update-ref refs/remotes/origin/main HEAD
+    local reason='Keep this reviewed comment without treating it as the house style'
+    expect 0 'baseline tightened' "$KIT_ROOT/bin/substrate" baseline --accept-regression=comments:y.sh --reason "$reason"
+    jq -e --arg reason "$reason" '.metrics["comments:y.sh"] == 1 and .accepted["comments:y.sh"].reason == $reason' \
+        substrate-baseline.json >/dev/null || fail 'the reviewed zero ceiling did not move'
+    env KIT_ROOT="$KIT_ROOT" bun -e '
+        const kit = process.env.KIT_ROOT;
+        const { bootProbe } = await import(`${kit}/test/lib/pi-probe.ts`);
+        const root = process.cwd();
+        const file = `${root}/y.sh`;
+        const claude = Bun.spawnSync(["substrate-engine", "hook", "read-note"], {
+            stdin: new TextEncoder().encode(JSON.stringify({ cwd: root, session_id: "zero-ceiling-claude",
+                tool_name: "Read", hook_event_name: "PostToolUse", tool_input: { file_path: file } })),
+            stdout: "pipe", stderr: "pipe" });
+        const note = JSON.parse(claude.stdout.toString()).hookSpecificOutput.additionalContext;
+        const probe = await bootProbe(`${kit}/core/omp/substrate-quality.ts`);
+        const ctx = probe.context(root, { hasUI: false, approve: false }, "zero-ceiling-omp");
+        const result = await probe.runTool({ toolName: "read", input: { path: "y.sh" }, isError: false,
+            content: [{ type: "text", text: await Bun.file(file).text() }], toolCallId: "first" }, ctx);
+        if (!note.includes("1 grandfathered comment(s)") || result?.content?.[1]?.text !== `\n[substrate comment debt]\n${note}`) {
+            throw new Error(`Claude and omp did not show the same recorded-debt note: ${note} / ${JSON.stringify(result)}`);
+        }
+    '
+)
+
+encoded_checkout() (
+    fixture "$T/encoded-source"
+    local base tip
+    jq '.unscanned += [".gitattributes"]' substrate.json > "$T/config"
+    mv "$T/config" substrate.json
+    git commit -qam 'chore: exempt version control metadata'
+    base=$(git rev-parse HEAD)
+    printf '\nThe report keeps %s under the label.\n' "$artifact" >> guide.md
+    git -c core.hooksPath=/dev/null commit -qam 'docs: add another citation'
+    printf 'guide.md working-tree-encoding=UTF-16LE\n' > .gitattributes
+    git add .gitattributes
+    git -c core.hooksPath=/dev/null commit -qm 'chore: declare the working-copy encoding'
+    tip=$(git rev-parse HEAD)
+    git clone -q "$T/encoded-source" "$T/encoded-checkout"
+    cd "$T/encoded-checkout"
+    push_event "$base" "$tip"
+    expect 1 'guide.md:3: prose/artifacts: chat-citation:' ci push substrate-engine gate
+    pr_event "$base" "$tip"
+    expect 1 'guide.md:3: prose/artifacts: chat-citation:' ci pull_request substrate-engine gate
+)
+
+lfs_formats() (
+    fixture "$T/lfs-formats"
+    export GIT_CONFIG_GLOBAL="$T/lfs-config"
+    git lfs install --skip-repo >/dev/null
+    local base tip
+    local mode="${1:-default}"
+    jq '.unscanned += [".gitattributes"]' substrate.json > "$T/config"
+    mv "$T/config" substrate.json
+    git commit -qam 'chore: exempt version control metadata'
+    base=$(git rev-parse HEAD)
+    printf 'source.sh filter=lfs diff=lfs merge=lfs -text\n' > .gitattributes
+    git add .gitattributes
+    git add --renormalize source.sh
+    if [ "$mode" = default ]; then
+        expect 2 'source.sh: a scanned file cannot become a Git LFS pointer' substrate-engine hook changed-files-scan --index
+        jq '.unscanned += ["source.sh"]' substrate.json > "$T/config"
+        mv "$T/config" substrate.json
+        git add substrate.json
+        expect 2 'source.sh: a scanned file cannot become a Git LFS pointer' substrate-engine hook changed-files-scan --index
+        git restore --staged --worktree substrate.json
+    fi
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed already tracked LFS path'
+    tip=$(git rev-parse HEAD)
+    if [ "$mode" = default ]; then
+        push_event "$base" "$tip"
+        expect 1 'source.sh: a scanned file cannot become a Git LFS pointer' ci push substrate-engine gate
+        pr_event "$base" "$tip"
+        expect 1 'source.sh: a scanned file cannot become a Git LFS pointer' ci pull_request substrate-engine gate
+    fi
+    git update-ref refs/remotes/origin/main "$tip"
+    if [ "$mode" != missing ]; then
+        expect 0 'gate: all checks passed' substrate-engine gate
+    fi
+    rm -rf .git/lfs/objects
+    if [ "$mode" != missing ]; then
+        printf 'printf "changed code\\n"\n' >> source.sh
+        expect 1 'source.sh: its previous version is a Git LFS object that is not available here' substrate-engine gate
+        printf '# Retry the fixture after the deploy.\n' >> source.sh
+        expect 1 'comments:source.sh: 2 (best 1)' substrate-engine gate
+    fi
+    git show "$tip:source.sh" > source.sh
+    git lfs pointer --check --file=source.sh
+    printf 'printf "owned\\n"\n' > target.sh
+    printf 'printf "unowned\\n"\n' > imported.sh
+    expect 0 'checkpoint complete:' checkpoint --path target.sh
+    git show HEAD:substrate-baseline.json | jq -e '.metrics["comments:source.sh"] == 1' >/dev/null \
+        || fail 'the missing LFS object pruned its existing ceiling'
+    [ "$(git diff --name-only)" = imported.sh ] || fail 'the LFS checkpoint did not leave the unrelated edit'
+)
+
+lfs_unscanned() (
+    fixture "$T/lfs-unscanned"
+    export GIT_CONFIG_GLOBAL="$T/lfs-config"
+    git lfs install --skip-repo >/dev/null
+    jq '.unscanned += [".gitattributes", "source.sh"]' substrate.json > "$T/config"
+    mv "$T/config" substrate.json
+    git commit -qam 'chore: review the unscanned path'
+    local base
+    base=$(git rev-parse HEAD)
+    printf 'source.sh filter=lfs diff=lfs merge=lfs -text\n' > .gitattributes
+    jq '.unscanned -= ["source.sh"]' substrate.json > "$T/config"
+    mv "$T/config" substrate.json
+    git add .gitattributes substrate.json
+    git add --renormalize source.sh
+    expect 0 '' substrate-engine hook changed-files-scan --index
+    git commit -qm 'chore: move the unscanned file to LFS'
+    push_event "$base" "$(git rev-parse HEAD)"
+    expect 0 'gate: all checks passed' ci push substrate-engine gate
+)
+
+unrelated_history() (
+    fixture "$T/orphan"
+    local base head
+    base=$(git rev-parse HEAD)
+    head=$(git commit-tree "$base^{tree}" -m 'chore: seed unrelated root')
+    git update-ref refs/remotes/origin/main "$base"
+    git switch -q --detach "$head"
+    pr_event "$base" "$head"
+    expect 2 'cannot find a common ancestor with the pull request target' ci pull_request substrate-engine gate
+    push_event "$zeros" "$head" refs/heads/rewrite
+    expect 2 'cannot find a common ancestor with origin/main' ci push substrate-engine gate
+)
+
+comparison_receipts() (
+    fixture "$T/revision-receipts" 1.0.0 intent
+    local switch strict tree
+    printf 'printf "first\\n"\n# Driver retries use exponential backoff.\nprintf "second\\n"\n' > y.sh
+    git add y.sh
+    git commit -qm 'chore: seed comment text under intent'
+    jq '.comment.policy = "directives"' substrate.json > "$T/config"
+    mv "$T/config" substrate.json
+    expect 0 'gate: all checks passed' "$KIT_ROOT/bin/substrate" baseline
+    git commit -qam 'chore: adopt the reviewed comment policy'
+    switch=$(git rev-parse HEAD)
+    tree=$(git rev-parse "$switch^{tree}")
+    strict=$(git commit-tree "$tree" -p "$switch" -m 'chore: preserve the switch tree')
+    expect 0 'gate: all checks passed' env SUBSTRATE_DEPENDENCY_BASE="$switch" substrate-engine gate
+    expect 0 '"reusable":true' env SUBSTRATE_DEPENDENCY_BASE="$switch" substrate-engine receipt write push "$switch" git
+    expect 0 '' env SUBSTRATE_DEPENDENCY_BASE="$switch" substrate-engine receipt matches
+    expect 1 '' env SUBSTRATE_DEPENDENCY_BASE="$strict" substrate-engine receipt matches
+    expect 0 'gate: all checks passed' env SUBSTRATE_DEPENDENCY_BASE="$strict" substrate-engine gate
+)
+
+source "$KIT_ROOT/test/lib/slop-gate-ceilings.sh"
+
+red_tip
+context_debt checkpoint
+context_debt bare
+context_debt baseline
+for vcs in git jj; do
+    for mode in recorded forgotten; do
+        policy_switch intent directives "$vcs" "$mode"
+        policy_switch directives intent "$vcs" "$mode"
+    done
+done
+unchecked_switch_history merge
+unchecked_switch_history flip
+loosening_stack scope full
+loosening_stack policy scoped
+loosening_stack disabled full
+loosening_stack scope full 0
+lfs_transitions
+lfs_plain_clone
+lfs_jj_plain
+lfs_untracked_push
+first_committed_baseline
+comparison_receipts
+zero_ceiling_read_note
+encoded_checkout
+lfs_formats
+lfs_unscanned
+unrelated_history
 shallow_push
 symlinks
 ratchet

@@ -2,6 +2,11 @@ dependency_empty_tree() {
     git hash-object -t tree --stdin </dev/null
 }
 
+dependency_require_common_base() {
+    git merge-base HEAD "$1" >/dev/null 2>&1 \
+        || die_infra "cannot find a common ancestor with $1; set actions/checkout fetch-depth: 0"
+}
+
 dependency_ci_base() {
     local base branch ref shallow rc event="${GITHUB_EVENT_PATH:-}"
     [ -n "$event" ] || die_infra "cannot read the dependency comparison base: missing CI event path"
@@ -9,6 +14,7 @@ dependency_ci_base() {
         pull_request|pull_request_target)
             base=$(jq -er '.pull_request.base.sha | strings | select(test("^([a-f0-9]{40}|[a-f0-9]{64})$"))' "$event") \
                 || die_infra "cannot read the dependency comparison base from the pull request event"
+            dependency_require_common_base "$base"
             printf '%s\n' "$base"
             return ;;
         push)
@@ -16,6 +22,12 @@ dependency_ci_base() {
                 || die_infra "cannot read the dependency comparison base from the push event" ;;
     esac
     if [[ "$base" =~ ^0+$ ]]; then
+        branch=$(jq -er '.repository.default_branch | strings | select(length > 0)' "$event") \
+            || die_infra "push event is missing repository.default_branch"
+        ref=$(jq -er '.ref | strings | select(length > 0)' "$event") || die_infra "push event is missing ref"
+        if [ "$ref" != "refs/heads/$branch" ]; then
+            dependency_require_common_base "refs/remotes/origin/$branch"
+        fi
         dependency_empty_tree
         return
     fi
@@ -43,6 +55,7 @@ dependency_ci_base() {
     if [ "$ref" = "refs/heads/$branch" ]; then
         die_infra "the rewritten push to the default branch $ref has no comparable previous tip ($base)"
     fi
+    dependency_require_common_base "refs/remotes/origin/$branch"
     dependency_empty_tree
 }
 

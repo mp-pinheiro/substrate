@@ -36,6 +36,9 @@ type sgMatch struct {
 			} `json:"DECL"`
 			Joined        *struct{} `json:"JOINED"`
 			DynamicImport *struct{} `json:"DYNAMIC_IMPORT"`
+			Namespace     struct {
+				Text string `json:"text"`
+			} `json:"NAMESPACE"`
 			Literal struct {
 				Range struct {
 					Bytes sgOffsets `json:"byteOffset"`
@@ -45,18 +48,26 @@ type sgMatch struct {
 	} `json:"metaVariables"`
 }
 
-func astSourceTokens(lines []string, matches []sgMatch) []sourceToken {
+func astSourceTokens(lines []string, lang string, matches []sgMatch) []sourceToken {
 	tokens := make([]sourceToken, 0, len(matches))
+	lua := strings.EqualFold(lang, "lua")
 	for _, match := range matches {
+		start, end := match.Range.Bytes.Start, match.Range.Bytes.End
+		if lua && luaCommentBlock(match.Text)[0] == "" {
+			if newline := strings.IndexByte(match.Text, '\n'); newline >= 0 {
+				end = start + newline
+			}
+		}
 		tokens = append(tokens, sourceToken{
-			first: match.Range.Bytes.Start, last: match.Range.Bytes.End,
+			first: start, last: end,
 			pythonDoc: match.Rule == "doc", joined: match.Meta.Single.Joined != nil, decl: match.Meta.Single.Decl.Text,
 			bareString: match.Rule == bareStringRuleID, literal: match.Meta.Single.Literal.Range.Bytes,
 			dynamicImport: match.Meta.Single.DynamicImport != nil,
+			inStatement: match.Rule == statementCommentRuleID, luaDoc: match.Rule == luaDocRuleID,
+			closesNamespace: match.Rule == namespaceRuleID, namespace: match.Meta.Single.Namespace.Text,
 		})
 	}
-	orderSourceTokens(lines, tokens)
-	return tokens
+	return orderSourceTokens(lines, tokens)
 }
 
 func canonicalExt(lang string) string {
@@ -361,10 +372,22 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, c
 			rule += pythonStringRules
 		case "javascript", "js", "jsx", "typescript", "ts", "tsx":
 			rule = prefix + javascriptCommentRule
-			if normalized == "typescript" || normalized == "ts" || normalized == "tsx" {
+			typescript := normalized == "typescript" || normalized == "ts" || normalized == "tsx"
+			if typescript {
 				rule += typescriptImportGuard
 			}
 			rule += "    - {kind: comment}\n---\nid: " + bareStringRuleID + "\nlanguage: " + lang + javascriptStringRule
+			rule += jsStatementCommentRule(lang, typescript)
+		case "go", "golang":
+			rule += statementCommentRule(lang, goStatementParents)
+		case "c":
+			rule += statementCommentRule(lang, cStatementParents)
+		case "cc", "c++", "cpp", "cxx":
+			rule += statementCommentRule(lang, cStatementParents) + namespaceCloseRule(lang)
+		case "lua":
+			if s.cfg.Directives() && s.cfg.DocCommentsAllowed() {
+				rule += luaDocRule(lang)
+			}
 		}
 	}
 	if checkSyntax {
@@ -572,18 +595,25 @@ utils:
     has: {kind: string}
   prologue-body:
     inside:
-      any:
-        - kind: program
-        - kind: statement_block
-          inside:
-            field: body
-            any:
-              - {kind: function_declaration}
-              - {kind: function_expression}
-              - {kind: generator_function_declaration}
-              - {kind: generator_function}
-              - {kind: method_definition}
-              - {kind: arrow_function}
+      kind: statement_block
+      inside:
+        field: body
+        any:
+          - {kind: function_declaration}
+          - {kind: function_expression}
+          - {kind: generator_function_declaration}
+          - {kind: generator_function}
+          - {kind: method_definition}
+          - {kind: arrow_function}
+  recognized-directive:
+    any:
+      - has: {kind: string, regex: '^("use (strict|server|memo|forget|no memo|no forget|cache(: (private|remote))?)"|''use (strict|server|memo|forget|no memo|no forget|cache(: (private|remote))?)'')$'}
+      - all:
+          - inside: {kind: program}
+          - has: {kind: string, regex: '^("use (client|node)"|''use (client|node)'')$'}
+      - all:
+          - matches: prologue-body
+          - has: {kind: string, regex: '^("use asm"|''use asm'')$'}
 rule:
   kind: expression_statement
   has:
@@ -596,7 +626,8 @@ rule:
   not:
     all:
       - matches: prologue-string
-      - matches: prologue-body
+      - any: [{inside: {kind: program}}, {matches: prologue-body}]
+      - matches: recognized-directive
       - not:
           follows:
             stopBy: end

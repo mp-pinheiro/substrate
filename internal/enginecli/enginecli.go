@@ -25,6 +25,15 @@ func Run(args []string, version string) int {
 		fmt.Fprintf(os.Stderr, "usage: substrate-engine <command> [args]\n")
 		return 2
 	}
+	if args[0] == "hook" && len(args) >= 2 && hook.IsBashPolicyHook(args[1]) {
+		if code, stop := engineselect.MaybeWithModernSessionPin(args, version); stop {
+			return code
+		}
+		hook.EngineVersion = version
+		return hook.DispatchWithLegacyBash(context.Background(), args[1], args[2:], os.Stdin, func(payload []byte) (int, bool) {
+			return engineselect.MaybeWithHookStdin(args, version, payload)
+		})
+	}
 	if code, stop := engineselect.Maybe(args, version); stop {
 		return code
 	}
@@ -143,7 +152,7 @@ func Run(args []string, version string) int {
 		}
 		return rc
 	case "capabilities":
-		caps := []string{"advisory", "author-policy", "baseline", "capabilities", "checkpoint", "comments", "gate", "gitleaks-deep-key", "hook", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version", "workspace"}
+		caps := []string{"advisory", "author-policy", "baseline", "capabilities", "checkpoint", "comments", "gate", "gitleaks-deep-key", "hook", "hook.bash-policy", "maintenance", "maintenance.external-phases", "markers", "pin", "receipt", "restructure", "version", "workspace"}
 		sort.Strings(caps)
 		for _, c := range caps {
 			if _, err := fmt.Fprintf(os.Stdout, "%s\n", c); err != nil {

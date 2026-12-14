@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { bootProbe } from "./pi-probe";
 
-const [extension, live, legacy, mapRepo] = process.argv.slice(2);
+const [extension, live, legacy, mapRepo, unscannedRepo, disabledRepo] = process.argv.slice(2);
 const probe = await bootProbe(extension);
 const original = { type: "text", text: readFileSync(join(live, "src", "debt.sh"), "utf8") };
 const input = { path: "debt.sh:1-3" };
@@ -73,17 +74,37 @@ await showRuntime.handler("", liveContext);
 const configPath = join(live, "substrate.json");
 const savedConfig = readFileSync(configPath, "utf8");
 const versionPath = join(live, ".substrate", "VERSION");
-function claudeReadNote(session: string, root = live): string {
+function claudeReadNote(session: string, root = live, filePath = join(root, "src", "debt.sh"), cwd = root): string {
 	const result = Bun.spawnSync(["substrate-engine", "hook", "read-note"], {
-		cwd: root, stdout: "pipe", stderr: "pipe",
+		cwd, stdout: "pipe", stderr: "pipe",
 		stdin: new TextEncoder().encode(JSON.stringify({
-			cwd: root, session_id: session, tool_name: "Read", hook_event_name: "PostToolUse",
-			tool_input: { file_path: join(root, "src", "debt.sh") },
+			cwd, session_id: session, tool_name: "Read", hook_event_name: "PostToolUse",
+			tool_input: { file_path: filePath },
 		})),
 	});
 	const stdout = new TextDecoder().decode(result.stdout);
 	return stdout ? JSON.parse(stdout).hookSpecificOutput.additionalContext : "";
 }
+
+const absoluteDebt = join(live, "src", "debt.sh");
+const outside = dirname(live);
+const aliases = [`~/../${basename(live)}/src/debt.sh`, `@${absoluteDebt}`, pathToFileURL(absoluteDebt).href, `:${absoluteDebt}`];
+for (const [index, alias] of aliases.entries()) {
+	const claude = claudeReadNote(`aliased-read-claude-${index}`, live, alias, outside);
+	const context = probe.context(outside, approval, `aliased-read-omp-${index}`);
+	const omp = await probe.runTool({ ...readEvent, toolCallId: alias, input: { path: alias } }, context) as typeof first;
+	assert(claude.includes("2 grandfathered comment(s)") && omp?.content?.[0].text === original.text &&
+		omp?.content?.[1]?.text === `\n[substrate comment debt]\n${claude}`, `read note differs for ${alias}: ${claude} / ${JSON.stringify(omp)}`);
+}
+const metaRead = await probe.runTool({
+	...readEvent,
+	toolCallId: "source-metadata",
+	input: { path: "src/debt.sh" },
+	details: { meta: { source: { type: "path", value: absoluteDebt } } },
+}, probe.context(outside, approval, "source-metadata-omp")) as typeof first;
+assert(metaRead?.content?.[1]?.text === `\n[substrate comment debt]\n${claudeReadNote("source-metadata-claude")}`,
+	"omp did not use the filesystem path reported by the read result");
+
 try {
 	const config = JSON.parse(savedConfig);
 	delete config.comment;
@@ -125,5 +146,81 @@ const repairRead = await probe.runTool({ ...readEvent, toolCallId: "repair-map-r
 assert(repairNote.includes("grandfathered comment finding(s)") &&
 	repairRead?.content?.[1]?.text === `\n[substrate comment debt]\n${repairNote}`,
 	"the read note did not describe the candidate policy when the committed language map was invalid");
+
+for (const [name, repo] of [["unscanned", unscannedRepo], ["disabled", disabledRepo]]) {
+	const ceiling = JSON.parse(readFileSync(join(repo, "substrate-baseline.json"), "utf8")).metrics["comments:src/debt.sh"];
+	assert(ceiling === 2, `${name} fixture lost its recorded ceiling`);
+	const claude = claudeReadNote(`exempt-${name}-claude`, repo);
+	const ctx = probe.context(join(repo, "src"), approval, `exempt-${name}-omp`);
+	const omp = await probe.runTool({ ...readEvent, toolCallId: name }, ctx);
+	assert(claude === "" && omp === null, `${name}: read reported debt on an exempted file: ${claude} / ${JSON.stringify(omp)}`);
+	writeFileSync(configPath, readFileSync(join(repo, "substrate.json")));
+	try {
+		const stillScanned = claudeReadNote(`uncommitted-${name}-claude`);
+		const liveCtx = probe.context(join(live, "src"), approval, `uncommitted-${name}-omp`);
+		const observed = await probe.runTool({ ...readEvent, toolCallId: name }, liveCtx) as typeof first;
+		assert(stillScanned.includes("2 grandfathered comment(s)") &&
+			observed?.content?.[1]?.text === `\n[substrate comment debt]\n${stillScanned}`,
+			`${name}: a working-only exemption changed the read note`);
+	} finally {
+		writeFileSync(configPath, savedConfig);
+	}
+}
+
+const legacyVersion = join(legacy, ".substrate", "VERSION");
+const savedLegacyVersion = readFileSync(legacyVersion, "utf8");
+const { spawnSync, spawn } = Bun;
+function git(...args: string[]): string {
+	const result = spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.net", ...args],
+		{ cwd: legacy, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	assert(result.exitCode === 0, `Git fixture: ${new TextDecoder().decode(result.stderr)}`);
+	return new TextDecoder().decode(result.stdout).trim();
+}
+const oldTip = git("rev-parse", "HEAD");
+writeFileSync(legacyVersion, "1.0.0\n");
+git("add", ".substrate/VERSION");
+const modernTip = git("commit-tree", git("write-tree"), "-p", oldTip, "-m", "chore: fixture kit upgrade");
+writeFileSync(legacyVersion, "0.4.6\n");
+let vcsProbes = 0;
+let blockingVcs = 0;
+function vcs(command: unknown) {
+	return Array.isArray(command) && (basename(command[0]) === "git" || basename(command[0]) === "jj");
+}
+Bun.spawn = ((...args: unknown[]) => {
+	if (vcs(args[0])) vcsProbes++;
+	return Reflect.apply(spawn, Bun, args);
+}) as typeof Bun.spawn;
+Bun.spawnSync = ((...args: unknown[]) => {
+	if (vcs(args[0])) blockingVcs++;
+	return Reflect.apply(spawnSync, Bun, args);
+}) as typeof Bun.spawnSync;
+async function cacheProbe(label: string, modern: boolean) {
+	const context = probe.context(join(legacy, "src"), approval, `cache-omp-${label}`);
+	const expected = claudeReadNote(`cache-claude-${label}`, legacy);
+	const actual = await probe.runTool({ ...readEvent, toolCallId: label }, context) as typeof first;
+	assert(modern ? expected.includes("2 grandfathered") && actual?.content?.[1]?.text === `\n[substrate comment debt]\n${expected}`
+		: expected === "" && actual === null, `the kit cache changed the read decision or text for ${label}`);
+}
+try {
+	await cacheProbe("legacy-cold", false);
+	await cacheProbe("legacy-warm", false);
+	const write = await probe.callAll("tool_call", {
+		toolName: "write", toolCallId: "legacy-warm-write", input: { path: "src/clean.sh", content: "#" + " Retry once.\n" },
+	}, probe.context(legacy));
+	assert(!write.length && vcsProbes === 1 && blockingVcs === 0, `legacy read/write probes: ${vcsProbes} async, ${blockingVcs} synchronous`);
+	git("update-ref", "HEAD", modernTip, oldTip);
+	await cacheProbe("new-committed-major", true);
+	assert((vcsProbes as number) === 2 && blockingVcs === 0, "changing HEAD did not invalidate the kit cache");
+	git("update-ref", "HEAD", oldTip, modernTip);
+	await cacheProbe("restored-committed-major", false);
+	writeFileSync(legacyVersion, "1.0.0\n");
+	await cacheProbe("new-working-major", true);
+} finally {
+	Bun.spawn = spawn;
+	Bun.spawnSync = spawnSync;
+	git("update-ref", "HEAD", oldTip);
+	writeFileSync(legacyVersion, savedLegacyVersion);
+	git("add", ".substrate/VERSION");
+}
 
 console.log(JSON.stringify({ first: first.content[1].text, child: child?.content?.[1]?.text, second, legacy: legacyRead }));

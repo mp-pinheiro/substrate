@@ -44,8 +44,11 @@ func askListedPath(path string) Decision {
 	return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", path)
 }
 
-func guardWholeCommand(in Input, cfg *config.Config, vcsGuard func(vcsInvocation) Decision) Decision {
-	analysis := judgeShell(in, cfg, vcsGuard)
+func guardWholeCommand(in Input, cfg *config.Config) Decision {
+	return wholeCommandDecision(in, cfg, judgeShell(in, cfg))
+}
+
+func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decision {
 	var findings []*finding
 	if analysis != nil {
 		if analysis.vcsDecision.Level == LevelBlock {
@@ -56,7 +59,7 @@ func guardWholeCommand(in Input, cfg *config.Config, vcsGuard func(vcsInvocation
 		if hasDirectCommit(in.Command, in.RepoRoot) {
 			return directCommitDecision()
 		}
-		opaque := (&judge{cfg: cfg, repoRoot: in.RepoRoot}).opaque(in.Command)
+		opaque := opaque(in.Command, cfg)
 		if opaque != nil && opaque.level == LevelBlock {
 			return block("BLOCKED: Bash command names governed path %s (%s) and its syntax cannot be analyzed\n", opaque.path, opaque.label)
 		}

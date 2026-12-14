@@ -140,7 +140,11 @@ for mode in user project; do
             expect 0 '' claude "$mode" PreToolUse Bash protect-command "$main" "$outside_commit"
             expect 2 'workspace-only.txt' claude "$mode" PreToolUse Bash protect-command "$green" 'rm workspace-only.txt'
             expect 2 'workspace-only.txt' claude "$mode" PreToolUse Write protect-paths "$green" '' workspace-only.txt
-            expect 2 'push blocked' claude "$mode" PreToolUse Bash gate-before-push "$green" 'git push origin green'
+            if [ "$kind" = jj ]; then
+                expect 2 'push blocked' claude "$mode" PreToolUse Bash gate-before-push "$green" 'jj git push --bookmark green'
+            else
+                expect 2 'push blocked' claude "$mode" PreToolUse Bash gate-before-push "$green" 'git push origin green'
+            fi
             if [ "$mode" = project ]; then
                 expect 0 '' claude user PreToolUse Bash protect-command "$green" 'rm workspace-only.txt'
                 [ -z "$output" ] || fail 'user launcher did not yield to the active project hook'

@@ -94,10 +94,6 @@ func (s FileScan) markerKey(i int) string {
 		}
 		parts.WriteString(unit.Identity)
 	}
-	for _, unit := range s.Units[within.start:within.end] {
-		parts.WriteByte(0)
-		parts.WriteString(unit.Identity)
-	}
 	return parts.String()
 }
 

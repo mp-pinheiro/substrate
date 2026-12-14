@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
-	"sort"
-	"strconv"
-	"strings"
+	"reflect"
+	"slices"
 	"sync"
 
-	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/logx"
@@ -22,25 +21,41 @@ const proseCheck = "11-prose.sh"
 type gateBaseKey struct{}
 
 type slopGateInputs struct {
-	base          Base
-	kitMajor      int
-	cfg           *config.Config
-	lm            *config.LangMap
-	baseline      *config.Baseline
-	hasBaseline   bool
-	adoptBaseline bool
-	acceptAll     bool
-	acceptKeys    map[string]bool
-	policy        SlopPolicy
-	metricRules   [slop.KindMarkdown + 1]map[string]slopMetricRule
-	baseCapsOnce  sync.Once
-	baseCaps      *config.Baseline
-	baseCapsErr   error
-	once          sync.Once
-	renameOnce    sync.Once
-	renames       map[string]string
-	renameErr     error
-	err           error
+	base           Base
+	candidate      Base
+	snapshot       slopTree
+	kitMajor       int
+	cfg            *config.Config
+	lm             *config.LangMap
+	baseline       *config.Baseline
+	hasBaseline    bool
+	ownConfig      *config.Config
+	ownMap         *config.LangMap
+	samePolicies   bool
+	baseHasConfig  bool
+	trustBase      bool
+	writeBaseline  bool
+	adoptBaseline  bool
+	acceptAll      bool
+	acceptKeys     map[string]bool
+	policy         SlopPolicy
+	metricRules    [slop.KindMarkdown + 1]map[string]slopMetricRule
+	baseCapsOnce   sync.Once
+	baseCaps       *config.Baseline
+	baseCapsErr    error
+	parent         *slopReference
+	tracking       *slopReference
+	once           sync.Once
+	renameOnce     sync.Once
+	lfsChangesOnce sync.Once
+	lfsChangesErr  error
+	lfsHead        Base
+	lfsPaths       map[string]lfsPathState
+	renames        map[string]string
+	renameErr      error
+	lfsOnce        sync.Once
+	lfsDirs        []string
+	err            error
 }
 
 func (in *slopGateInputs) load(ctx context.Context, subDir string) error {
@@ -53,35 +68,118 @@ func (in *slopGateInputs) read(ctx context.Context, subDir string) error {
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
-	cand, err := config.LoadConfig(paths.ConfigPath)
+	read := func(path, rel string) ([]byte, bool, error) {
+		if in.candidate.Tree != "" {
+			return in.candidate.ReadFile(ctx, rel)
+		}
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("read %s: %w", rel, err)
+		}
+		return data, true, nil
+	}
+	configData, present, err := read(paths.ConfigPath, "substrate.json")
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
-	data, err := os.ReadFile(paths.LangMapPath)
+	if !present {
+		return fmt.Errorf("load gate inputs: substrate.json is missing")
+	}
+	cand, err := config.ParseConfig(paths.ConfigPath, configData)
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
-	lm, err := config.ParseLangMap(paths.LangMapPath, data, in.kitMajor)
+	langData, present, err := read(paths.LangMapPath, ".substrate/langmap.json")
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
+	if !present {
+		return fmt.Errorf("load gate inputs: .substrate/langmap.json is missing")
+	}
+	lm, err := config.ParseLangMap(paths.LangMapPath, langData, in.kitMajor)
+	if err != nil {
+		return fmt.Errorf("load gate inputs: %w", err)
+	}
+	in.ownConfig, in.ownMap = cand, lm
 	in.policy, err = LoadSlopPolicy(func(rel string) ([]byte, bool, error) {
-		return in.base.ReadFile(ctx, rel)
+		before, found, err := in.base.ReadFile(ctx, rel)
+		if rel == "substrate.json" {
+			in.baseHasConfig = found
+		}
+		return before, found, err
 	}, cand, lm, in.kitMajor)
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
+	in.samePolicies = sameSlopSettings(in.policy.previous, in.policy.priorMap, cand, lm)
 	in.cfg, in.lm = in.policy.Config, in.policy.LangMap
 	if in.policy.Warning != nil {
 		logx.Err().Warnf("%v", in.policy.Warning)
 	}
-	in.baseline, err = config.LoadBaseline(paths.BaselinePath)
+	data, present, err := read(paths.BaselinePath, "substrate-baseline.json")
 	if err != nil {
 		return fmt.Errorf("load gate inputs: %w", err)
 	}
-	_, statErr := os.Stat(paths.BaselinePath)
-	in.hasBaseline = statErr == nil
-	return nil
+	in.hasBaseline = present
+	if present {
+		in.baseline, err = config.ParseBaseline(paths.BaselinePath, data)
+		if err != nil {
+			return fmt.Errorf("load gate inputs: %w", err)
+		}
+	}
+	if in.writeBaseline {
+		if err := in.loadRecordingBases(ctx, paths.RepoRoot); err != nil {
+			return err
+		}
+	}
+	if in.candidate.Tree != "" {
+		in.snapshot, err = readSlopTree(ctx, in.candidate)
+	}
+	return err
+}
+
+func sameSlopSettings(left *config.Config, leftMap *config.LangMap, right *config.Config, rightMap *config.LangMap) bool {
+	if !reflect.DeepEqual(leftMap, rightMap) {
+		return false
+	}
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.PolicyName() == right.PolicyName() &&
+		left.DocCommentsAllowed() == right.DocCommentsAllowed() &&
+		sameSlopValues(left.Comment.Block, right.Comment.Block) &&
+		sameSlopValues(left.CommentTags, right.CommentTags) &&
+		sameSlopValues(left.Comment.TaskFormats, right.Comment.TaskFormats) &&
+		left.Prose.Preset == right.Prose.Preset &&
+		sameSlopValues(left.Prose.Block, right.Prose.Block) &&
+		slices.Equal(left.Prose.Placeholders, right.Prose.Placeholders) &&
+		sameSlopValues(left.ProseInclude(), right.ProseInclude()) &&
+		sameSlopValues(left.Unscanned, right.Unscanned) &&
+		maps.EqualFunc(left.Scopes, right.Scopes, func(a, b config.Scope) bool {
+			return sameSlopValues(a.Profiles, b.Profiles)
+		}) &&
+		left.SlopCheckDisabled(commentsCheck) == right.SlopCheckDisabled(commentsCheck) &&
+		left.SlopCheckDisabled(proseCheck) == right.SlopCheckDisabled(proseCheck)
+}
+
+func sameSlopValues(a, b []string) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			return false
+		}
+	}
+	for _, v := range b {
+		if !slices.Contains(a, v) {
+			return false
+		}
+	}
+	return true
 }
 
 type SlopPolicy struct {
@@ -101,16 +199,17 @@ func LoadSlopPolicy(read func(string) ([]byte, bool, error), cand *config.Config
 	if err != nil {
 		return p, err
 	}
-	if present {
-		p.previous, err = config.ParseConfig("substrate.json", data)
-		if err == nil {
-			err = p.previous.PolicyErr()
-		}
-		if err != nil {
-			p.Config = cand.WithInvalidBase(err)
-			p.Warning, p.previous = p.Config.BasePolicyErr(), nil
-			return p, nil
-		}
+	if !present {
+		return p, nil
+	}
+	p.previous, err = config.ParseConfig("substrate.json", data)
+	if err == nil {
+		err = p.previous.PolicyErr()
+	}
+	if err != nil {
+		p.Config = cand.WithInvalidBase(err)
+		p.Warning, p.previous = p.Config.BasePolicyErr(), nil
+		return p, nil
 	}
 	data, present, err = read(".substrate/langmap.json")
 	if err != nil {
@@ -157,30 +256,35 @@ func (p SlopPolicy) ScansRenameSource(rel string, kind slop.Kind, data []byte) b
 	return ok && config.IsSourceMode(entry.Mode, true)
 }
 
-func (in *slopGateInputs) slopAllowance(ctx context.Context, key string, fromRename bool) (int, bool, error) {
+func (in *slopGateInputs) baseBaseline(ctx context.Context) (*config.Baseline, error) {
+	in.baseCapsOnce.Do(func() { in.baseCaps, in.baseCapsErr = readSlopBaseline(ctx, in.base) })
+	return in.baseCaps, in.baseCapsErr
+}
+
+func (in *slopGateInputs) slopAllowance(ctx context.Context, key, source string) (int, bool, string, error) {
 	baseline := in.baseline
-	_, present := baseline.Metrics[key]
-	if fromRename && !present {
-		in.baseCapsOnce.Do(func() {
-			data, found, err := in.base.ReadFile(ctx, "substrate-baseline.json")
-			if err == nil && found {
-				in.baseCaps, err = config.ParseBaseline("committed substrate-baseline.json", data)
+	if in.candidate.Tree != "" || source == "" || source == key ||
+		(!hasSlopCeiling(baseline, source) && hasSlopCeiling(baseline, key)) {
+		source = ""
+	} else {
+		key = source
+		if !hasSlopCeiling(baseline, key) {
+			var err error
+			baseline, err = in.baseBaseline(ctx)
+			if err != nil {
+				return 0, false, "", err
 			}
-			in.baseCapsErr = err
-		})
-		if in.baseCapsErr != nil {
-			return 0, false, in.baseCapsErr
-		}
-		if in.baseCaps != nil {
-			baseline = in.baseCaps
-			_, present = baseline.Metrics[key]
 		}
 	}
 	allowance, err := baseline.Allowance(key)
 	if err != nil {
-		return 0, false, fmt.Errorf("read grandfathered allowance: %w", err)
+		return 0, false, "", fmt.Errorf("read grandfathered allowance: %w", err)
 	}
-	return allowance, present, nil
+	return allowance, hasSlopCeiling(baseline, key), source, nil
+}
+
+func hasSlopCeiling(b *config.Baseline, key string) bool {
+	return b != nil && b.Metrics[key] != nil
 }
 
 func check11Prose(ctx context.Context, inventory []string, _ []byte, env map[string]string) (int, []MetricRecord, string, error) {
@@ -191,129 +295,19 @@ func checkScopedSlop(ctx context.Context, files []string, kind slop.Kind, env ma
 	root := env["REPO_ROOT"]
 	in, resolved := ctx.Value(gateBaseKey{}).(*slopGateInputs)
 	if !resolved {
-		base, err := ResolveBase(ctx, root)
+		var err error
+		in, err = resolveSlopGateInputs(ctx, root, kitver.Major(root))
 		if err != nil {
 			return 2, nil, err.Error(), nil
 		}
-		in = &slopGateInputs{base: base, kitMajor: kitver.Major(root)}
+		if in == nil {
+			return 0, nil, "", nil
+		}
 	}
 	if err := in.load(ctx, env["SUBSTRATE_DIR"]); err != nil {
 		return 2, nil, err.Error(), nil
 	}
-	cfg, lm, base := in.cfg, in.lm, in.base
-	if len(files) == 0 || kind == slop.KindMarkdown && len(cfg.ProseInclude()) == 0 {
-		return 0, nil, "", nil
-	}
-	var scanner *comments.Scanner
-	label, remedy := "prose", "rewrite the new findings (compared with %s) in plain language."
-	if kind == slop.KindSource {
-		scanner = slop.NewScanner(cfg)
-		label, remedy = "comment", "remove the new findings (compared with %s) or move the fact into names or structure."
-	}
-	prefix := "prose:"
-	if kind == slop.KindSource {
-		prefix = "comments:"
-	}
-	var findings []string
-	var metrics []MetricRecord
-	var rules map[string]slopMetricRule
-	for _, rel := range files {
-		if !couldScanSlopClaim(cfg, lm, rel, kind) {
-			continue
-		}
-		content, present, err := ReadWorktreeFile(root, rel)
-		if err != nil {
-			return 2, nil, err.Error(), nil
-		}
-		if !present {
-			continue
-		}
-		if slop.Classify(cfg, lm, rel, content) != kind {
-			continue
-		}
-		current, err := slop.Scan(ctx, scanner, cfg, lm, rel, kind, content)
-		if err != nil {
-			return 2, nil, err.Error(), nil
-		}
-		in.renameOnce.Do(func() {
-			includeUntracked := os.Getenv("SUBSTRATE_CHECKPOINT_CANDIDATE") == "1" || os.Getenv("SUBSTRATE_FILE_LIST") != ""
-			in.renames, in.renameErr = base.WorktreeRenames(ctx, includeUntracked)
-		})
-		if in.renameErr != nil {
-			return 2, nil, in.renameErr.Error(), nil
-		}
-		count := blockCount(current)
-		source := rel
-		var before []byte
-		var presentBefore bool
-		if renamed := in.renames[rel]; count != 0 || renamed != "" {
-			source, before, presentBefore, err = in.policy.BeforeFile(ctx, base, rel, renamed, kind)
-			if err != nil {
-				return 2, nil, err.Error(), nil
-			}
-		}
-		key := prefix + rel
-		baselineKey := prefix + source
-		followed := source != rel
-		allowance, hasAllowance, err := in.slopAllowance(ctx, baselineKey, followed)
-		if err != nil {
-			return 2, nil, err.Error(), nil
-		}
-		adopting := in.adoptBaseline && base.Tree != "" && !hasAllowance
-		if adopting || followed {
-			if rules == nil {
-				rules = make(map[string]slopMetricRule)
-			}
-			rule := slopMetricRule{adopting: adopting, allowance: allowance, hasAllowance: hasAllowance}
-			if followed {
-				rule.source = baselineKey
-			}
-			rules[key] = rule
-		}
-		if base.Tree == "" {
-			if in.hasBaseline && count > allowance && !in.acceptAll && !in.acceptKeys[key] {
-				for _, f := range current.Comments.Findings {
-					if f.Mode == config.ModeBlock {
-						findings = append(findings, f.String())
-					}
-				}
-				for _, f := range current.Prose.Findings {
-					if f.Mode == config.ModeBlock {
-						findings = append(findings, f.String())
-					}
-				}
-			}
-		} else if count != 0 {
-			var introduced slop.Introduction
-			if !presentBefore || !bytes.Equal(content, before) {
-				var prior slop.Result
-				if presentBefore {
-					prior, err = slop.Scan(ctx, scanner, cfg, lm, source, kind, before)
-					if err != nil {
-						return 2, nil, err.Error(), nil
-					}
-				}
-				introduced = slop.Introduced(current, prior)
-				findings = append(findings, introduced.Lines()...)
-			}
-			clamp := !adopting && (!base.localFallback || in.adoptBaseline)
-			if n := len(introduced.Comments) + len(introduced.Prose); clamp && count > allowance && n < count-allowance {
-				count = allowance + n
-			}
-		}
-		metrics = append(metrics, MetricRecord{Name: key, RawValue: strconv.AppendInt(nil, int64(count), 10), Dir: "lo"})
-	}
-	in.metricRules[kind] = rules
-	if len(findings) == 0 {
-		return 0, metrics, "", nil
-	}
-	sort.Strings(findings)
-	comparison := base.Description
-	if comparison == "" {
-		comparison = "the grandfathered allowance"
-	}
-	findings = append(findings, label+" gate: "+fmt.Sprintf(remedy, comparison))
-	return 1, metrics, strings.Join(findings, "\n"), nil
+	return in.scanSlopFiles(ctx, root, files, kind, true)
 }
 
 func blockCount(scan slop.Result) int {

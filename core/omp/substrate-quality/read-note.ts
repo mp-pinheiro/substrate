@@ -1,6 +1,7 @@
+import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { slopCheckoutRoot } from "./checkouts";
+import { ompOperand, slopCheckoutRoot } from "./checkouts";
 import { runCommand, toolPath } from "./policy";
 import { engineBaseCmd, engineHookEnv, handlerBudgetMs } from "./runtime";
 
@@ -26,10 +27,17 @@ export function registerReadNote(pi: ExtensionAPI): void {
 		const operand = toolPath(event.input);
 		if (!operand) return;
 		const details = "details" in event && event.details;
-		const resolved = record(details) ? details.resolvedPath : undefined;
+		const meta = record(details) && details.meta;
+		const source = record(meta) && meta.source;
+		if (record(source) && (source.type === "internal" || source.type === "url")) return;
+		const resolved = record(source) && source.type === "path" ? source.value :
+			record(details) ? details.resolvedPath : undefined;
 		const path = typeof resolved === "string" && isAbsolute(resolved) ? resolved : null;
-		if (/^[a-z][a-z0-9+.-]+:\/\//i.test(operand) && !(path && /^file:\/\//i.test(operand))) return;
-		const root = slopCheckoutRoot(dirname(resolve(ctx.cwd, path ?? operand)));
+		const normalized = path ?? ompOperand(operand, false);
+		if (!normalized) return;
+		const absolute = isAbsolute(normalized) ? normalized : resolve(ctx.cwd, normalized);
+		const actual = await realpath(absolute).catch(() => absolute);
+		const root = await slopCheckoutRoot(dirname(actual));
 		if (!root) return;
 
 		const deadline = AbortSignal.timeout(handlerBudgetMs());
@@ -57,7 +65,7 @@ export function registerReadNote(pi: ExtensionAPI): void {
 
 	const seenSentences = new Set<string>();
 	pi.on("before_agent_start", async (event, ctx) => {
-		const root = slopCheckoutRoot(ctx.cwd);
+		const root = await slopCheckoutRoot(ctx.cwd);
 		if (!root) return;
 		const sentence = await policySentence(root);
 		if (sentence) seenSentences.add(sentence);

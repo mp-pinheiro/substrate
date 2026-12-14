@@ -26,7 +26,8 @@ type PreflightFlags struct {
 	JSON              bool
 	nativeSkipMetrics map[string]MetricRecord
 	slopV1            bool
-	slopWithoutBase   bool
+	slopHasBase       bool
+	slopReadOnly      bool
 	slopMetrics       map[string]slopMetricRule
 }
 

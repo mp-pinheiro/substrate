@@ -2,9 +2,10 @@ package slop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/comments"
@@ -21,11 +22,12 @@ const (
 )
 
 type Result struct {
-	Kind     Kind
-	Name     string
-	Comments comments.FileScan
-	Prose    prose.FileScan
-	lines    []string
+	Kind      Kind
+	Name      string
+	Comments  comments.FileScan
+	Prose     prose.FileScan
+	Generated Marker
+	lines     []string
 }
 
 type Introduction struct {
@@ -34,15 +36,14 @@ type Introduction struct {
 }
 
 func Classify(cfg *config.Config, lm *config.LangMap, rel string, content []byte) Kind {
+	return ClassifyWithBase(cfg, lm, rel, content, nil)
+}
+
+func ClassifyWithBase(cfg *config.Config, lm *config.LangMap, rel string, content, before []byte) Kind {
 	if cfg.Unscans(rel) {
 		return KindNone
 	}
-	var first string
-	if bytes.HasPrefix(content, []byte("#!")) {
-		line, _, _ := bytes.Cut(content, []byte{'\n'})
-		first = string(line)
-	}
-	if entry, ok := cfg.ScopedEntryForSource(lm, rel, first); ok && (entry.Mode == "exempt" || config.IsSourceMode(entry.Mode, true)) {
+	if entry, ok := cfg.ScopedEntryForChange(lm, rel, content, before); ok && (entry.Mode == "exempt" || config.IsSourceMode(entry.Mode, true)) {
 		return KindSource
 	}
 	if cfg.ProseGoverns(rel) {
@@ -70,14 +71,21 @@ func NewScanner(cfg *config.Config) *comments.Scanner {
 }
 
 func Scan(ctx context.Context, s *comments.Scanner, cfg *config.Config, lm *config.LangMap, rel string, kind Kind, content []byte) (Result, error) {
+	return ScanWithBase(ctx, s, cfg, lm, rel, kind, content, nil)
+}
+
+func ScanWithBase(ctx context.Context, s *comments.Scanner, cfg *config.Config, lm *config.LangMap, rel string, kind Kind, content, before []byte) (Result, error) {
 	r := Result{Kind: kind, Name: rel}
 	switch kind {
 	case KindSource:
-		fs, err := s.Scan(ctx, lm, rel, content)
+		fs, err := s.ScanWithBase(ctx, lm, rel, content, before)
 		if err != nil {
 			return r, fmt.Errorf("scan %s: %w", rel, err)
 		}
 		r.Comments = fs
+		if line := fs.GeneratedLine; line != 0 {
+			r.Generated = generatedMarker(content, line)
+		}
 	case KindMarkdown:
 		r.Prose = prose.ScanMarkdown(rel, content, cfg)
 		r.lines = strings.Split(string(content), "\n")
@@ -97,14 +105,41 @@ func (i Introduction) Empty() bool {
 }
 
 func (i Introduction) Lines() []string {
-	out := make([]string, 0, len(i.Comments)+len(i.Prose))
+	type diagnostic struct {
+		path string
+		line int
+		text string
+	}
+	n := len(i.Comments) + len(i.Prose)
+	if n == 0 {
+		return []string{}
+	}
+	if n == 1 {
+		if len(i.Comments) == 1 {
+			return []string{i.Comments[0].String()}
+		}
+		return []string{i.Prose[0].String()}
+	}
+	rows := make([]diagnostic, 0, n)
 	for _, f := range i.Comments {
-		out = append(out, f.String())
+		rows = append(rows, diagnostic{f.Name, f.Line, f.String()})
 	}
 	for _, f := range i.Prose {
-		out = append(out, f.String())
+		rows = append(rows, diagnostic{f.Name, f.Line, f.String()})
 	}
-	sort.Strings(out)
+	slices.SortFunc(rows, func(a, b diagnostic) int {
+		if byPath := cmp.Compare(a.path, b.path); byPath != 0 {
+			return byPath
+		}
+		if byLine := cmp.Compare(a.line, b.line); byLine != 0 {
+			return byLine
+		}
+		return cmp.Compare(a.text, b.text)
+	})
+	out := make([]string, n)
+	for i, row := range rows {
+		out[i] = row.text
+	}
 	return out
 }
 
@@ -127,6 +162,21 @@ func NewMarkers(current, base Result) []Marker {
 		out = append(out, Marker{Token: "gate:allow-prose", Line: line, Text: text})
 	}
 	return out
+}
+
+func NewGeneratedHeader(current, base Result) (Marker, bool) {
+	if current.Generated.Line == 0 || base.Generated.Line != 0 {
+		return Marker{}, false
+	}
+	return current.Generated, true
+}
+
+func generatedMarker(content []byte, line int) Marker {
+	for n := 1; n < line; n++ {
+		_, content, _ = bytes.Cut(content, []byte{'\n'})
+	}
+	text, _, _ := bytes.Cut(content, []byte{'\n'})
+	return Marker{Token: "generated-file header", Line: line, Text: string(bytes.TrimSpace(text))}
 }
 
 func BaseConfig(read func(rel string) ([]byte, bool, error), cand *config.Config) (*config.Config, error) {

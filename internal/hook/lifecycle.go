@@ -6,6 +6,14 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 )
 
+func observeBash(ctx context.Context, roots []string, payload []byte) int {
+	var code int
+	for _, root := range roots {
+		code = max(code, dispatchLifecycle(ctx, bashTargetEnv(root), []string{"observe"}, payload))
+	}
+	return code
+}
+
 func dispatchLifecycle(ctx context.Context, e env, args []string, payload []byte) int {
 	repo, err := e.repo()
 	if err != nil {

@@ -19,7 +19,7 @@ var eslintEnvironmentList = regexp.MustCompile(`^eslint-env[[:space:]]+` + eslin
 	`(?:[[:space:]]*,[[:space:]]*` + eslintEnvironmentName + `)*[[:space:]]*,?[[:space:]]*$`)
 
 func eslintEnvBlock(span sourceComment) bool {
-	if !span.block || span.doc {
+	if !span.block || span.starDocBlock() {
 		return false
 	}
 	if len(span.lines) == 1 {
@@ -53,6 +53,14 @@ func eslintEnvBlock(span sourceComment) bool {
 
 func (d directiveScan) javascript() bool {
 	return d.lang == "javascript" || d.lang == "typescript" || d.lang == "tsx"
+}
+
+func jsSourceExtension(ext string) bool {
+	switch ext {
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts":
+		return true
+	}
+	return false
 }
 
 
@@ -116,11 +124,14 @@ func hasAnyValue(value string, options ...string) bool {
 	return false
 }
 
-func (d directiveScan) isFirstDocblock(span sourceComment) bool {
+func (d directiveScan) isFirstDocblock(span sourceComment, allowShebang bool) bool {
 	if !span.block || hasNonSpace(strings.TrimPrefix(span.before, "\ufeff")) {
 		return false
 	}
-	for _, line := range d.lines[:span.start-1] {
+	for i, line := range d.lines[:span.start-1] {
+		if allowShebang && i == 0 && shebang.MatchString(strings.TrimSuffix(line, "\r")) {
+			continue
+		}
 		if hasNonSpace(strings.TrimPrefix(line, "\ufeff")) {
 			return false
 		}

@@ -13,6 +13,14 @@ import (
 // WHY: cfg is nil when substrate.json exists but failed to parse — the
 // caller signals corrupt config this way since LoadConfig has no other channel.
 func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
+	return protectPaths(in, cfg, repoRoot, kitver.Major(repoRoot))
+}
+
+func ProtectPathsV1(in Input, cfg *config.Config, repoRoot string) Decision {
+	return protectPaths(in, cfg, repoRoot, max(1, kitver.Major(repoRoot)))
+}
+
+func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Decision {
 	path := in.FilePath
 	if path == "" {
 		return allow()
@@ -23,7 +31,6 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 	if cfg.Present && !cfg.ContractsValid() {
 		return block("blocked: substrate.json contracts entries need name/regen/paths — fix the config\n")
 	}
-	major := kitver.Major(repoRoot)
 	if cfg.Present && !cfg.PathRulesValid(major) {
 		return block("blocked: %s: fix the config\n", config.PathRulesHint)
 	}
@@ -31,6 +38,12 @@ func ProtectPaths(in Input, cfg *config.Config, repoRoot string) Decision {
 	abs := filepath.Clean(path)
 	if !strings.HasPrefix(abs, "/") {
 		abs = filepath.Clean(repoRoot + "/" + abs)
+	}
+	if major >= 1 && !strings.HasPrefix(abs, repoRoot+"/") {
+		if dir, ok := readlinkF(filepath.Dir(abs)); ok && (dir == repoRoot || strings.HasPrefix(dir, repoRoot+"/")) {
+			abs = filepath.Join(dir, filepath.Base(abs))
+			path = abs
+		}
 	}
 
 	if info, err := os.Lstat(abs); err == nil && info.Mode()&os.ModeSymlink != 0 {

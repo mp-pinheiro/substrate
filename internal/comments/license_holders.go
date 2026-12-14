@@ -10,14 +10,14 @@ import (
 const copyrightYear = `(?:©[ \t]*)?[0-9]{4}(?:\+|[ \t]*[-–—][ \t]*(?:[0-9]{2,4}|(?i:present)))?`
 
 var (
-	copyrightPrefix      = regexp.MustCompile(`(?i)^(?:(?:(?:portions|extensions)[ \t]+)?copyright\b[ \t:]*|SPDX-FileCopyrightText:[ \t]*|©[ \t]*|\(c\)[ \t]*)`)
+	copyrightPrefix      = regexp.MustCompile(`(?i)^(?:SPDX-FileCopyrightText:[ \t]*(?:copyright\b[ \t:]*)?|(?:(?:portions|extensions)[ \t]+)?copyright\b[ \t:]*|©[ \t]*|\(c\)[ \t]*)`)
 	copyrightSymbol      = regexp.MustCompile(`(?i)^(?:\(c\)|©)[ \t]*`)
 	copyrightYears       = regexp.MustCompile(`^` + copyrightYear + `(?:[ \t]*,[ \t]*` + copyrightYear + `)*(?:[ \t]*,[ \t]*|[ \t]+|\.?$)`)
 	copyrightRights      = regexp.MustCompile(`(?i)[ \t]+(?:all[ \t]+)?rights?[ \t]+reserved(?:\.|$)`)
 	copyrightRelease     = regexp.MustCompile(`(?i)[.,][ \t]+(?:released|licensed) under `)
 	copyrightChain       = regexp.MustCompile(`(?i)\.[ \t]+(?:(?:portions|extensions)[ \t]+)?copyright\b`)
 	copyrightObfuscated  = regexp.MustCompile(`(?i)\(<[\pL\pN._%+\-]+ at [\pL\pN.-]+(?: dot [\pL\pN.-]+)+>\),?`)
-	copyrightCollective  = regexp.MustCompile(`(?i)^(?:project[ \t]+)?(?:authors?|contributors?|developers?|maintainers?|owners?|team)$`)
+	copyrightCollective  = regexp.MustCompile(`(?i)^(?:project[ \t]+)?(?:authors?|contributors?|developers?|maintainers?|owners?|team|suppliers?|affiliates?)$`)
 	copyrightHandle      = regexp.MustCompile(`^@?[\pL\pN_][\pL\pN._-]*(?:/[\pL\pN_][\pL\pN._-]*)*$`)
 	copyrightName        = regexp.MustCompile(`^[\pL\pN_][\pL\pN'’._:/-]*$`)
 	copyrightEmail       = regexp.MustCompile(`^[\pL\pN._%+\-]+@[\pL\pN][\pL\pN.-]*$`)
@@ -103,8 +103,16 @@ func legalHolder(text string) bool {
 			return false
 		}
 		switch strings.ToLower(strings.TrimSuffix(word, ".")) {
-		case "of", "to", "the", "and", "for", "da", "de", "den", "der", "van", "von", "&", "/", "other",
-			"authors", "contributors", "maintainers", "developers", "owners", "team", "project", "affiliates":
+		case "its", "their":
+			if i > 0 && i+1 < len(words) && holderConjunction(words[i-1]) {
+				role := strings.TrimSuffix(words[i+1], ".")
+				if copyrightCollective.MatchString(role) {
+					continue
+				}
+			}
+			return false
+		case "of", "to", "the", "and", "or", "and/or", "for", "da", "de", "den", "der", "van", "von", "&", "/", "other",
+			"authors", "contributors", "maintainers", "developers", "owners", "team", "project", "affiliates", "suppliers":
 			continue
 		}
 		if !copyrightName.MatchString(word) || !nameWord(word) {
@@ -123,9 +131,13 @@ func nameAbbreviation(word, next string) bool {
 	case "jr.", "sr.", "st.":
 		return true
 	case "inc.", "corp.", "co.", "ltd.", "llc.", "s.a.", "l.l.c.":
-		return strings.EqualFold(next, "and")
+		return holderConjunction(next)
 	}
 	return false
+}
+
+func holderConjunction(word string) bool {
+	return strings.EqualFold(word, "and") || strings.EqualFold(word, "or") || strings.EqualFold(word, "and/or")
 }
 
 func nameWord(word string) bool {

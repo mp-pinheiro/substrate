@@ -58,6 +58,14 @@ func gateFailure(flags PreflightFlags, results []CheckResult, ratchet *RatchetRe
 		} else {
 			details = append(details, ratchet.Worse...)
 		}
+		if flags.slopV1 && !flags.slopReadOnly {
+			for _, line := range ratchet.Worse {
+				if isSlopMetric(metricKey(line)) {
+					details = append(details, slopCeilingHelp)
+					break
+				}
+			}
+		}
 	}
 	for _, warning := range ratchetWarnings(ratchet) {
 		details = append(details, warning)
@@ -76,12 +84,23 @@ func ratchetWarnings(r *RatchetResult) []string {
 }
 
 func resolveSlopGateInputs(ctx context.Context, repoRoot string, kitMajor int) (*slopGateInputs, error) {
-	base, err := ResolveBase(ctx, repoRoot)
-	if err != nil {
+	base, baseErr := ResolveBase(ctx, repoRoot)
+	var candidate Base
+	if base.candidateRevision != "" {
+		candidate = Base{Tree: base.candidateRevision, git: base.git, Description: "the CI candidate commit"}
+		version, found, err := candidate.ReadFile(ctx, ".substrate/VERSION")
+		if err != nil {
+			return nil, fmt.Errorf("read CI candidate kit version: %w", err)
+		}
+		if found {
+			kitMajor = kitver.ParseMajor(string(version))
+		}
+	}
+	if baseErr != nil {
 		if kitMajor < 1 {
 			return nil, nil
 		}
-		return nil, err
+		return nil, baseErr
 	}
 	version, present, err := base.ReadFile(ctx, ".substrate/VERSION")
 	if err != nil && kitMajor >= 1 {
@@ -93,7 +112,15 @@ func resolveSlopGateInputs(ctx context.Context, repoRoot string, kitMajor int) (
 	if kitMajor < 1 {
 		return nil, nil
 	}
-	return &slopGateInputs{base: base, kitMajor: kitMajor}, nil
+	inputs := &slopGateInputs{base: base, candidate: candidate, kitMajor: kitMajor}
+	if candidate.Tree == "" && present && os.Getenv("SUBSTRATE_MAINTENANCE_CANDIDATE") == "1" {
+		current, err := os.ReadFile(repoRoot + "/.substrate/VERSION")
+		if err != nil {
+			return nil, fmt.Errorf("read maintenance candidate kit version: %w", err)
+		}
+		inputs.trustBase = strings.TrimSpace(string(version)) != strings.TrimSpace(string(current))
+	}
+	return inputs, nil
 }
 
 func Run(ctx context.Context, args []string, version string) int {
@@ -161,9 +188,18 @@ func Run(ctx context.Context, args []string, version string) int {
 	var nativeCtx context.Context
 	if slopInputs != nil {
 		flags.slopV1 = true
-		flags.slopWithoutBase = slopInputs.base.Tree == ""
+		flags.slopHasBase = slopInputs.base.Tree != ""
+		flags.slopReadOnly = slopInputs.candidate.Tree != ""
+		if flags.slopReadOnly && flags.UpdateBaseline {
+			return emitFailure(flags, recovery.Report{
+				Status: "blocked", Code: "gate.ratchet", Owner: "user", Retry: "terminal",
+				Summary: "CI cannot write the slop baseline", Details: []string{slopCeilingHelp},
+				Next: "record the ceiling locally and commit it before pushing",
+			}, 1)
+		}
+		slopInputs.writeBaseline = flags.UpdateBaseline
 		slopInputs.adoptBaseline = flags.adoptsBaseline()
-		if flags.slopWithoutBase && flags.AcceptRegression {
+		if !flags.slopHasBase && flags.AcceptRegression {
 			if flags.AcceptKeys == "" {
 				slopInputs.acceptAll = true
 			} else {

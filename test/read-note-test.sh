@@ -19,6 +19,7 @@ for version in 0.4.7 1.0.0; do
     mkdir -p "$kit" "$repo/.substrate" "$repo/src" "$repo/.claude"
     printf '%s\n' "$version" > "$kit/VERSION"
     printf '%s\n' "$version" > "$repo/.substrate/VERSION"
+    printf '%s\n' '{".sh":{"mode":"line","markers":["#"],"profile":"shell"}}' > "$repo/.substrate/langmap.json"
     printf '# Set the state.\nstate=steady\n# Added the new counter.\n' > "$repo/src/debt.sh"
     printf 'printf "hello\\n"\n' > "$repo/src/clean.sh"
     printf '{"metrics":{"comments:src/debt.sh":2}}\n' > "$repo/substrate-baseline.json"
@@ -120,8 +121,22 @@ git -C "$map_repo" -c user.name=substrate -c user.email=substrate@localhost comm
 printf '{".sh":{"mode":"line","markers":["#"]}}\n' > "$map_repo/.substrate/langmap.json"
 printf '{"comment":{"policy":"intent"}}\n' > "$map_repo/substrate.json"
 
+for exemption in unscanned disabled; do
+    exempt_repo="$T/note-$exemption"
+    git -C "$live" worktree add -q --detach "$exempt_repo"
+    case "$exemption" in
+        unscanned) filter='.unscanned += ["src/debt.sh"]' ;;
+        disabled) filter='.checks.disabled += ["10-comments.sh"]' ;;
+    esac
+    jq "$filter" "$exempt_repo/substrate.json" > "$T/exempt-config"
+    mv "$T/exempt-config" "$exempt_repo/substrate.json"
+    git -C "$exempt_repo" add substrate.json
+    git -C "$exempt_repo" -c user.name=substrate -c user.email=substrate@localhost commit -qm "chore: exempt read fixture ($exemption)"
+done
+
 probe=$(HOME="$home" bun "$KIT_ROOT/test/lib/read-note-probe.ts" \
-    "$home/.omp/agent/extensions/substrate-quality.ts" "$live" "$legacy" "$map_repo") || fail 'omp read note probe failed'
+    "$home/.omp/agent/extensions/substrate-quality.ts" "$live" "$legacy" "$map_repo" "$T/note-unscanned" "$T/note-disabled") \
+    || fail 'omp read note probe failed'
 jq -e --arg note "$note" '.first == ("\n[substrate comment debt]\n" + $note) and
     .child == .first and .second == null and .legacy == null' <<< "$probe" || fail "unexpected omp read results: $probe"
 

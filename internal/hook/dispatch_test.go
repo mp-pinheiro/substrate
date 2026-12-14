@@ -38,7 +38,7 @@ func TestPayloadCheckout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.json)
 			value, failed := decodePayload(payload)
-			if got := payloadCheckout(context.Background(), "protect-command", main, hookPayload{data: payload, value: value, malformed: failed}); got != tt.root {
+			if got := payloadCheckout(context.Background(), "protect-command", main, hookPayload{data: payload, value: value, malformed: failed}, false); got != tt.root {
 				t.Fatalf("checkout = %q, want %q", got, tt.root)
 			}
 		})

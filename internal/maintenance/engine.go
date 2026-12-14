@@ -396,11 +396,11 @@ func writeCandidateGateReceipt(ctx context.Context, c *Context, commit string) e
 		}
 		return nil
 	}
-	tree, err := gate.ResolveBaseTree(ctx, c.CandidateDir, dependencyBaseRef)
+	base, err := gate.BaseAtRevision(ctx, c.CandidateDir, dependencyBaseRef)
 	if err != nil {
 		return fmt.Errorf("resolve the checked base tree: %w", err)
 	}
-	if _, err := receipt.WriteWithBaseTree(ctx, c.RepoRoot, "maintenance", commit, c.VCS, "", "", "", tree); err != nil {
+	if _, err := receipt.WriteWithBaseTree(ctx, c.RepoRoot, "maintenance", commit, c.VCS, "", "", "", base.ComparisonKey()); err != nil {
 		return fmt.Errorf("write the gate receipt: %w", err)
 	}
 	return nil

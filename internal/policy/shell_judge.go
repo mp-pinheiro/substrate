@@ -25,24 +25,23 @@ type judge struct {
 	produced       *finding
 	sanctioned     int
 	others         int
-	targets        []codeTarget
+	targets        map[*config.Config][]codeTarget
 	depth          int
 	baselineUpdate bool
-	vcsGuard       func(vcsInvocation) Decision
 	vcsDecision    Decision
+	bash           *bashJudgment
 }
 
 func newJudge(cfg *config.Config, repoRoot string) *judge {
 	return &judge{cfg: cfg, repoRoot: repoRoot, home: os.Getenv("HOME"), roots: map[string]bool{}, dirs: map[string]string{}}
 }
 
-func judgeShell(in Input, cfg *config.Config, vcsGuard func(vcsInvocation) Decision) *judge {
+func judgeShell(in Input, cfg *config.Config) *judge {
 	list, ok := parseShell(in.Command)
 	if !ok {
 		return nil
 	}
 	j := newJudge(cfg, in.RepoRoot)
-	j.vcsGuard = vcsGuard
 	j.list(list, newShEnv(EffectiveCwd(in.RepoRoot, in.Cwd)))
 	return j
 }
@@ -66,7 +65,7 @@ func (j *judge) add(f *finding) {
 func (j *judge) nested(src string, env *shEnv) *finding {
 	list, ok := parseShell(src)
 	if !ok || j.depth >= maxNestDepth {
-		j.add(j.opaque(src))
+		j.add(opaque(src, j.shellConfig(env)))
 		return nil
 	}
 	saved := j.produced
@@ -240,6 +239,10 @@ func (j *judge) stdinText(c *shCommand, env *shEnv) (string, bool) {
 
 func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *finding, upstreamText string) *finding {
 	name := programName(argv[0].val)
+	if j.bash != nil && env.state == cwdKnown && name != "git" && name != "jj" &&
+		name != "cd" && name != "pushd" && name != "popd" && name != "eval" && !shShells[name] {
+		j.bash.record(j.bash.root(env.cwd))
+	}
 	args := argv[1:]
 	flat := make([]string, len(args))
 	for i, a := range args {
@@ -327,6 +330,9 @@ func (j *judge) chdir(flat []string, env *shEnv) {
 	ops := operandsOf(flat)
 	if len(ops) == 0 {
 		env.cwd, env.state = j.home, cwdKnown
+		if j.bash != nil {
+			j.bash.visit(env.cwd)
+		}
 		return
 	}
 	target := ops[0]
@@ -351,6 +357,9 @@ func (j *judge) chdir(flat []string, env *shEnv) {
 		return
 	}
 	env.cwd, env.state = filepath.Clean(target), cwdKnown
+	if j.bash != nil {
+		j.bash.visit(env.cwd)
+	}
 }
 
 func (j *judge) firstGoverned(args []shArg, env *shEnv, splitWords bool) *finding {
@@ -472,18 +481,30 @@ func readOnlyCommand(argv []shArg) bool {
 	return readOnlyProgram(name, rest) || (name == "sed" && !sedInPlace(rest)) || (shShells[name] && hasShortFlag(rest, 'n'))
 }
 
-func (j *judge) opaque(text string) *finding {
+func (j *judge) shellConfig(env *shEnv) *config.Config {
+	if j.bash == nil {
+		return j.cfg
+	}
+	switch env.state {
+	case cwdKnown:
+		return j.bash.use(env.cwd)
+	case cwdOutside:
+		return nil
+	default:
+		return j.bash.activate(j.bash.defaultRoot)
+	}
+}
+
+func opaque(text string, cfg *config.Config) *finding {
 	if strings.Contains(text, baselineName) {
 		return &finding{level: LevelBlock, path: baselineName, label: "baseline"}
 	}
 	if reKitMention.MatchString(text) {
 		return &finding{level: LevelBlock, path: kitDirName, label: "vendored kit"}
 	}
-	if j.cfg != nil && j.cfg.Present {
-		for _, needle := range j.codeNeedles() {
-			if strings.Contains(text, needle) {
-				return &finding{level: LevelBlock, path: needle, label: "protected_paths"}
-			}
+	for _, needle := range codeNeedles(cfg) {
+		if strings.Contains(text, needle) {
+			return &finding{level: LevelBlock, path: needle, label: "protected_paths"}
 		}
 	}
 	for _, name := range agentInstructionFiles {
@@ -497,22 +518,22 @@ func (j *judge) opaque(text string) *finding {
 	return nil
 }
 
-func (j *judge) codeNeedles() []string {
+func codeNeedles(cfg *config.Config) []string {
 	var needles []string
-	if j.cfg == nil || !j.cfg.Present {
+	if cfg == nil || !cfg.Present {
 		return nil
 	}
-	for _, g := range j.cfg.ProtectedPaths {
+	for _, g := range cfg.ProtectedPaths {
 		if lit := literalPrefix(g); lit != "" {
 			needles = append(needles, lit)
 		}
 	}
-	for _, r := range j.cfg.ProtectedRules {
+	for _, r := range cfg.ProtectedRules {
 		if lit := literalPrefix(r.Match); lit != "" {
 			needles = append(needles, lit)
 		}
 	}
-	for _, c := range j.cfg.Contracts {
+	for _, c := range cfg.Contracts {
 		for _, p := range c.Paths {
 			if p != "" {
 				needles = append(needles, p)

@@ -399,7 +399,7 @@ func TestExtractJavaScriptDirectivePrologues(t *testing.T) {
 	}, "\n") + "\n"
 	for _, ext := range []string{".js", ".ts", ".tsx"} {
 		t.Run(ext, func(t *testing.T) {
-			assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "fixture"+ext, source), 6, 11, 12, 15, 16, 17)
+			assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "fixture"+ext, source), 4, 6, 9, 11, 12, 15, 16, 17)
 		})
 	}
 }

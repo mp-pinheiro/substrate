@@ -40,6 +40,7 @@ type scanJob struct {
 type scanState struct {
 	proseRun           int
 	proseStart         int
+	proseLast          int
 	codeSeen           bool
 	runExempt          bool
 	prevFullline       bool
@@ -88,7 +89,7 @@ func (s *Scanner) collectJobs(lm *config.LangMap, paths []string) []scanJob {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		entry, ok := lm.EntryFor(p)
+		entry, ok := s.fileEntry(lm, p, p)
 		if !ok || !config.IsSourceMode(entry.Mode, s.Scoped) || !s.cfg.ScopeAllows(p, entry.Profile) {
 			continue
 		}
@@ -97,23 +98,30 @@ func (s *Scanner) collectJobs(lm *config.LangMap, paths []string) []scanJob {
 	return jobs
 }
 
-func (s *Scanner) Scan(ctx context.Context, lm *config.LangMap, name string, content []byte) (FileScan, error) {
-	return s.scanSource(ctx, lm, name, content)
+func (s *Scanner) fileEntry(lm *config.LangMap, rel, path string) (config.LangEntry, bool) {
+	if s.Scoped {
+		return s.cfg.ScopedEntryForFile(lm, rel, path)
+	}
+	return lm.EntryFor(path)
 }
 
-func (s *Scanner) scanSource(ctx context.Context, lm *config.LangMap, name string, content []byte) (FileScan, error) {
+func (s *Scanner) Scan(ctx context.Context, lm *config.LangMap, name string, content []byte) (FileScan, error) {
+	return s.ScanWithBase(ctx, lm, name, content, nil)
+}
+
+func (s *Scanner) ScanWithBase(ctx context.Context, lm *config.LangMap, name string, content, before []byte) (FileScan, error) {
 	result := FileScan{Name: name}
 	if s.Scoped {
 		if err := s.checkPolicy(); err != nil {
 			return result, err
 		}
 	}
-	first, _, _ := bytes.Cut(content, []byte{'\n'})
 	var entry config.LangEntry
 	var ok bool
 	if s.Scoped {
-		entry, ok = s.cfg.ScopedEntryForSource(lm, name, string(first))
+		entry, ok = s.cfg.ScopedEntryForChange(lm, name, content, before)
 	} else {
+		first, _, _ := bytes.Cut(content, []byte{'\n'})
 		entry, ok = lm.EntryForSource(name, string(first))
 		ok = ok && config.IsSourceMode(entry.Mode, false) && s.cfg.ScopeAllows(name, entry.Profile)
 	}
@@ -203,11 +211,17 @@ func (s *Scanner) scanOneFile(path, name string, entry config.LangEntry, astSet 
 
 func (s *Scanner) scanContent(name string, entry config.LangEntry, content []byte, matches []sgMatch, bundle *regexBundle, inventory bool) (FileScan, error) {
 	if s.Scoped {
+		line, generated := GeneratedHeader(name, content)
+		if generated && !inventory {
+			return FileScan{Name: name}, nil
+		}
 		source := string(content)
 		if err := validateASTSource(name, source, matches); err != nil {
 			return FileScan{Name: name}, err
 		}
-		return s.scanScoped(name, entry, source, matches, bundle, inventory, 0), nil
+		scanned := s.scanScoped(name, entry, source, matches, bundle, inventory, 0, generated)
+		scanned.GeneratedLine = line
+		return scanned, nil
 	}
 	return FileScan{Name: name, Findings: scanLines(name, entry, splitBashLines(content), legacyASTComments(matches), bundle, s.allowTagsRe, false, 0)}, nil
 }
@@ -350,13 +364,16 @@ func updateProseRun(st *scanState, findings []Finding, name string, lineno int, 
 		st.proseRun = 0
 		return findings
 	}
-	if st.proseRun == 0 || span != 0 && lineno != st.proseStart+st.proseRun {
+	if st.proseRun == 0 || span != 0 && lineno != st.proseLast+1 {
 		st.proseStart = lineno
 		st.proseRun = 0
 		st.proseSpan = span
 		st.runExempt = !st.codeSeen || st.lastCodeWasFuncdef
 	}
 	st.proseRun++
+	if span != 0 {
+		st.proseLast = lineno
+	}
 	if st.proseRun == 3 && !st.runExempt {
 		findings = append(findings, Finding{
 			Name: name, Line: st.proseStart, Rule: "prose-block",

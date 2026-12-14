@@ -16,9 +16,12 @@ import (
 // Candidate builds an isolated tree from a base revision plus owned path
 // overlays, seeds a git repo in it, and runs the gate inside it.
 type Candidate struct {
-	Dir            string
-	Archive        string
-	dependencyBase string
+	Dir                string
+	Archive            string
+	dependencyBase     string
+	dependencyRevision string
+	sourceRoot         string
+	ownedPaths         []string
 }
 
 // NewCandidate creates a candidate tree from the base revision with the given
@@ -29,7 +32,7 @@ func NewCandidate(ctx context.Context, repo *vcs.Repo, base string, ownedPaths [
 		return nil, fmt.Errorf("candidate: mktemp: %w", err)
 	}
 
-	c := &Candidate{Dir: dir}
+	c := &Candidate{Dir: dir, sourceRoot: repo.Root, ownedPaths: ownedPaths}
 
 	if err := c.buildFromRevision(ctx, repo, base, ownedPaths); err != nil {
 		c.Cleanup()
@@ -47,9 +50,11 @@ func (c *Candidate) buildFromRevision(ctx context.Context, repo *vcs.Repo, base 
 		}
 	}
 	if major >= 1 {
-		if err := c.checkoutBase(ctx, repo.Root, base); err != nil {
+		key, err := CheckoutCandidateParent(ctx, repo.Root, c.Dir, base)
+		if err != nil {
 			return err
 		}
+		c.dependencyBase, c.dependencyRevision = key, base
 	} else if err := c.archiveBase(ctx, repo.Root, base); err != nil {
 		return err
 	}
@@ -90,33 +95,32 @@ func (c *Candidate) archiveBase(ctx context.Context, root, base string) error {
 	return nil
 }
 
-func (c *Candidate) checkoutBase(ctx context.Context, root, base string) error {
+func CheckoutCandidateParent(ctx context.Context, root, dir, base string) (string, error) {
 	objects, err := xshell.RunInC(ctx, root, "git", "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err := xshell.Check(objects, err); err != nil {
-		return fmt.Errorf("candidate: locate Git object directory: %w", err)
+		return "", fmt.Errorf("candidate: locate Git object directory: %w", err)
 	}
 	format, err := xshell.RunInC(ctx, root, "git", "rev-parse", "--show-object-format")
 	if err := xshell.Check(format, err); err != nil {
-		return fmt.Errorf("candidate: resolve Git object format: %w", err)
+		return "", fmt.Errorf("candidate: resolve Git object format: %w", err)
 	}
-	if err := xshell.Check(xshell.RunIn(ctx, c.Dir, "git", "init", "-q", "--initial-branch=main", "--object-format="+strings.TrimSpace(string(format.Stdout)))); err != nil {
-		return fmt.Errorf("candidate: git init: %w", err)
+	if err := xshell.Check(xshell.RunIn(ctx, dir, "git", "init", "-q", "--initial-branch=main", "--object-format="+strings.TrimSpace(string(format.Stdout)))); err != nil {
+		return "", fmt.Errorf("candidate: git init: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(c.Dir, ".git", "objects", "info", "alternates"), objects.Stdout, 0600); err != nil {
-		return fmt.Errorf("candidate: link the source's Git objects: %w", err)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "objects", "info", "alternates"), objects.Stdout, 0600); err != nil {
+		return "", fmt.Errorf("candidate: link the source's Git objects: %w", err)
 	}
-	tree, err := gate.ResolveBaseTree(ctx, c.Dir, base)
+	parent, err := gate.BaseAtRevision(ctx, dir, base)
 	if err != nil {
-		return fmt.Errorf("candidate: resolve the parent tree: %w", err)
+		return "", fmt.Errorf("candidate: resolve the parent tree: %w", err)
 	}
-	if err := xshell.Check(xshell.RunIn(ctx, c.Dir, "git", "read-tree", tree)); err != nil {
-		return fmt.Errorf("candidate: read the parent tree: %w", err)
+	if err := xshell.Check(xshell.RunIn(ctx, dir, "git", "read-tree", parent.Tree)); err != nil {
+		return "", fmt.Errorf("candidate: read the parent tree: %w", err)
 	}
-	if err := xshell.Check(xshell.RunIn(ctx, c.Dir, "git", "checkout-index", "--all")); err != nil {
-		return fmt.Errorf("candidate: check out the parent tree: %w", err)
+	if err := xshell.Check(xshell.RunInEnv(ctx, dir, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "git", "checkout-index", "--all", "--force")); err != nil {
+		return "", fmt.Errorf("candidate: check out the parent tree: %w", err)
 	}
-	c.dependencyBase = tree
-	return nil
+	return parent.ComparisonKey(), nil
 }
 
 func (c *Candidate) overlayOwnedPaths(worktreeRoot string, paths []string) error {
@@ -180,13 +184,18 @@ func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string
 		"SUBSTRATE_DEPENDENCY_TREE=",
 		"GITHUB_EVENT_NAME=",
 		"GITHUB_EVENT_PATH=",
+		"SUBSTRATE_MAINTENANCE_CANDIDATE=",
+		"SUBSTRATE_SLOP_SOURCE_ROOT=",
+		"SUBSTRATE_FILE_LIST=",
+		"SUBSTRATE_CHECKPOINT_PATHS=" + strings.Join(owned, "\n"),
 	}
 	if baseID != "" {
-		*comparisonTree, err = gate.ResolveBaseTree(ctx, repo.Root, baseID)
+		base, err := gate.BaseAtRevision(ctx, repo.Root, baseID)
 		if err != nil {
 			return nil, fmt.Errorf("resolve checkpoint base tree: %w", err)
 		}
-		baseEnv[1] += *comparisonTree
+		*comparisonTree = base.ComparisonKey()
+		baseEnv[1] += baseID
 	}
 	if repo.Kind != vcs.KindGit {
 		return baseEnv, nil
@@ -236,7 +245,9 @@ func checkpointDependencyEnv(ctx context.Context, repo *vcs.Repo, owned []string
 func (c *Candidate) RunGate(ctx context.Context, args ...string) (string, error) {
 	env := []string{"SUBSTRATE_FILE_LIST="}
 	if c.dependencyBase != "" {
-		env = append(env, "SUBSTRATE_DEPENDENCY_BASE="+c.dependencyBase, "SUBSTRATE_DEPENDENCY_TREE=", "GITHUB_EVENT_NAME=", "GITHUB_EVENT_PATH=")
+		env = append(env, "SUBSTRATE_DEPENDENCY_BASE="+c.dependencyRevision, "SUBSTRATE_DEPENDENCY_TREE=",
+			"GITHUB_EVENT_NAME=", "GITHUB_EVENT_PATH=", "SUBSTRATE_MAINTENANCE_CANDIDATE=", "SUBSTRATE_SLOP_SOURCE_ROOT="+c.sourceRoot,
+			"SUBSTRATE_CHECKPOINT_PATHS="+strings.Join(c.ownedPaths, "\n"))
 	}
 	bin, err := xshell.EngineBin()
 	if err != nil {

@@ -1,10 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func loadPolicyConfig(t *testing.T, body string) *Config {
@@ -99,6 +102,66 @@ func TestCommentPolicyRejectsInvalidValues(t *testing.T) {
 	}
 }
 
+func TestTaskFormatMustRequireReference(t *testing.T) {
+	for _, pattern := range []string{`""`, `"."`, `".*"`, `"^TODO$"`, `"^TODO\\("`, `"TODO: fix later"`, `"FIXME placeholder"`, `"for now"`} {
+		cfg := loadPolicyConfig(t, `{"comment":{"task_format":`+pattern+`}}`)
+		if err := cfg.PolicyErr(); err == nil || !strings.Contains(err.Error(), "comment.task_format must require a task reference") {
+			t.Errorf("task_format %s: got %v", pattern, err)
+		}
+	}
+}
+
+func TestTaskFormatRejectsReferenceFreeChatter(t *testing.T) {
+	for _, pattern := range []string{
+		`"TODO "`, `"(?i)(todo\\s|xxx|temporar|stub)"`, `"^XXX: fix later$"`,
+		`"^placeholder fix the upload later$"`, `"^for now\\(owner\\): fix later$"`,
+		`"^Temporary$"`, `"^STUB: fix later$"`,
+		`"^(TODO|FIXME) - "`,
+		`"^(TODO --|FIXME —) "`, `"^TODO\\B[[:punct:]]{2}\\Bfix later$"`,
+	} {
+		cfg := loadPolicyConfig(t, `{"comment":{"task_format":`+pattern+`}}`)
+		if err := cfg.PolicyErr(); err == nil || !strings.Contains(err.Error(), "comment.task_format must require a task reference") {
+			t.Errorf("task_format %s: got %v", pattern, err)
+		}
+	}
+}
+
+func TestTaskFormatRejectsASCIISeparatorsWithoutReference(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxASCII; r++ {
+		if !unicode.IsSpace(r) && !unicode.IsPunct(r) && !unicode.IsSymbol(r) {
+			continue
+		}
+		assertReferenceFreeSeparatorRejected(t, string(r))
+	}
+}
+
+func TestTaskFormatRejectsCompoundAndUnicodeSeparatorsWithoutReference(t *testing.T) {
+	for _, sep := range [...]string{"--", "->", "=>", "::", "...", "!?_", "‑", "—", "﹘", "\U00010EAD", "：", "∶"} {
+		for _, infix := range [...]string{sep, sep + " ", " " + sep, " " + sep + " "} {
+			assertReferenceFreeSeparatorRejected(t, infix)
+		}
+	}
+}
+
+func assertReferenceFreeSeparatorRejected(t *testing.T, sep string) {
+	t.Helper()
+	pattern, err := json.Marshal("^" + regexp.QuoteMeta("TODO"+sep+"fix later") + "$")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = loadPolicyConfig(t, `{"comment":{"task_format":`+string(pattern)+`}}`).PolicyErr()
+	if err == nil || !strings.Contains(err.Error(), "comment.task_format must require a task reference") {
+		t.Errorf("separator %q: got %v", sep, err)
+	}
+}
+
+func TestTaskFormatAllowsReferenceWithExpandedSeparators(t *testing.T) {
+	cfg := loadPolicyConfig(t, `{"comment":{"task_format":"^TODO (--|—) TASK-[0-9]+$"}}`)
+	if err := cfg.PolicyErr(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPolicyRejectsMisspelledAndDuplicateKeys(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"comment typo", `{"comment":{"polcy":"directives"}}`, `comment: unknown key "polcy"`},
@@ -183,17 +246,17 @@ func TestStricterKeepsScopesFromEitherSide(t *testing.T) {
 func TestStricterTaskFormatsNeedBothSides(t *testing.T) {
 	none := loadPolicyConfig(t, `{"comment":{"policy":"intent"}}`)
 	issue := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\(#[0-9]+\\)"}}`)
-	prefix := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\("}}`)
-	const linked, owned = "TODO(#42) retire the proxy", "TODO(@ana) retire the proxy"
+	project := loadPolicyConfig(t, `{"comment":{"policy":"intent","task_format":"^TODO\\((#|TASK-)[0-9]+\\)"}}`)
+	const linked, otherProject = "TODO(#42) retire the proxy", "TODO(TASK-55) retire the proxy"
 	if Stricter(none, issue).TaskAccepted(linked) {
 		t.Fatal("a first task_format must not exempt the change that adds it")
 	}
 	if Stricter(issue, none).TaskAccepted(linked) {
 		t.Fatal("removing task_format must apply to the change that removes it")
 	}
-	both := Stricter(prefix, issue)
-	if !both.TaskAccepted(linked) || both.TaskAccepted(owned) {
-		t.Fatalf("two formats must both match: linked=%v owned=%v", both.TaskAccepted(linked), both.TaskAccepted(owned))
+	both := Stricter(project, issue)
+	if !both.TaskAccepted(linked) || both.TaskAccepted(otherProject) {
+		t.Fatalf("two formats must both match: shared=%v other project=%v", both.TaskAccepted(linked), both.TaskAccepted(otherProject))
 	}
 	if !Stricter(issue, issue).TaskAccepted(linked) {
 		t.Fatal("an unchanged task_format stopped accepting its tasks")
@@ -210,6 +273,9 @@ func TestSlopChecksDisabledByPathOnlyWhenBothSidesMatch(t *testing.T) {
 		}
 		if Stricter(base, enabled).SlopCheckDisabled(name) || Stricter(enabled, cand).SlopCheckDisabled(name) {
 			t.Errorf("one side cannot disable %s", name)
+		}
+		if !Stricter(nil, cand).SlopCheckDisabled(name) {
+			t.Errorf("candidate configuration alone disables %s when there is no base policy", name)
 		}
 	}
 }

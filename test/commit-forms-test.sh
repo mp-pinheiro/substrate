@@ -143,4 +143,5 @@ probe "cd -- '$outside' & jj ci" 2 0
 probe "bash -c \"cd '$outside' && jj ci\"" 0 0
 
 SUBSTRATE_ENGINE_BIN="$engine" bun "$KIT_ROOT/test/lib/commit-forms-omp.ts" "$KIT_ROOT" "$T/cases.jsonl" "$one" "$zero"
+SUBSTRATE_ENGINE_BIN="$engine" bun "$KIT_ROOT/test/lib/bash-guard-parity.ts" "$KIT_ROOT" "$engine" "$one" "$zero" "$outside"
 printf '%s passed\n' "$SUITE"

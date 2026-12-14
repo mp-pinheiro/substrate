@@ -86,11 +86,11 @@ expect_findings() {
 }
 
 expect_ci_infra() {
-    local needle="$1" check rc
+    local needle="$1" event="${2:-push}" check rc
     git ls-files > "$T/ci-inventory"
     for check in .substrate/checks.d/{65-python,76-typescript}-dependency-lock.sh; do
         rc=0
-        GITHUB_EVENT_NAME=push REPO_ROOT="$PWD" SUBSTRATE_DIR="$PWD/.substrate" INVENTORY="$T/ci-inventory" \
+        GITHUB_EVENT_NAME="$event" REPO_ROOT="$PWD" SUBSTRATE_DIR="$PWD/.substrate" INVENTORY="$T/ci-inventory" \
             bash "$check" > "$T/gate.log" 2>&1 || rc=$?
         if [ "$rc" -ne 3 ] || ! grep -Fq "$needle" "$T/gate.log"; then
             cat "$T/gate.log" >&2
@@ -227,6 +227,12 @@ printf '{"before":"%s","ref":"refs/heads/feature","repository":{"default_branch"
 GITHUB_EVENT_NAME=push expect_findings 'new dependencies entry old-unlocked' 'new project dependency old-unlocked'
 printf '{"before":"%s","ref":"refs/heads/release","repository":{"default_branch":"release"}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
 expect_ci_infra 'the rewritten push to the default branch refs/heads/release has no comparable previous tip'
+printf '{"pull_request":{"base":{"sha":"%s"}}}\n' "$rewritten" > "$GITHUB_EVENT_PATH"
+expect_ci_infra 'cannot find a common ancestor' pull_request
+git update-ref refs/remotes/origin/main "$rewritten"
+printf '{"before":"%040d","ref":"refs/heads/unrelated","repository":{"default_branch":"main"}}\n' 0 > "$GITHUB_EVENT_PATH"
+expect_ci_infra 'cannot find a common ancestor'
+git update-ref refs/remotes/origin/main "$base"
 git clone -q --depth=1 "file://$T/repo" "$T/shallow"
 printf '{"before":"%s","ref":"refs/heads/main","repository":{"default_branch":"main"}}\n' "$base" > "$GITHUB_EVENT_PATH"
 (cd "$T/shallow" && expect_ci_infra 'fetch-depth: 0')

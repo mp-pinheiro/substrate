@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -278,50 +277,12 @@ func FileURLPath(name string) string {
 	return u.Path
 }
 
-var windowsDrivePath = regexp.MustCompile(`^[A-Za-z]:[/\\]`)
-var ompColonAlias = regexp.MustCompile(`^(?:[/\\~]|\.\.?[/\\]|[A-Za-z]:)`)
-
 func WriteTargetPath(cwd, name string) string {
 	if path := FileURLPath(name); path != "" {
 		name = path
 	}
 	path, _ := readlinkF(resolveRebuildPath(cwd, name))
 	return path
-}
-
-func ompEditTargetPath(cwd, name string) string {
-	if path, ok := strings.CutPrefix(name, ":"); ok && ompColonAlias.MatchString(path) {
-		name = path
-	}
-	if path, ok := strings.CutPrefix(name, "@"); ok && (strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") ||
-		path == "~" || strings.HasPrefix(path, "~/") || windowsDrivePath.MatchString(path)) {
-		name = path
-	}
-	name = strings.Map(func(ch rune) rune {
-		if ch == '\u00a0' || ch >= '\u2000' && ch <= '\u200a' || ch == '\u202f' || ch == '\u205f' || ch == '\u3000' {
-			return ' '
-		}
-		return ch
-	}, name)
-	if strings.HasPrefix(name, "~") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		if strings.HasPrefix(name, "~\\") {
-			name = home + name[1:]
-		} else {
-			name = filepath.Join(home, name[1:])
-		}
-	}
-	if os.Getenv("WSL_INTEROP") != "" || os.Getenv("WSL_DISTRO_NAME") != "" {
-		drive := strings.TrimSpace(name)
-		if windowsDrivePath.MatchString(drive) {
-			tail := filepath.Clean("/" + strings.ReplaceAll(drive[3:], "\\", "/"))
-			name = filepath.Join("/mnt", strings.ToLower(drive[:1]), tail)
-		}
-	}
-	return WriteTargetPath(cwd, name)
 }
 
 const (

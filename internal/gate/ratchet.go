@@ -24,6 +24,9 @@ type slopMetricRule struct {
 	allowance    int
 	hasAllowance bool
 	adopting     bool
+	recordable   bool
+	preserve     bool
+	writeCount   int
 }
 
 func isSlopMetric(name string) bool {
@@ -47,6 +50,15 @@ func moveSlopCeilings(metrics map[string]Number, dirs map[string]string, rules m
 		} else {
 			delete(metrics, name)
 			delete(dirs, name)
+		}
+	}
+}
+
+func applySlopWriteCounts(metrics map[string]Number, dirs map[string]string, rules map[string]slopMetricRule) {
+	for name, rule := range rules {
+		if rule.writeCount != 0 {
+			metrics[name], _ = ParseNumber(strconv.AppendInt(nil, int64(rule.writeCount), 10))
+			dirs[name] = "lo"
 		}
 	}
 }
@@ -80,13 +92,17 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		return result, 1
 	}
 
-	if _, err := os.Stat(baselinePath); os.IsNotExist(err) && !flags.acceptsInitialDebt() {
+	_, statErr := os.Stat(baselinePath)
+	initial := os.IsNotExist(statErr) && !flags.acceptsInitialDebt()
+	if initial {
 		total := len(currentMetrics)
 		warn("ratchet: no baseline yet (%d metric(s) pending) — run --update-baseline on a green run to grandfather current debt", total)
-		return result, 0
+		if !flags.slopV1 || flags.slopReadOnly || (!flags.slopHasBase && !flags.UpdateBaseline) {
+			return result, 0
+		}
 	}
 
-	baseMetrics, baseDir, err := loadBaseline(baselinePath, flags.acceptsInitialDebt())
+	baseMetrics, baseDir, err := loadBaseline(baselinePath, initial || flags.acceptsInitialDebt())
 	if err != nil {
 		detail := "ratchet: cannot read baseline metrics"
 		warn("%s", detail)
@@ -94,6 +110,9 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		return result, 1
 	}
 	moveSlopCeilings(baseMetrics, baseDir, flags.slopMetrics)
+	if flags.UpdateBaseline {
+		applySlopWriteCounts(currentMetrics, currentDir, flags.slopMetrics)
+	}
 	var missing []string
 	for name := range baseMetrics {
 		if name == "max_file_lines" || strings.Contains(name, ":") || baseDir[name] == "hi" {
@@ -115,9 +134,20 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		return result, 1
 	}
 
-	var worse, tolerated []string
+	var acceptSet map[string]bool
+	if flags.AcceptRegression && flags.AcceptKeys != "" {
+		acceptSet = make(map[string]bool)
+		for _, key := range strings.Split(flags.AcceptKeys, ",") {
+			acceptSet[strings.TrimSpace(key)] = true
+		}
+	}
+	var worse, tolerated, recordable []string
 	for name, cur := range currentMetrics {
 		if _, owned := flags.nativeSkipMetrics[name]; name == "max_file_lines" || owned {
+			continue
+		}
+		slopKey := flags.slopV1 && isSlopMetric(name)
+		if initial && !slopKey {
 			continue
 		}
 		dir := currentDir[name]
@@ -127,9 +157,10 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		if dir == "" {
 			dir = "lo"
 		}
+		rule := flags.slopMetrics[name]
 		base, ok := baseMetrics[name]
 		if !ok {
-			if flags.slopMetrics[name].adopting {
+			if rule.adopting {
 				base = cur
 			} else {
 				base = Number{Sign: 0, Digits: "0", Exp: 0}
@@ -142,10 +173,17 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 		curF := cur.Float64()
 		baseF := base.Float64()
 		budget := budgets[name]
-		if flags.slopWithoutBase && isSlopMetric(name) {
+		if slopKey {
 			slack = 0
-			if budget > 0 && curF <= budget {
+			if budget <= 0 || curF <= budget {
+				if flags.slopReadOnly {
+					continue
+				}
 				budget = 0
+				if rule.recordable && !(flags.AcceptRegression && (flags.AcceptKeys == "" || acceptSet[name])) {
+					recordable = append(recordable, name)
+					continue
+				}
 			}
 		}
 		regressed := false
@@ -246,13 +284,13 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 	if len(tolerated) > 0 {
 		info("ratchet: %d metric(s) worse than baseline but within ratchet.tolerance (reported, not failing)", len(tolerated))
 	}
+	if len(recordable) > 0 {
+		sort.Strings(recordable)
+		info("slop: findings on unchanged text in %s; the next checkpoint records them", strings.Join(recordable, ", "))
+	}
 
 	if len(worse) > 0 {
 		if flags.AcceptRegression && flags.AcceptKeys != "" {
-			acceptSet := make(map[string]bool)
-			for _, k := range strings.Split(flags.AcceptKeys, ",") {
-				acceptSet[strings.TrimSpace(k)] = true
-			}
 			var accepted, rejected, neverAccepted []string
 			for _, line := range worse {
 				key := metricKey(line)
@@ -325,7 +363,7 @@ func RunRatchet(metricsOut, baselinePath, configPath string, flags PreflightFlag
 
 	} else if better > 0 {
 		info("ratchet: %d metric(s) improved on baseline — checkpoint locks them in automatically", better)
-	} else if len(tolerated) == 0 {
+	} else if len(tolerated) == 0 && len(recordable) == 0 {
 		successMsg("ratchet: all metrics at or better than baseline")
 	}
 

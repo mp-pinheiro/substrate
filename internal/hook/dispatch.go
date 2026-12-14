@@ -31,7 +31,7 @@ func resolveEnv(ctx context.Context, name string, payload hookPayload) env {
 	substrateDir := os.Getenv("SUBSTRATE_DIR")
 	if repoRoot == "" {
 		repoRoot, _ = os.Getwd()
-		if root := payloadCheckout(ctx, name, repoRoot, payload); root != "" && root != repoRoot {
+		if root := payloadCheckout(ctx, name, repoRoot, payload, false); root != "" && root != repoRoot {
 			repoRoot, substrateDir = root, ""
 		}
 	}
@@ -77,20 +77,40 @@ func payloadFilePath(value canonjson.Value) string {
 	return target
 }
 
-func payloadCheckout(ctx context.Context, name, processRoot string, payload hookPayload) string {
+func payloadCheckout(ctx context.Context, name, processRoot string, payload hookPayload, modernOnly bool) string {
 	if payload.malformed || payload.value == nil {
 		return ""
 	}
-	target := payloadFilePath(payload.value)
-	if path := policy.FileURLPath(target); path != "" {
-		target = path
-	}
+	raw := payloadFilePath(payload.value)
 	cwd, _ := jqAlt(payload.value, "cwd")
 	if !filepath.IsAbs(cwd) {
-		if target == "" {
+		if raw == "" {
 			return ""
 		}
 		cwd = filepath.Join(processRoot, cwd)
+	}
+	var modern string
+	switch name {
+	case "read-note":
+		if value, ok := payload.value.(*canonjson.Object); ok {
+			input, _ := value.Get("tool_input")
+			if fields, ok := input.(*canonjson.Object); ok {
+				modern = readNotePath(fields, cwd)
+			}
+		}
+	case "protect-paths", "changed-files-scan":
+		toolCwd, _ := jqAlt(payload.value, "tool_input.cwd")
+		modern = writeHookTarget(payload.value, policy.EffectiveCwd(cwd, toolCwd), raw)
+	}
+	if modernOnly {
+		if modern == "" {
+			return ""
+		}
+		return findPayloadCheckout(ctx, name, processRoot, filepath.Dir(modern), true)
+	}
+	target := raw
+	if path := policy.FileURLPath(target); path != "" {
+		target = path
 	}
 	dir := cwd
 	if target != "" {
@@ -99,14 +119,26 @@ func payloadCheckout(ctx context.Context, name, processRoot string, payload hook
 		}
 		dir = filepath.Dir(target)
 	}
+	if modern != "" {
+		if parent := filepath.Dir(modern); parent != dir {
+			root := findPayloadCheckout(ctx, name, processRoot, parent, true)
+			if root != "" || name == "protect-paths" {
+				return root
+			}
+		}
+	}
+	return findPayloadCheckout(ctx, name, processRoot, dir, false)
+}
+
+func findPayloadCheckout(ctx context.Context, name, processRoot, dir string, modernOnly bool) string {
 	for dir = filepath.Clean(dir); ; {
 		dir = checkout.Canonical(dir)
 		info, err := os.Stat(filepath.Join(dir, kitVersionPath))
 		hasVersion := err == nil && !info.IsDir()
-		if hasVersion && (name == "read-note" || kitver.Major(dir) >= 1) {
+		if hasVersion && (name == "read-note" && !modernOnly || kitver.Major(dir) >= 1) {
 			return dir
 		}
-		if name == "changed-files-scan" && (!hasVersion || dir != processRoot) && hasCommittedCheckoutKit(ctx, dir) {
+		if name == "changed-files-scan" && (modernOnly || !hasVersion || dir != processRoot) && hasCommittedCheckoutKit(ctx, dir) {
 			return dir
 		}
 		if (name == "protect-paths" || name == "read-note") && hasCommittedCheckoutKit(ctx, dir) {
@@ -123,6 +155,27 @@ func payloadCheckout(ctx context.Context, name, processRoot string, payload hook
 	}
 }
 
+func dispatchPathCheckout(ctx context.Context, args []string, payload hookPayload) int {
+	if len(args) != 1 {
+		return 3
+	}
+	switch args[0] {
+	case "read-note", "protect-paths", "changed-files-scan":
+	default:
+		return 3
+	}
+	processRoot, err := os.Getwd()
+	if err != nil {
+		return 3
+	}
+	root := payloadCheckout(ctx, args[0], processRoot, payload, true)
+	if root == "" {
+		return 3
+	}
+	writeResult([]byte(root+"\n"), nil)
+	return 0
+}
+
 func hasCommittedCheckoutKit(ctx context.Context, root string) bool {
 	_, gitErr := os.Stat(filepath.Join(root, ".git"))
 	_, jjErr := os.Stat(filepath.Join(root, ".jj"))
@@ -136,7 +189,12 @@ func hasCommittedCheckoutKit(ctx context.Context, root string) bool {
 	return repo.CommittedSlopKitV1(ctx)
 }
 
+const pathCheckoutHook = "path-checkout"
+
 func hookReadsPayload(name string, args []string) bool {
+	if IsBashPolicyHook(name) {
+		return true
+	}
 	switch name {
 	case "agent-lifecycle":
 		if len(args) > 0 {
@@ -149,7 +207,7 @@ func hookReadsPayload(name string, args []string) bool {
 		return len(args) != 1 || args[0] != "--index"
 	case "read-note":
 		return len(args) != 1 || args[0] != "--policy"
-	case "protect-paths", "check-hard", "protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push":
+	case "protect-paths", "check-hard", pathCheckoutHook:
 		return true
 	}
 	return false
@@ -157,14 +215,39 @@ func hookReadsPayload(name string, args []string) bool {
 
 // Dispatch routes one hook invocation to its handler and renders the result.
 func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) int {
+	return DispatchWithLegacyBash(ctx, name, args, stdin, nil)
+}
+
+func DispatchWithLegacyBash(ctx context.Context, name string, args []string, stdin io.Reader, legacy func([]byte) (int, bool)) int {
 	var payload hookPayload
 	if hookReadsPayload(name, args) {
 		payload.data, _ = io.ReadAll(stdin)
 		payload.value, payload.malformed = decodePayload(payload.data)
 	}
+	if IsBashPolicyHook(name) {
+		if code, handled := dispatchBashPolicy(ctx, name, args, payload); handled {
+			return code
+		}
+		if name == bashPolicyHook {
+			return noModernBashTarget
+		}
+		if legacy != nil {
+			if code, handedOff := legacy(payload.data); handedOff {
+				return code
+			}
+		}
+	}
+	if name == pathCheckoutHook {
+		return dispatchPathCheckout(ctx, args, payload)
+	}
 	e := resolveEnv(ctx, name, payload)
 	switch name {
 	case "agent-lifecycle":
+		if len(args) == 1 && args[0] == "observe" {
+			if targets := bashTrackingTargets(ctx, payload); len(targets) != 0 {
+				return observeBash(ctx, targets, payload.data)
+			}
+		}
 		return dispatchLifecycle(ctx, e, args, payload.data)
 	case "protect-paths":
 		return dispatchProtectPaths(ctx, e, payload)
@@ -173,7 +256,7 @@ func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) 
 	case "check-hard":
 		return dispatchCheckHard(e, payload)
 	case "protect-command":
-		return dispatchProtectCommand(ctx, e, payload)
+		return dispatchProtectCommand(e, payload)
 	case "enforce-jj":
 		return dispatchEnforceJJ(e, payload)
 	case "enforce-conventional-commits":
@@ -184,6 +267,11 @@ func Dispatch(ctx context.Context, name string, args []string, stdin io.Reader) 
 		if len(args) == 1 && args[0] == "--index" {
 			if code, handled := dispatchIndexScan(ctx, e); handled {
 				return code
+			}
+		}
+		if os.Getenv("REPO_ROOT") == "" {
+			if targets := bashTrackingTargets(ctx, payload); len(targets) != 0 {
+				return scanBashTargets(ctx, targets, payload)
 			}
 		}
 		return dispatchChangedFilesScan(ctx, e, payload)

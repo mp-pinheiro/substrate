@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
+	"github.com/mp-pinheiro/substrate/internal/config"
 )
 
 type cwdState int
@@ -258,12 +259,18 @@ func (j *judge) classifyAbs(abs string, dirHint bool) *finding {
 		if err != nil {
 			continue
 		}
+		cfg := j.cfg
+		if j.bash != nil {
+			cfg = j.bash.use(root)
+		} else if !own {
+			cfg = nil
+		}
 		dir := dirHint
-		if !dir && own && j.cfg != nil && j.cfg.Present {
+		if !dir && cfg != nil && cfg.Present {
 			info, statErr := os.Stat(candidate)
 			dir = statErr == nil && info.IsDir()
 		}
-		if f := j.classifyRel(rel, own, dir); f != nil {
+		if f := classifyRel(rel, cfg, dir); f != nil {
 			return f
 		}
 	}
@@ -290,6 +297,14 @@ func (j *judge) realPath(abs string) string {
 }
 
 func (j *judge) governedRoot(path string) (string, bool) {
+	if j.bash != nil {
+		if root := j.bash.root(filepath.Dir(path)); root != nil {
+			if rel, err := filepath.Rel(root.path, path); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+				return root.path, true
+			}
+		}
+		return "", false
+	}
 	if j.repoRoot != "" && (path == j.repoRoot || strings.HasPrefix(path, j.repoRoot+"/")) {
 		return j.repoRoot, true
 	}
@@ -314,7 +329,7 @@ func hasKitComponent(rel string) bool {
 		strings.HasSuffix(rel, "/"+kitDirName) || strings.Contains(rel, "/"+kitDirName+"/")
 }
 
-func (j *judge) classifyRel(rel string, own, dir bool) *finding {
+func classifyRel(rel string, cfg *config.Config, dir bool) *finding {
 	base := filepath.Base(rel)
 	switch {
 	case hasKitComponent(rel):
@@ -322,18 +337,18 @@ func (j *judge) classifyRel(rel string, own, dir bool) *finding {
 	case base == baselineName:
 		return &finding{level: LevelBlock, path: rel, label: "baseline"}
 	}
-	listed := own && j.cfg != nil && j.cfg.Present
+	listed := cfg != nil && cfg.Present
 	probes := []string{rel}
 	if dir {
 		probes = append(probes, rel+"/")
 	}
 	if listed {
 		for _, probe := range probes {
-			if j.cfg.Protects(probe) {
+			if cfg.Protects(probe) {
 				return &finding{level: LevelBlock, path: rel, label: "protected_paths"}
 			}
 		}
-		for _, c := range j.cfg.Contracts {
+		for _, c := range cfg.Contracts {
 			if c.MatchOutput(dir, rel) != "" {
 				return &finding{level: LevelBlock, path: rel, label: "contract"}
 			}
@@ -344,10 +359,10 @@ func (j *judge) classifyRel(rel string, own, dir bool) *finding {
 	}
 	if listed {
 		for _, probe := range probes {
-			if j.cfg.Asks(probe) {
+			if cfg.Asks(probe) {
 				return &finding{level: LevelAsk, path: rel, label: "ask_paths"}
 			}
-			if j.cfg.VerifierAsks != nil && j.cfg.VerifierAsks(probe) {
+			if cfg.VerifierAsks != nil && cfg.VerifierAsks(probe) {
 				return &finding{level: LevelAsk, path: rel, label: "verifier configuration"}
 			}
 		}
@@ -372,21 +387,29 @@ func (j *judge) classifyText(value string) *finding {
 	for strings.HasPrefix(rel, "../") {
 		rel = rel[3:]
 	}
-	if f := j.classifyRel(rel, true, strings.HasSuffix(value, "/")); f != nil {
+	cfg := j.cfg
+	if j.bash != nil {
+		root := j.bash.target
+		if root == nil {
+			root = j.bash.defaultRoot
+		}
+		cfg = j.bash.activate(root)
+	}
+	if f := classifyRel(rel, cfg, strings.HasSuffix(value, "/")); f != nil {
 		return f
 	}
 	if filepath.Base(rel) == policyFileName {
 		return &finding{level: LevelAsk, path: rel, label: "policy"}
 	}
-	if j.cfg == nil || !j.cfg.Present {
+	if cfg == nil || !cfg.Present {
 		return nil
 	}
-	for _, g := range j.cfg.ProtectedPaths {
+	for _, g := range cfg.ProtectedPaths {
 		if lit := literalPrefix(g); lit != "" && strings.Contains(value, lit) {
 			return &finding{level: LevelBlock, path: lit, label: "protected_paths"}
 		}
 	}
-	for _, g := range j.cfg.AskPaths {
+	for _, g := range cfg.AskPaths {
 		if lit := literalPrefix(g); lit != "" && strings.Contains(value, lit) {
 			return &finding{level: LevelAsk, path: lit, label: "ask_paths"}
 		}

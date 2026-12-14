@@ -26,36 +26,17 @@ var (
 )
 
 func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
-	return protectCommandAt(kitver.Major(in.RepoRoot), in, cfg, configPresent, configCorrupt, nil)
+	return protectCommandAt(kitver.Major(in.RepoRoot), in, cfg, configPresent, configCorrupt)
 }
 
-func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent, configCorrupt bool, vcsGuard func(vcsInvocation) Decision) Decision {
+func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
 	cmd := in.Command
 	if cmd == "" {
 		return allow()
 	}
 
-	if matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
-		return block("BLOCKED: run substrate verify directly and unmodified; pipes, redirects, and chained commands can hide a failing verdict\n")
-	}
-	if kitMajor < 1 && hasDirectCommit(cmd, in.RepoRoot) {
-		return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification; do not run jj commit, jj describe, jj squash, or git commit directly. If the harness checkpoint cannot own the path (work in another governed repo), run: ./bin/substrate checkpoint --message <msg> --path <path>\n")
-	}
-	if matchAnyLine(reCheckpointSh, cmd) {
-		return block("BLOCKED: invoke checkpoints through the harness lifecycle, not the vendored script directly\n")
-	}
-	if matchAnyLine(reCheckpointCmd, cmd) {
-		if d, blocked := checkSessionBinding(in.SessionID, cmd, "checkpoint"); blocked {
-			return d
-		}
-	}
-	if matchAnyLine(reRestructureCmd, cmd) {
-		if d, blocked := checkSessionBinding(in.SessionID, cmd, "restructure"); blocked {
-			return d
-		}
-	}
-	if matchAnyLine(reRestructureSh, cmd) {
-		return block("BLOCKED: invoke restructures through the harness lifecycle, not the vendored script directly\n")
+	if decision := commandPreflight(in, kitMajor < 1); decision.Level == LevelBlock {
+		return decision
 	}
 
 	if configPresent && configCorrupt {
@@ -68,7 +49,7 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 		if !configPresent {
 			cfg = nil
 		}
-		return guardWholeCommand(in, cfg, vcsGuard)
+		return guardWholeCommand(in, cfg)
 	}
 
 	mutator := commandHasMutator(cmd)
@@ -124,6 +105,33 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 		if lit, asked := askRuleNamed(cmd, mutator, cfg, in.RepoRoot); asked {
 			return askListedPath(lit)
 		}
+	}
+	return allow()
+}
+
+func commandPreflight(in Input, legacy bool) Decision {
+	cmd := in.Command
+	if matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
+		return block("BLOCKED: run substrate verify directly and unmodified; pipes, redirects, and chained commands can hide a failing verdict\n")
+	}
+	if legacy && hasDirectCommit(cmd, in.RepoRoot) {
+		return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification; do not run jj commit, jj describe, jj squash, or git commit directly. If the harness checkpoint cannot own the path (work in another governed repo), run: ./bin/substrate checkpoint --message <msg> --path <path>\n")
+	}
+	if matchAnyLine(reCheckpointSh, cmd) {
+		return block("BLOCKED: invoke checkpoints through the harness lifecycle, not the vendored script directly\n")
+	}
+	if matchAnyLine(reCheckpointCmd, cmd) {
+		if d, blocked := checkSessionBinding(in.SessionID, cmd, "checkpoint"); blocked {
+			return d
+		}
+	}
+	if matchAnyLine(reRestructureCmd, cmd) {
+		if d, blocked := checkSessionBinding(in.SessionID, cmd, "restructure"); blocked {
+			return d
+		}
+	}
+	if matchAnyLine(reRestructureSh, cmd) {
+		return block("BLOCKED: invoke restructures through the harness lifecycle, not the vendored script directly\n")
 	}
 	return allow()
 }

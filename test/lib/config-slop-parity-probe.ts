@@ -157,6 +157,10 @@ writeFileSync(intent.langmapPath, JSON.stringify(intent.langmap));
 writeFileSync(intent.configPath, JSON.stringify({ ...intent.config, prose: { includes: ["guide.md"] } }));
 await intent.blocked("invalid candidate prose key", "guide.md", guide, 'prose: unknown key "includes"');
 
+writeFileSync(intent.configPath, JSON.stringify({ ...intent.config, comment: { ...intent.config.comment, task_format: "^(TODO --|FIXME —) " } }));
+await intent.blocked("invalid reference-free task separator", "target.sh", script.replace("TODO:", "TODO --"),
+	"comment.task_format must require a task reference");
+
 const repair = fixture(repairRepo);
 writeFileSync(repair.configPath, JSON.stringify({ ...repair.config, comment: { policy: "intent" } }));
 await repair.pre("invalid committed configuration", "lib.js", rationale(repair.js), "warn", "committed substrate.json is invalid");

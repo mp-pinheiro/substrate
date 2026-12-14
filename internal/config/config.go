@@ -62,6 +62,14 @@ type Config struct {
 var defaultCommentTags = []string{"SAFETY:", "WHY:", "PERF:", "HACK:"}
 
 func LoadConfig(path string) (*Config, error) {
+	return loadConfig(path, false)
+}
+
+func LoadLegacyPathConfig(path string) (*Config, error) {
+	return loadConfig(path, true)
+}
+
+func loadConfig(path string, legacyPaths bool) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -69,18 +77,27 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("config: read %s: %w", path, err)
 	}
-	return ParseConfig(path, data)
+	return parseConfig(path, data, legacyPaths)
 }
 
 func ParseConfig(path string, data []byte) (*Config, error) {
+	return parseConfig(path, data, false)
+}
+
+func parseConfig(path string, data []byte, legacyPaths bool) (*Config, error) {
 	var top map[string]json.RawMessage
 	switch err := json.Unmarshal(data, &top); {
 	case err == nil && top != nil:
 		cfg := &Config{Present: true}
 		decodeStringSlice(top["profiles"], &cfg.Profiles)
 		decodeStringSlice(top["unscanned"], &cfg.Unscanned)
-		cfg.ProtectedPaths, cfg.ProtectedRules = cfg.decodePathList(top["protected_paths"])
-		cfg.AskPaths, cfg.AskRules = cfg.decodePathList(top["ask_paths"])
+		if legacyPaths {
+			decodeStringSlice(top["protected_paths"], &cfg.ProtectedPaths)
+			decodeStringSlice(top["ask_paths"], &cfg.AskPaths)
+		} else {
+			cfg.ProtectedPaths, cfg.ProtectedRules = cfg.decodePathList(top["protected_paths"])
+			cfg.AskPaths, cfg.AskRules = cfg.decodePathList(top["ask_paths"])
+		}
 		cfg.Scopes = decodeScopes(top["scopes"])
 		cfg.Contracts, cfg.contractsValid = decodeContracts(top["contracts"])
 		if raw := top["checks"]; len(raw) != 0 {

@@ -22,13 +22,15 @@ type scopedState struct {
 	codeSpan    int
 }
 
-func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string, matches []sgMatch, bundle *regexBundle, inventory bool, without int) FileScan {
+func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string, matches []sgMatch, bundle *regexBundle, inventory bool, without int, generated bool) FileScan {
 	result := FileScan{Name: name}
 	if entry.Mode == "ast" && len(matches) == 0 {
 		return result
 	}
 	lines := splitSourceLines(source)
-	spans, code := extractSourceComments(name, source, lines, entry, matches)
+	directivesOnly := s.cfg.Directives()
+	allowDocs := directivesOnly && s.cfg.DocCommentsAllowed()
+	spans, code := extractSourceComments(name, source, lines, entry, matches, allowDocs)
 	if len(spans) == 0 {
 		return result
 	}
@@ -37,8 +39,10 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 		python: entry.ASTLang == "python" || filepath.Ext(name) == ".py",
 		shell:  shellSourceFile(name, entry),
 	}
-	directives := newDirectiveScan(name, entry, source, lines, code, spans)
-	directivesOnly := s.cfg.Directives()
+	var directives directiveScan
+	if !generated {
+		directives = newDirectiveScan(name, entry, source, lines, code, spans, allowDocs)
+	}
 	if inventory {
 		result.lines = lines
 		result.Spans = make([]Span, 0, len(spans))
@@ -62,6 +66,9 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 			}
 		}
 		var doc DocSpan
+		if allowDocs && directives.goKind(span.start)&goTopLevelDoc != 0 && span.lines[0].full {
+			span.doc = true
+		}
 		if span.doc {
 			doc = span.docSpan(name, entry.ASTLang, code)
 			if span.pythonDoc {
@@ -71,16 +78,24 @@ func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string,
 				result.Docs = append(result.Docs, doc)
 			}
 		}
-		exempt := directives.exemptions(span, doc, directivesOnly)
+		var exempt []bool
 		var tails []string
-		if !directivesOnly {
-			exempt, tails = directives.intentDirectiveTails(span, exempt)
+		if generated {
+			exempt = markDirectiveLines(nil, len(span.lines), 0, len(span.lines)-1)
+		} else {
+			exempt = directives.exemptions(span, directivesOnly)
+			if !directivesOnly {
+				exempt, tails = directives.intentDirectiveTails(span, exempt)
+			}
 		}
 		if inventory {
 			result.Spans = append(result.Spans, span.inventory(exempt))
 			for i, line := range span.lines {
 				result.Markers = appendMarkerUses(result.Markers, span.start+i, line.raw)
 			}
+		}
+		if generated {
+			continue
 		}
 
 		if span.doc {
@@ -230,9 +245,18 @@ func (st *scopedState) checkInline(out []Finding, span sourceComment, index int,
 			line.body = tails[i]
 			fromBlock = true
 		}
-		if exemptLine(exempt, i) || st.hasAllowTag(line.body) {
+		exempted := exemptLine(exempt, i)
+		if st.hasAllowTag(line.body) || exempted && (scopedMarkerExempts(line) || legacyRemovalNote(line.body)) {
 			st.breakRuns()
 			st.inline.prevFullline = true
+			continue
+		}
+		if exempted {
+			if !line.full {
+				st.breakRuns()
+			} else if st.inline.proseRun != 0 && st.inline.proseLast == n-1 {
+				st.inline.proseLast = n
+			}
 			continue
 		}
 		comment := line.raw

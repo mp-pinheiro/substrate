@@ -22,13 +22,14 @@ type MarkerUse struct {
 }
 
 type FileScan struct {
-	Name      string
-	Findings  []Finding
-	Spans     []Span
-	Docs      []DocSpan
-	Markers   []MarkerUse
-	Malformed bool
-	lines     []string
+	Name          string
+	Findings      []Finding
+	Spans         []Span
+	Docs          []DocSpan
+	Markers       []MarkerUse
+	Malformed     bool
+	GeneratedLine int
+	lines         []string
 }
 
 func Introduced(current, base FileScan) []Finding {

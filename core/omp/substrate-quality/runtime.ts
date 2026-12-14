@@ -4,7 +4,7 @@
 // state machine that previously lived here was a parallel implementation of
 // internal/lifecycle and is deleted — one home for policy (issue #12 rc #3).
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { engineVersion, runCommand, toolPath } from "./policy";
 
@@ -73,19 +73,90 @@ function kitV1(root: string | null): boolean {
 	return root !== null && V1_VERSION.test(engineVersion(root));
 }
 
-function slopKitV1(root: string): boolean {
-	if (kitV1(root)) return true;
-	const run = (args: string[]) => Bun.spawnSync(args, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-	if (existsSync(join(root, ".jj")) && Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: root })) {
-		const args = ["jj", "--ignore-working-copy", "--no-pager"];
-		const parent = run([...args, "log", "-r", "@", "--no-graph", "-T", "parents.first().commit_id()"]);
-		if (parent.exitCode !== 0 || parent.stdout.length === 0) return false;
-		const version = run([...args, "file", "show", "-r", parent.stdout.toString().trim(), ".substrate/VERSION"]);
-		return version.exitCode === 0 && V1_VERSION.test(version.stdout.toString().trim());
+type SlopKitMemo = Map<string, Promise<boolean>>;
+
+const slopKits = new Map<string, { stamp: string; modern: Promise<boolean> }>();
+
+function readText(path: string): string | undefined {
+	try {
+		return readFileSync(path, "utf8").trim();
+	} catch {
+		return;
 	}
-	if (!existsSync(join(root, ".git")) || !Bun.which("git", { PATH: process.env.PATH ?? "", cwd: root })) return false;
-	const version = run(["git", "cat-file", "blob", "HEAD:.substrate/VERSION"]);
-	return version.exitCode === 0 && V1_VERSION.test(version.stdout.toString().trim());
+}
+
+function gitDir(root: string): string | null {
+	const path = join(root, ".git");
+	const info = statSync(path, { throwIfNoEntry: false });
+	if (!info) return null;
+	if (info.isDirectory()) return path;
+	const pointer = readText(path);
+	return pointer?.startsWith("gitdir: ") ? resolve(root, pointer.slice("gitdir: ".length)) : null;
+}
+
+function fileStamp(path: string): string {
+	const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+	return info ? `${info.ino}:${info.mtimeNs}:${info.ctimeNs}` : "";
+}
+
+function gitHeadStamp(git: string): string {
+	const common = resolve(git, readText(join(git, "commondir")) || ".");
+	const table = fileStamp(join(common, "reftable", "tables.list"));
+	let head = readText(join(git, "HEAD"));
+	let stamp = `${git}\0${common}\0${table}\0${head}`;
+	for (let hops = 0; hops < 5 && head?.startsWith("ref: "); hops++) {
+		const ref = head.slice(5);
+		const dir = /^refs\/(?:bisect|rewritten|worktree)\//.test(ref) ? git : common;
+		head = readText(join(dir, ref));
+		stamp += `\0${head}`;
+		if (!head) return stamp + "\0" + fileStamp(join(common, "packed-refs"));
+	}
+	return stamp;
+}
+
+async function committedOrWorkingKitV1(root: string): Promise<boolean> {
+	if (kitV1(root)) return true;
+	const jjDir = join(root, ".jj");
+	const jj = existsSync(jjDir) && Bun.which("jj", { PATH: process.env.PATH ?? "", cwd: root });
+	const git = jj ? null : gitDir(root);
+	if (!jj && !git) return false;
+	let revision: string;
+	if (git) {
+		revision = `git\0${gitHeadStamp(git)}`;
+	} else {
+		const repo = resolve(jjDir, readText(join(jjDir, "repo")) || "repo");
+		revision = `jj\0${repo}\0${fileStamp(join(repo, "op_heads", "heads"))}\0${fileStamp(join(jjDir, "working_copy", "checkout"))}`;
+	}
+	const stamp = `${fileStamp(join(root, ".substrate", "VERSION"))}\0${revision}`;
+	const cached = slopKits.get(root);
+	if (cached?.stamp === stamp) return cached.modern;
+	const modern = (async () => {
+		const signal = AbortSignal.timeout(handlerBudgetMs());
+		if (jj) {
+			const args = [jj, "--ignore-working-copy", "--no-pager"];
+			const parent = await runCommand(root, [...args, "log", "-r", "@", "--no-graph", "-T", "parents.first().commit_id()"], { signal });
+			if (parent.exitCode !== 0 || !parent.stdout.trim()) return false;
+			const version = await runCommand(root, [...args, "file", "show", "-r", parent.stdout.trim(), ".substrate/VERSION"], { signal });
+			return version.exitCode === 0 && V1_VERSION.test(version.stdout.trim());
+		}
+		const command = Bun.which("git", { PATH: process.env.PATH ?? "", cwd: root });
+		if (!command) return false;
+		const version = await runCommand(root, [command, "cat-file", "blob", "HEAD:.substrate/VERSION"], { signal });
+		return version.exitCode === 0 && V1_VERSION.test(version.stdout.trim());
+	})().catch(() => {
+		if (slopKits.get(root)?.stamp === stamp) slopKits.delete(root);
+		return false;
+	});
+	slopKits.set(root, { stamp, modern });
+	return modern;
+}
+
+function slopKitV1(root: string, memo?: SlopKitMemo): Promise<boolean> {
+	const cached = memo?.get(root);
+	if (cached) return cached;
+	const modern = committedOrWorkingKitV1(root);
+	memo?.set(root, modern);
+	return modern;
 }
 
 function engineHookEnv(root: string, modern = kitV1(root)): Record<string, string> | undefined {
@@ -104,10 +175,10 @@ function engineBaseCmd(root: string): string[] {
 
 // Ensure the engine ledger exists for this session (start creates it; observe
 // requires it). Idempotent: if status answers, the ledger is already live.
-async function engineEnsureStarted(root: string, session: string, cwd?: string): Promise<void> {
+async function engineEnsureStarted(root: string, session: string, cwd?: string, modern?: boolean): Promise<void> {
 	const key = `${root}\0${session}`;
 	if (startedLedgers.has(key)) return;
-	const env = engineHookEnv(root);
+	const env = engineHookEnv(root, modern);
 	const status = await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "status", session], { env });
 	if (status.exitCode !== 0) {
 		await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "start"], {
@@ -120,8 +191,8 @@ async function engineEnsureStarted(root: string, session: string, cwd?: string):
 
 type ToolPhase = { event: "PreToolUse" | "PostToolUse"; toolUseId: string };
 
-async function engineObserve(root: string, session: string, phase?: ToolPhase, cwd?: string): Promise<void> {
-	const env = engineHookEnv(root);
+async function engineObserve(root: string, session: string, phase?: ToolPhase, cwd?: string, modern?: boolean): Promise<void> {
+	const env = engineHookEnv(root, modern);
 	await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "observe"], {
 		env,
 		stdin: JSON.stringify({ session_id: session, hook_event_name: phase?.event, tool_use_id: phase?.toolUseId, cwd: env ? cwd : undefined }),
@@ -196,10 +267,10 @@ async function settleWithin<T>(work: Promise<T>, ms: number, signal?: AbortSigna
 	}
 }
 
-function observeToolPhase(root: string, session: string, phase?: ToolPhase, cwd?: string): Promise<void> {
+function observeToolPhase(root: string, session: string, phase?: ToolPhase, cwd?: string, modern?: boolean): Promise<void> {
 	return withRootLock(root, async () => {
-		await engineEnsureStarted(root, session, cwd);
-		await engineObserve(root, session, phase, cwd);
+		await engineEnsureStarted(root, session, cwd, modern);
+		await engineObserve(root, session, phase, cwd, modern);
 	});
 }
 
@@ -228,6 +299,7 @@ export {
 	engineHookEnv,
 	engineObserve,
 	engineStatus,
+	gitDir,
 	handlerBudgetMs,
 	isReadOnlyTool,
 	kitV1,
@@ -242,4 +314,4 @@ export {
 	trackStop,
 	withRootLock,
 };
-export type { OwnershipStatus, SessionContext };
+export type { OwnershipStatus, SessionContext, SlopKitMemo };

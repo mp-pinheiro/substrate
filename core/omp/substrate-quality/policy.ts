@@ -220,17 +220,6 @@ function hasDirectCommit(command: string, cwd: string): boolean {
 const JJ_VALUES = new Set("-R --repository --color --at-op --at-operation --config --config-file --config-toml".split(" "));
 const GIT_VALUES = new Set("-C -c --git-dir --work-tree --namespace --config-env --exec-path".split(" "));
 const JJ_GROUPS = new Set("file op operation bookmark branch tag config workspace git util sparse".split(" "));
-const JJ_COMMITS = ["commit", "describe", "squash", "split", "metaedit"];
-const JJ_DEFAULT_ALIASES: Record<string, string | undefined> = { b: "bookmark", ci: "commit", desc: "describe", st: "status" };
-const JJ_BUILTINS = new Set(`abandon absorb arrange bisect bookmark commit config converge describe diff diffedit duplicate edit
-	evolution-log evolog file fix gerrit git help interdiff log metaedit new next op operation parallelize prev rebase redo
-	resolve restore revert root run show sign simplify-parents sparse split squash status tag undo unsign util version workspace`.split(/\s+/));
-const GIT_BUILTINS = new Set(`add am annotate apply bisect blame branch cat-file check-attr check-ignore checkout cherry
-	cherry-pick clean clone commit commit-tree config count-objects describe diff diff-files diff-index diff-tree fetch
-	for-each-ref fsck gc grep hash-object help init log ls-files ls-remote ls-tree maintenance merge merge-base mv name-rev
-	notes pack-refs prune pull push range-diff rebase reflog remote repack reset restore rev-list rev-parse revert rm shortlog
-	show show-branch show-ref stash status switch symbolic-ref tag update-index update-ref var verify-commit verify-tag
-	version whatchanged worktree write-tree`.split(/\s+/));
 
 type VcsInvocation = {
 	program: "git" | "jj";
@@ -409,55 +398,6 @@ function leadingCommand(command: string, cwd: string): { command: string; cwd: s
 	return { command: at === 0 ? command : command.slice(at), cwd: current, unresolved: false };
 }
 
-function markerRoot(cwd: string | null, marker: string): string | null {
-	if (cwd === null) return null;
-	try {
-		cwd = realpathSync(cwd);
-	} catch {}
-	for (let dir = cwd; ; dir = dirname(dir)) {
-		if (existsSync(join(dir, marker))) return dir;
-		if (dirname(dir) === dir) return null;
-	}
-}
-
-const KIT_V1 = /^0*[1-9][0-9]*(\.|$)/;
-
-function commitTargetV1(vcs: VcsInvocation, fallback: string): boolean {
-	const marker = ".substrate/VERSION";
-	let root = markerRoot(vcs.target ?? fallback, marker);
-	if (root === null && vcs.workTree !== null) {
-		root = markerRoot(vcs.gitDir ?? markerRoot(vcs.cwd, ".git"), marker);
-	}
-	return root !== null && KIT_V1.test(engineVersion(root));
-}
-
-async function vcsAlias(vcs: VcsInvocation, verb: string, fallback: string): Promise<string[] | string | null> {
-	if (vcs.program === "jj" ? JJ_BUILTINS.has(verb) : GIT_BUILTINS.has(verb)) return null;
-	const root = markerRoot(fallback, ".substrate/VERSION");
-	if (!(root !== null && KIT_V1.test(engineVersion(root))) && !commitTargetV1(vcs, fallback)) return null;
-	const argv = vcs.program === "jj"
-		? ["jj", "--ignore-working-copy", "--no-pager", "--color=never", ...vcs.options,
-			"config", "list", "--include-defaults", "-T", "json(value.as_string_list())", `aliases.${JSON.stringify(verb)}`]
-		: ["git", "--no-pager",
-			...(vcs.gitDir === null ? [] : [`--git-dir=${vcs.gitDir}`]),
-			...(vcs.workTree === null ? [] : [`--work-tree=${vcs.workTree}`]),
-			...vcs.options, "config", "--null", "--get", `alias.${verb}`];
-	try {
-		const { exitCode, stdout } = await runCommand(vcs.execCwd ?? fallback, argv, { signal: AbortSignal.timeout(1000) });
-		if (exitCode === 0) {
-			if (vcs.program === "jj") {
-				const value: unknown = JSON.parse(stdout);
-				if (Array.isArray(value) && value.every((item) => typeof item === "string")) return value;
-			} else {
-				const value = stdout.endsWith("\0") ? stdout.slice(0, -1) : stdout;
-				return value.startsWith("!") ? value.slice(1) : argvWords(value, "git");
-			}
-		}
-	} catch {}
-	const builtin = vcs.program === "jj" && Object.hasOwn(JJ_DEFAULT_ALIASES, verb) ? JJ_DEFAULT_ALIASES[verb] : undefined;
-	return builtin === undefined ? null : [builtin];
-}
-
 const SHELL_PREFIXES = ["if", "then", "elif", "else", "while", "until", "do", "!", "time", "exec", "command", "nohup"];
 const ENV_VALUES = ["--argv0", "--split-string", "--unset"];
 const SUDO_VALUES = "--auth-type --chroot --close-from --command-timeout --group --host --other-user --prompt --role --type --user".split(" ");
@@ -510,60 +450,31 @@ function firstVcsInvocation(command: string, cwd: string): VcsInvocation | null 
 	return null;
 }
 
-async function argvCreatesCommit(argv: string[], cwd: string | null, fallback: string, depth: number, start?: number): Promise<boolean> {
-	if (depth > 8) return false;
-	const [at, scope] = unwrapShellCommand(argv, cwd, start);
-	if (at >= argv.length) return false;
-	if (at !== 0) argv = argv.slice(at);
-	cwd = scope;
-	const program = basename(argv[0]);
-	if (SHELLS.includes(program)) {
-		for (let i = 1; i < argv.length && /^-[^-]/.test(argv[i]); i++) {
-			if (argv[i].includes("c") && i + 1 < argv.length) return shellCreatesCommit(argv[i + 1], cwd, fallback, depth + 1);
-		}
-		return false;
-	}
-	if (program === "eval") return shellCreatesCommit(argv.slice(1).join(" "), cwd, fallback, depth + 1);
-	const vcs = readVcsArgv(argv, cwd);
-	if (vcs === null || vcs.verbIndex < 0) return false;
-	const verb = argv[vcs.verbIndex];
-	if (vcs.program === "git" ? verb === "commit" : JJ_COMMITS.includes(verb)) return commitTargetV1(vcs, fallback);
-	if (vcs.program === "jj" && verb === "util" && argv[vcs.subcommandIndex] === "exec") {
-		const at = vcs.subcommandIndex + (argv[vcs.subcommandIndex + 1] === "--" ? 2 : 1);
-		return argvCreatesCommit(argv.slice(at), vcs.execCwd, fallback, depth + 1);
-	}
-	const alias = await vcsAlias(vcs, verb, fallback);
-	if (typeof alias === "string") {
-		const dir = vcs.workTree ?? (vcs.gitDir === null ? markerRoot(vcs.cwd, ".git") : null) ?? vcs.cwd;
-		const extras = argv.slice(vcs.verbIndex + 1);
-		const script = extras.length === 0 ? alias : `${alias} ${extras.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ")}`;
-		return shellCreatesCommit(script, dir, fallback, depth + 1);
-	}
-	if (alias === null || alias.length === 0) return false;
-	return argvCreatesCommit([...argv.slice(0, vcs.verbIndex), ...alias, ...argv.slice(vcs.verbIndex + 1)], cwd, fallback, depth + 1);
-}
-
-async function shellCreatesCommit(command: string, cwd: string | null, fallback: string, depth: number): Promise<boolean> {
-	const scopes: (string | null)[] = [];
-	for (const section of shellSections(command)) {
-		const words = argvWords(section.text, "shell");
-		const start = commandStart(words);
-		if (words[start] === "cd") {
-			if (section.separator === ";" || section.separator === "&&" || section.separator === "\n") {
-				const path = words[start + 1] === "--" ? start + 2 : start + 1;
-				cwd = words.length === path + 1 ? shellDirectory(words[path], cwd) : null;
+function* legacyTargetDirectories(command: string, cwd: string | null, depth = 0): Generator<string> {
+	if (depth > 8) return;
+	if (cwd) yield cwd;
+	const subshells: Array<string | null> = [];
+	for (const { text, separator } of shellSections(command)) {
+		const argv = argvWords(text, "shell");
+		const [at, scope] = unwrapShellCommand(argv, cwd);
+		const name = basename(argv[at] ?? "");
+		if (name === "cd" && at === commandStart(argv)) {
+			const operand = at + (argv[at + 1] === "--" ? 2 : 1);
+			const dir = argv.length === operand + 1 ? shellDirectory(argv[operand], scope) : null;
+			if (dir !== null) {
+				yield dir;
+				if (["&&", "||", ";", "\n"].includes(separator)) cwd = dir;
 			}
-		} else if (words.length > start && await argvCreatesCommit(words, cwd, fallback, depth, start)) {
-			return true;
+		} else if (SHELLS.includes(name)) {
+			const flag = argv.findIndex((arg, i) => i > at && /^-[^-]*c/.test(arg));
+			if (flag >= 0 && flag + 1 < argv.length) yield* legacyTargetDirectories(argv[flag + 1], scope, depth + 1);
+		} else {
+			const target = readVcsArgv(at === 0 ? argv : argv.slice(at), scope)?.target;
+			if (target && target !== cwd) yield target;
 		}
-		if (section.separator === "(" || section.separator === "{") scopes.push(cwd);
-		if (section.separator === ")" || section.separator === "}") cwd = scopes.pop() ?? fallback;
+		if (separator === "(") subshells.push(cwd);
+		if (separator === ")" && subshells.length) cwd = subshells.pop() ?? null;
 	}
-	return false;
-}
-
-function hasCommitFormV1(command: string, cwd: string): Promise<boolean> {
-	return shellCreatesCommit(command, cwd, cwd, 0);
 }
 
 function hasPush(command: string): boolean {
@@ -717,25 +628,22 @@ async function applyPolicyDecision(decision: PolicyDecision, ctx: ApprovalContex
 
 export {
 	applyPolicyDecision,
-	commandArgv,
 	commandTargetCwd,
-	commandVerbIndex,
 	engineVersion,
 	leadingCommand,
-	readVcsArgv,
 	findGateRoot,
 	firstVcsInvocation,
 	hasGitMutation,
 	hasDirectCommit,
-	hasCommitFormV1,
 	hasRawGitPush,
 	hasPush,
 	findJjRoot,
 	hookDecision,
+	legacyTargetDirectories,
 	pathPolicyPayload,
 	refreshReport,
 	runCommand,
 	SUBSTRATE_POLICY,
 	toolPath,
 };
-export type { ApprovalContext, CommandResult, VcsInvocation };
+export type { ApprovalContext, CommandResult, PolicyDecision, VcsInvocation };

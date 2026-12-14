@@ -52,9 +52,9 @@ func TestGuardReplay(t *testing.T) {
 			unparsed++
 		}
 		input := Input{Command: rec.Command, RepoRoot: root, Cwd: EffectiveCwd(root, rec.Cwd), HookEvent: "PreToolUse"}
-		before := protectCommandAt(0, input, cfg, present, corrupt, nil)
+		before := protectCommandAt(0, input, cfg, present, corrupt)
 		started := time.Now()
-		after := protectCommandAt(1, input, cfg, present, corrupt, nil)
+		after := protectCommandAt(1, input, cfg, present, corrupt)
 		if took := time.Since(started); took > slowest {
 			slowest, slowestCommand = took, rec.Command
 		}

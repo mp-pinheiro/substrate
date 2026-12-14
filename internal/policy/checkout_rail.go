@@ -4,40 +4,14 @@ import (
 	"context"
 	"strings"
 
-	"github.com/mp-pinheiro/substrate/internal/checkout"
-	"github.com/mp-pinheiro/substrate/internal/config"
-	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
-func ProtectCommandWithCheckoutRail(ctx context.Context, in Input, cfg *config.Config, major int, present, corrupt, explicitRoot bool, otherOwned func(metadata, session, target string) (root, ledgerSession string, err error)) Decision {
-	var guard func(vcsInvocation) Decision
-	if major >= 1 && validSession(in.SessionID) {
-		guard = checkoutRail(ctx, in, explicitRoot, otherOwned)
-	}
-	return protectCommandAt(major, in, cfg, present, corrupt, guard)
-}
-
-func checkoutRail(ctx context.Context, in Input, explicitRoot bool, otherOwned func(metadata, session, target string) (root, ledgerSession string, err error)) func(vcsInvocation) Decision {
-	var visited map[string]bool
-	var session string
-	return func(inv vcsInvocation) Decision {
-		if !movesJJCheckout(inv) {
+func checkoutRail(ctx context.Context, session string, otherOwned func(metadata, session, target string) (root, ledgerSession string, err error)) func(string) Decision {
+	visited := make(map[string]bool)
+	return func(root string) Decision {
+		if visited[root] {
 			return allow()
-		}
-		root := jjInvocationCheckout(inv, in.RepoRoot)
-		if root == "" || visited[root] || kitver.Major(root) < 1 {
-			return allow()
-		}
-		if visited == nil {
-			visited = make(map[string]bool)
-			session = in.SessionID
-			if explicitRoot && strings.HasPrefix(session, "substrate-omp-") {
-				key := checkout.Key(in.RepoRoot)
-				if strings.HasSuffix(session, "-"+key) {
-					session = strings.TrimSuffix(session, key)
-				}
-			}
 		}
 		visited[root] = true
 		repo := vcs.Repo{Root: root, Kind: vcs.KindJJ}
@@ -62,18 +36,6 @@ func jjInvocationCheckout(inv vcsInvocation, fallback string) string {
 		target = fallback
 	}
 	return vcsRoot(target, ".jj")
-}
-
-func HasGovernedJJCommit(in Input) bool {
-	found := false
-	j := judgeShell(in, nil, func(inv vcsInvocation) Decision {
-		if !found && inv.program == "jj" && inv.commitForm() {
-			root := jjInvocationCheckout(inv, in.RepoRoot)
-			found = root != "" && hasGateRoot(root)
-		}
-		return allow()
-	})
-	return j == nil || found
 }
 
 func movesJJCheckout(inv vcsInvocation) bool {

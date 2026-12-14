@@ -106,7 +106,7 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 		entry, ok := extMap[ext]
 		if !ok {
 			if s, err := os.Stat(filepath.Join(repoRoot, path)); err == nil && !s.IsDir() {
-				interp := shebangInterp(filepath.Join(repoRoot, path))
+				interp := shebangInterp(filepath.Join(repoRoot, path), major >= 1)
 				if interp != "" {
 					for _, sb := range shebangRows {
 						for _, m := range sb.interps {
@@ -240,7 +240,7 @@ func compactJSON(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(buf.Bytes())
 }
 
-func shebangInterp(path string) string {
+func shebangInterp(path string, modern bool) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -249,6 +249,10 @@ func shebangInterp(path string) string {
 	line, err := bufio.NewReader(f).ReadString('\n')
 	if err != nil && line == "" {
 		return ""
+	}
+	if modern {
+		name, _ := config.ScopedShebangInterpreter(line)
+		return name
 	}
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "#!") {

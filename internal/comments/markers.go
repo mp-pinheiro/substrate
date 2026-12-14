@@ -32,7 +32,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		}
 	}
 	var jobs []scanJob
-	sources := make(map[string]string)
+	sources := make(map[string][]byte)
 	for _, rel := range files {
 		path := filepath.Join(root, rel)
 		info, err := os.Lstat(path)
@@ -42,7 +42,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		entry, ok := lm.EntryFor(path)
+		entry, ok := s.fileEntry(lm, rel, path)
 		if !ok || !config.IsSourceMode(entry.Mode, true) || !s.cfg.ScopeAllows(rel, entry.Profile) {
 			continue
 		}
@@ -52,7 +52,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 		}
 		if bytes.Contains(data, []byte("gate:allow-")) {
 			jobs = append(jobs, scanJob{path: path, entry: entry})
-			sources[path] = string(data)
+			sources[path] = data
 		}
 	}
 	astSet, err := s.extractAST(ctx, jobs, false)
@@ -61,7 +61,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 	}
 	bundles := map[string]*regexBundle{}
 	for _, job := range jobs {
-		source := sources[job.path]
+		source := string(sources[job.path])
 		lines := splitSourceLines(source)
 		matches := astSet[job.path]
 		ast := legacyASTComments(matches)
@@ -75,9 +75,16 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			return result, err
 		}
 		name := strings.TrimPrefix(job.path, root+"/")
+		generated := false
+		if s.Scoped {
+			_, generated = GeneratedHeader(name, sources[job.path])
+		}
 		scan := func(scoped bool, without int) []Finding {
 			if scoped && s.Scoped {
-				return s.scanScoped(name, job.entry, source, matches, bundle, false, without).Findings
+				if generated {
+					return nil
+				}
+				return s.scanScoped(name, job.entry, source, matches, bundle, false, without, false).Findings
 			}
 			return scanLines(name, job.entry, lines, ast, bundle, s.allowTagsRe, scoped, without)
 		}
@@ -92,7 +99,7 @@ func (s *Scanner) Markers(ctx context.Context, lm *config.LangMap, root string, 
 			continue
 		}
 		if s.Scoped {
-			spans, _ := extractSourceComments(name, source, lines, job.entry, matches)
+			spans, _ := extractSourceComments(name, source, lines, job.entry, matches, false)
 			for _, span := range spans {
 				for i, line := range span.lines {
 					reportMarkers(&result, name, span.start+i, line.raw, base, scan)

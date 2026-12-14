@@ -15,7 +15,7 @@ printf '1.0.0\n' > .substrate/VERSION
 mkdir -p scratch unscanned
 printf 'scratch/\n' > .gitignore
 printf 'alpha\nbeta\n' > scratch/retained.yml
-printf '{".yml":{"mode":"line","markers":["#"]},".py":{"mode":"ast","ast_lang":"python","markers":["#"]},".json":{"mode":"exempt"},".js":{"mode":"line","markers":["//"],"block":[["/*","*/"]]},".ts":{"mode":"ast","ast_lang":"typescript","markers":["//"],"block":[["/*","*/"]]}}\n' > .substrate/langmap.json
+printf '{".yml":{"mode":"line","markers":["#"]},".py":{"mode":"ast","ast_lang":"python","markers":["#"]},".json":{"mode":"exempt"},".go":{"mode":"line","markers":["//"]},".js":{"mode":"line","markers":["//"],"block":[["/*","*/"]]},".ts":{"mode":"ast","ast_lang":"typescript","markers":["//"],"block":[["/*","*/"]]}}\n' > .substrate/langmap.json
 printf '{"comment":{"policy":"directives"},"prose":{"include":["README.md"]},"protected_paths":["protected.yml","base#hash.yml","legal notice.md"],"ask_paths":["answer.yml"],"unscanned":["unscanned/**"]}\n' > substrate.json
 printf 'alpha\nbeta\n' > project.yml
 printf 'alpha\r\nbeta\r\n' > crlf.yml
@@ -46,5 +46,7 @@ for nested in tools/linter tracked/linter; do
     git -C "$nested" add inside.yml
     git -C "$nested" -c user.name=fixture -c user.email=fixture@example.net -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm nested
 done
-env -u WSL_INTEROP -u WSL_DISTRO_NAME HOME="$T" bun "$KIT_ROOT/test/lib/write-refusal-probe.ts" "$KIT_ROOT" "$PWD" "$T/legacy"
+for probe in write-refusal-probe cross-kit-write-probe; do
+    env -u WSL_INTEROP -u WSL_DISTRO_NAME HOME="$T" bun "$KIT_ROOT/test/lib/$probe.ts" "$KIT_ROOT" "$PWD" "$T/legacy"
+done
 printf '%s passed\n' "$SUITE"

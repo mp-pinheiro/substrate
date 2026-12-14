@@ -43,6 +43,7 @@ func rule(pack, id, expr string, checks ...boundary) pattern {
 }
 
 const chatAttribution = `\([ \t]*\{[ \t]*["“]attribution["”][ \t]*:[ \t]*\{[ \t]*["“]attributableIndex["”][ \t]*:[ \t]*["“][0-9]+-[0-9]+["”][ \t]*\}[ \t]*\}?[ \t]*\)`
+const chatCitationTurn = `turn[0-9]+(?:search|view|news|image|video|finance|sports|weather|time|calculator|product|file|open|fetch|ref)[0-9]+`
 
 var chatAttributionTarget = regexp.MustCompile("^" + chatAttribution + "$")
 
@@ -52,18 +53,21 @@ var patterns = []pattern{
 		`\[[0-9]+(?::[0-9]+)?†source\]|【[0-9]+(?::[0-9]+)?†source】|\[sources?:[ \t]*[0-9]+\]|`+
 		`【[0-9]+†L[0-9]+-L?[0-9]+】|\[(?:attached_file|web):[0-9]+\]|`+
 		chatAttribution+`|\boai_citation:[0-9]+‡[a-z0-9]+(?:[.-][a-z0-9]+)*\b|`+
-		`\b(?:oaicite|turn[0-9]+(?:search|view|news|image|video|finance|sports|weather|time|calculator|product|file|open|fetch|ref)[0-9]+)\b`),
+		`\b(?:oaicite|`+chatCitationTurn+`|(?:file)?cite(?:`+chatCitationTurn+`)+)\b`),
 	rule(config.PackChatbotVoice, "assistant-identity", `(?i)\b(?:as an AI language model|as a large language model)\b`),
 	rule(config.PackChatbotVoice, "assistant-identity", `(?i)\b(?:but )?as an AI(?: agent| assistant| model| developed by [[:alnum:]][[:alnum:] .-]*)?[ \t]*,`, clauseStart),
-	rule(config.PackChatbotVoice, "knowledge-cutoff", `(?i)\b(?:as of my (?:last|latest) (?:knowledge|training)|(?:up to|as of) my (?:knowledge cutoff|last (?:training|knowledge) update))\b`),
+	rule(config.PackChatbotVoice, "knowledge-cutoff", `(?i)\b(?:as of my (?:last|latest) (?:knowledge|training)|(?:up to|as of) my (?:knowledge cutoff|last (?:training|knowledge) update)|as of my last update)\b`),
 
 	rule(config.PackChatbotVoice, "praise", `(?i)\b(?:great (?:question|point|catch|idea)|excellent (?:question|point)|(?:you're|you are) (?:absolutely|totally|completely|exactly) (?:right|correct))\b`),
+	rule(config.PackChatbotVoice, "praise", `(?i)\b(?:good catch|nice catch|you(?:['\x{2019}]re| are) right)\b`, listSentenceStart, replyTail),
 	rule(config.PackChatbotVoice, "praise", `(?i)(?:(?:ótima|excelente|boa) pergunta|(?:você|vc) (?:está|tá|tem) (?:absolutamente|totalmente|completamente|toda a) (?:cert[oa]|razão))`, latinBounds),
 	rule(config.PackChatbotVoice, "opener", `(?:Certainly|Of course|Absolutely|Sure thing|Great|Perfect|Excellent|Awesome)!`, sentenceStart),
+	rule(config.PackChatbotVoice, "opener", `(?i)\b(?:sure!\s+here(?:['\x{2019}]s| (?:is|are))|here(?:['\x{2019}]s| is) a (?:concise |suggested )?commit message)\b`, listSentenceStart),
 	rule(config.PackChatbotVoice, "opener", `(?i)(?:com certeza|claro)!`, latinBounds),
 	rule(config.PackChatbotVoice, "service-closer", `(?i)\b(?:I hope (?:this|that|it) helps|hope (?:this|that) helps|happy (?:coding|hacking))\b`),
 	rule(config.PackChatbotVoice, "service-closer", `(?i)(?:espero que (?:isso |isto )?(?:ajude|tenha ajudado)|qualquer dúvida,? (?:é só|estou))`, latinBounds),
 	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:let me know if|(?:I'm|I am|I'd be) (?:happy|glad) to help|is there anything else|would you like me to|if you(?:'d| would) like,? I can)\b`),
+	rule(config.PackChatbotVoice, "offer", `(?i)\bhappy to help\b`, listClauseStart),
 	rule(config.PackChatbotVoice, "offer", `(?i)\b(?:please )?feel free to\b`, listClauseStart),
 	rule(config.PackChatbotVoice, "offer", `(?i)(?:fique à vontade para|me avise se|se quiser,? posso)`, latinBounds),
 	rule(config.PackChatbotVoice, "availability", `(?i)\b(?:while|although) specific details (?:are|remain) (?:limited|scarce)\b`),
@@ -206,6 +210,11 @@ func runeBefore(text string, start int) rune {
 func runeAfter(text string, end int) rune {
 	r, _ := utf8.DecodeRuneInString(text[end:])
 	return r
+}
+
+func replyTail(text string, _, end int) bool {
+	tail := strings.TrimLeft(text[end:], " \t")
+	return tail == "" || strings.ContainsRune(",.!?:;\r\n\u2013\u2014", runeAfter(tail, 0))
 }
 
 func latin(r rune) bool {

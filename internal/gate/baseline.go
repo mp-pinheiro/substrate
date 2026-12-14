@@ -26,6 +26,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 		warn("baseline: cannot read metrics: %v", err)
 		return 1
 	}
+	applySlopWriteCounts(currentMetrics, currentDir, flags.slopMetrics)
 
 	var newBaseline map[string]interface{}
 
@@ -64,10 +65,12 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 
 		_, ranVerifier := flags.nativeSkipMetrics[skippedTestsAdopted]
 		keepVerifier := (!ranVerifier || os.Getenv("SUBSTRATE_FILE_LIST") != "") && kitver.Major(filepath.Dir(baselinePath)) >= 1
+		root := filepath.Dir(baselinePath)
 		for k, ov := range oldMetrics {
 			_, inCurrent := currentMetrics[k]
 			verifierKey := keepVerifier && strings.HasPrefix(k, skippedTestsPrefix)
-			if !inCurrent && (oldDir[k] == "hi" || verifierKey) {
+			if !inCurrent && (oldDir[k] == "hi" || verifierKey || flags.slopMetrics[k].preserve ||
+				(flags.slopV1 && isSlopMetric(k) && slopPathPresent(root, k))) {
 				currentMetrics[k] = ov
 				currentDir[k] = oldDir[k]
 			}
@@ -75,7 +78,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 
 		slopTightenOnly := flags.slopV1 && !flags.adoptsBaseline()
 		for k, cur := range currentMetrics {
-			if acceptSet[k] {
+			if acceptSet[k] || flags.slopMetrics[k].recordable {
 				continue
 			}
 			dir := currentDir[k]
@@ -94,7 +97,7 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 				}
 				old = cur
 			}
-			if dir == "hi" {
+			if dir == "hi" || flags.slopMetrics[k].preserve {
 				currentMetrics[k] = NumberMax(old, cur)
 			} else {
 				currentMetrics[k] = NumberMin(old, cur)
@@ -269,6 +272,15 @@ func WriteBaseline(baselinePath, metricsOut, configPath string, flags PreflightF
 	}
 	logx.Out().Successf("baseline tightened at %s", baselinePath)
 	return 0
+}
+
+func slopPathPresent(root, key string) bool {
+	_, rel, _ := strings.Cut(key, ":")
+	if !filepath.IsLocal(rel) {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(root, rel))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func buildBaselineMap(metrics map[string]Number, dirs map[string]string) map[string]interface{} {

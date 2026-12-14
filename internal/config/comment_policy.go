@@ -134,8 +134,12 @@ func decodeCommentPolicy(raw json.RawMessage) (CommentPolicy, error) {
 		p.DocComments = *docComments
 	}
 	if taskFormat != nil {
-		if _, err := regexp.Compile(*taskFormat); err != nil {
+		format, err := regexp.Compile(*taskFormat)
+		if err != nil {
 			return p, fmt.Errorf("comment.task_format is not a valid regular expression: %w", err)
+		}
+		if matchesReferenceFreeTask(format) {
+			return p, fmt.Errorf("comment.task_format must require a task reference")
 		}
 		p.TaskFormats = []string{*taskFormat}
 	}
@@ -246,7 +250,7 @@ func (c *Config) SlopCheckDisabled(name string) bool {
 		return false
 	}
 	return matches(c.disabledChecks) &&
-		(c.basePolicyErr != nil || c.comparison != nil && matches(c.comparison.disabledChecks))
+		(c.comparison == nil || matches(c.comparison.disabledChecks))
 }
 
 func (c *Config) Directives() bool {

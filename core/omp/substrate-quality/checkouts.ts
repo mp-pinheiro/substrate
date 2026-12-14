@@ -1,11 +1,11 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findGateRoot, firstVcsInvocation, leadingCommand, toolPath } from "./policy";
 import type { VcsInvocation } from "./policy";
-import { engineStatus, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, withRootLock } from "./runtime";
-import type { OwnershipStatus, SessionContext } from "./runtime";
+import { engineStatus, gitDir, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, withRootLock } from "./runtime";
+import type { OwnershipStatus, SessionContext, SlopKitMemo } from "./runtime";
 
 type Ledger = {
 	repoRoot?: string;
@@ -28,12 +28,13 @@ type CheckoutSelection = { root: string; status: OwnershipStatus | null; otherPe
 
 const sessions = new Map<string, SessionCheckouts>();
 const bashRoutes = new WeakMap<object, BashRoute>();
+const writeTargets = new WeakMap<object, Promise<FileTarget[]>>();
 
-function canonical(path: string): string {
+function canonical(path: string, preserve = false): string {
 	try {
-		return realpathSync(path);
+		return preserve ? realpathSync.native(path) : realpathSync(path);
 	} catch {
-		return resolve(path);
+		return preserve ? path : resolve(path);
 	}
 }
 
@@ -45,23 +46,16 @@ function checkoutRoot(cwd: string): string | null {
 	return linked && kitV1(linked) ? canonical(linked) : null;
 }
 
-function slopCheckoutRoot(cwd: string): string | null {
-	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+async function slopCheckoutRoot(cwd: string, memo?: SlopKitMemo, follow = true): Promise<string | null> {
+	for (let dir = isAbsolute(cwd) ? cwd : resolve(cwd); ; dir = dirname(dir)) {
+		if (follow) dir = canonical(dir, true);
 		const known = existsSync(join(dir, ".substrate", "VERSION"));
 		if (known || existsSync(join(dir, ".git")) || existsSync(join(dir, ".jj"))) {
-			if (slopKitV1(dir)) return dir;
+			if (await slopKitV1(dir, memo)) return dir;
 			if (known) return null;
 		}
 		if (dirname(dir) === dir) return null;
 	}
-}
-
-function gitDir(root: string): string | null {
-	const path = join(root, ".git");
-	if (!existsSync(path)) return null;
-	if (statSync(path).isDirectory()) return path;
-	const pointer = readFileSync(path, "utf8").trim();
-	return pointer.startsWith("gitdir: ") ? resolve(root, pointer.slice("gitdir: ".length)) : null;
 }
 
 function metadataDir(root: string, shared = kitV1(root)): string | null {
@@ -177,17 +171,6 @@ function checkoutForReceipt(ctx: SessionContext, roots: string[], receipt: strin
 	return null;
 }
 
-function mayNeedCheckoutRail(ctx: SessionContext, route: BashRoute): boolean {
-	if (!route.root || route.invocation?.program !== "jj") return false;
-	const metadata = metadataDir(route.root, true);
-	if (!metadata) return false;
-	const prefix = join(metadata, "substrate", "agent-sessions") + "/";
-	for (const [root, path] of sessionState(ctx).ledgers) {
-		if (root !== route.root && path.startsWith(prefix) && readLedger(path)?.ownedPaths?.length) return true;
-	}
-	return false;
-}
-
 function bashCheckout(event: { input: object }, cwd: string): BashRoute {
 	const cached = bashRoutes.get(event);
 	if (cached) return cached;
@@ -205,31 +188,51 @@ function bashCheckout(event: { input: object }, cwd: string): BashRoute {
 	return route;
 }
 
-const OMP_URL = /^[a-z][a-z0-9+.-]+:\//i;
-const HASHLINE_HEADER = /^\[(?:(.+)#[0-9a-f]{4}|([^#]+))\]$/i;
+const URI_LIKE_WRITE = /^[a-z][a-z0-9+.-]*:\//i;
+const HIERARCHICAL_URI = /^[a-z][a-z0-9+.-]*:\/\//i;
+const OMP_SCHEME = /^(?:skill|rule|memory|out|agent|history|session|proc|cfg|ssh|security|vault|issue|pr|mr|git|mcp|omp|help|attachment|conflict):\/\//i;
+const OMP_LOCAL = /^local:\//i;
+const NON_DRIVE_SCHEME = /^(?![a-z]:[/\\])[a-z][a-z0-9+.-]*:/i;
+const HASHLINE_HEADER = /^\[(?:([\s\S]+)#[0-9a-f]{4}|([^#]+))\]$/i;
 const HASHLINE_SECTION = /^\[(?:(.+)#[0-9a-f]{4}|(.+))\]$/i;
 const PATCH_FILE = /^\*\*\*[ \t]+(?:Add|Update|Delete|Edit)[ \t]+File:[ \t]*(.+)$/;
 
-function ompOperand(path: string): string | null {
-	const header = HASHLINE_HEADER.exec(path.trimEnd());
-	path = header?.[1] ?? header?.[2] ?? path;
-	path = path.replace(/^:(?=[/\\~]|\.\.?[/\\]|[a-z]:)/i, "").replace(/^@(?=[/\\]|~(?:\/|$)|[a-z]:[/\\]|[a-z][a-z0-9+.-]+:\/)/i, "");
+function registeredOperand(path: string): boolean {
+	return OMP_SCHEME.test(path) || OMP_LOCAL.test(path) ||
+		(!NON_DRIVE_SCHEME.test(path) && /[/\\]local:\/\/(?=[^/]|$)/i.test(path));
+}
+
+function ompOperand(path: string, write = true): string | null {
+	if (write) {
+		const header = HASHLINE_HEADER.exec(path.trimEnd());
+		path = header?.[1] ?? header?.[2] ?? path;
+		const raw = path.trim();
+		if (URI_LIKE_WRITE.test(raw) && !win32.isAbsolute(raw) && !/^file:\/\//i.test(raw)) return null;
+	}
+	path = path.replace(/^:(?=[/\\~]|\.\.?[/\\]|[a-z]:)/i, "");
+	if (path.startsWith("@")) {
+		const withoutAt = path.slice(1);
+		if (win32.isAbsolute(withoutAt) || withoutAt === "~" || withoutAt.startsWith("~/") || registeredOperand(withoutAt)) {
+			path = withoutAt;
+		}
+	}
 	path = path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
-	if (OMP_URL.test(path)) {
-		if (!/^file:\/\//i.test(path)) return null;
+	if (/^file:\/\//i.test(path)) {
 		try {
-			return fileURLToPath(path);
+			path = fileURLToPath(path);
 		} catch {
 			return null;
 		}
+	} else if (registeredOperand(path) || !write && HIERARCHICAL_URI.test(path) && !win32.isAbsolute(path)) {
+		return null;
 	}
 	if (path.startsWith("~")) {
 		const home = homedir();
 		path = path.startsWith("~/") || path.startsWith("~\\") ? home + path.slice(1) : join(home, path.slice(1));
 	}
 	if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) {
-		const drive = /^([a-z]):[/\\](.*)$/i.exec(path.trim());
-		if (drive) return join("/mnt", drive[1].toLowerCase(), resolve("/", drive[2].replace(/\\/g, "/")));
+		const drive = /^([a-z]):[/\\](.*)$/i.exec(win32.normalize(path.trim()));
+		if (drive) return join("/mnt", drive[1].toLowerCase(), drive[2].replace(/\\/g, "/"));
 	}
 	return path;
 }
@@ -294,41 +297,64 @@ function freeformPaths(patch: string): string[] {
 	return paths;
 }
 
-function fileTargets(event: ToolInput, cwd: string): FileTarget[] {
+function fileTargets(event: ToolInput, cwd: string): Promise<FileTarget[]> {
+	const cached = writeTargets.get(event);
+	if (cached) return cached;
+	const targets = resolveFileTargets(event, cwd);
+	writeTargets.set(event, targets);
+	return targets;
+}
+
+async function resolveFileTargets(event: ToolInput, cwd: string): Promise<FileTarget[]> {
 	const primary = toolPath(event.input);
 	const writes = event.toolName === "edit" || event.toolName === "write" || event.toolName === "apply_patch";
 	const targets: FileTarget[] = [];
-	const add = (raw: string, extra: boolean) => {
+	const memo: SlopKitMemo = new Map();
+	let session: Promise<string | null> | undefined;
+	const add = async (raw: string, extra: boolean) => {
 		if (!raw) return;
 		const normalized = writes ? ompOperand(raw) : raw;
 		if (normalized) {
-			const abs = resolve(cwd, normalized);
-			const lexical = writes ? slopCheckoutRoot(dirname(abs)) : findGateRoot(dirname(abs));
-			if (lexical && (writes || kitV1(lexical))) {
-				const root = canonical(lexical);
-				const path = lexical === root ? abs : join(root, relative(lexical, abs));
-				if (!targets.some((item) => item.path === path)) targets.push({ path, root, modern: true });
+			const path = writes && isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
+			const parent = dirname(path);
+			let root = writes ? await slopCheckoutRoot(parent, memo) : findGateRoot(parent);
+			if (writes && !root) {
+				const lexical = findGateRoot(parent);
+				if (lexical) {
+					if (await slopKitV1(lexical, memo)) root = canonical(lexical);
+					else if (normalized !== raw && await (session ??= slopCheckoutRoot(cwd, memo))) {
+						if (!targets.some((item) => item.path === path)) targets.push({ path, root: lexical, modern: false });
+						return;
+					}
+				} else {
+					root = await slopCheckoutRoot(parent, memo, false) ?? await (session ??= slopCheckoutRoot(cwd, memo));
+				}
+			}
+			if (root && (writes || kitV1(root))) {
+				if (!targets.some((item) => item.path === path)) targets.push({ path, root: canonical(root), modern: true });
 				return;
 			}
 		}
 		if (extra) return;
 		const abs = resolve(cwd, raw);
 		const root = findGateRoot(dirname(abs));
-		if (root && !kitV1(root) && (normalized !== null || !slopKitV1(root))) targets.push({ root, path: abs, modern: false });
+		if (root && !kitV1(root) && (normalized !== null || !await slopKitV1(root, memo))) {
+			targets.push({ root, path: abs, modern: false });
+		}
 	};
-	add(primary, false);
+	await add(primary, false);
 	if (writes) {
 		const input = event.input;
-		if ("file_path" in input && typeof input.file_path === "string" && input.file_path !== primary) add(input.file_path, true);
+		if ("file_path" in input && typeof input.file_path === "string" && input.file_path !== primary) await add(input.file_path, true);
 		if ("paths" in input && Array.isArray(input.paths)) {
-			for (const path of input.paths) if (typeof path === "string") add(path, true);
+			for (const path of input.paths) if (typeof path === "string") await add(path, true);
 		}
 		if ("edits" in input && Array.isArray(input.edits)) {
-			for (const edit of input.edits) if (edit && typeof edit.rename === "string") add(edit.rename, true);
+			for (const edit of input.edits) if (edit && typeof edit.rename === "string") await add(edit.rename, true);
 		}
 		const patch = "input" in input && typeof input.input === "string" ? input.input :
 			"_input" in input && typeof input._input === "string" ? input._input : "";
-		if (patch) for (const path of freeformPaths(patch)) add(path, true);
+		if (patch) for (const path of freeformPaths(patch)) await add(path, true);
 	}
 	return targets;
 }
@@ -375,7 +401,6 @@ export {
 	ompOperand,
 	fileTargets,
 	markWritten,
-	mayNeedCheckoutRail,
 	metadataDir,
 	observedFingerprint,
 	rememberCheckout,

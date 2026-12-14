@@ -47,6 +47,7 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 	shebangInterps := parseShebang2(langmap)
 	var findings []string
 	rc := 0
+	inputs, _ := ctx.Value(gateBaseKey{}).(*slopGateInputs)
 
 	for _, f := range inv {
 		if f == ownerPath || isClaimed(claims, f) {
@@ -58,8 +59,16 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 				continue
 			}
 		}
-		if ext == "" && shebangInterps != nil {
-			interp := shebangInterp(filepath.Join(repoRoot, f))
+		if inputs != nil && inputs.err == nil {
+			claimed, err := inputs.claimedAcrossBase(ctx, repoRoot, f)
+			if err != nil {
+				return 2, nil, err.Error(), nil
+			}
+			if claimed {
+				continue
+			}
+		} else if inputs == nil && ext == "" && shebangInterps != nil {
+			interp := shebangInterp(filepath.Join(repoRoot, f), false)
 			if interp != "" && shebangInterps[interp] {
 				continue
 			}
@@ -84,6 +93,32 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 	}
 
 	return rc, nil, strings.Join(findings, "\n"), nil
+}
+
+func (in *slopGateInputs) claimedAcrossBase(ctx context.Context, root, name string) (bool, error) {
+	if !in.cfg.MayScanSource(in.lm, name) || in.cfg.Unscans(name) {
+		return false, nil
+	}
+	var data []byte
+	var found bool
+	var err error
+	if in.candidate.Tree != "" {
+		data, found, err = in.candidate.ReadFile(ctx, name)
+	} else {
+		data, found, err = ReadWorktreeFile(root, name)
+	}
+	if err != nil || !found {
+		return false, err
+	}
+	if _, ok := in.cfg.ScopedEntryForChange(in.lm, name, data, nil); ok {
+		return true, nil
+	}
+	before, _, err := in.base.ReadFile(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	_, claimed := in.cfg.ScopedEntryForChange(in.lm, name, data, before)
+	return claimed, nil
 }
 
 func isClaimed(claims []byte, path string) bool {

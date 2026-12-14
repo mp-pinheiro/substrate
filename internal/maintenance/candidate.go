@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/transaction"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -93,32 +94,47 @@ func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, d
 		return fmt.Errorf("prepare candidate: mkdir: %w", err)
 	}
 
+	comparison := ""
 	if base != "" {
 		res, err := xshell.Run(ctx, "git", "cat-file", "-e", base+"^{commit}")
 		if err == nil && res.Code == 0 {
-			if err := xshell.Check(xshell.Run(ctx, "git", "archive", "--format=tar", "--output="+archive, base)); err != nil {
-				return fmt.Errorf("prepare candidate: git archive %s: %w", base, err)
-			}
-			if err := xshell.Check(xshell.Run(ctx, "tar", "-xf", archive, "-C", candidateDir)); err != nil {
-				return fmt.Errorf("prepare candidate: tar extract: %w", err)
-			}
-			if err := PreserveModes(candidateDir); err != nil {
-				return fmt.Errorf("prepare candidate: %w", err)
+			if useVersionedParent(ctx, base) {
+				root, err := os.Getwd()
+				if err != nil {
+					return fmt.Errorf("prepare candidate: get source root: %w", err)
+				}
+				if _, err := transaction.CheckoutCandidateParent(ctx, root, candidateDir, base); err != nil {
+					return fmt.Errorf("prepare candidate: %w", err)
+				}
+				comparison = base
+			} else {
+				if err := xshell.Check(xshell.Run(ctx, "git", "archive", "--format=tar", "--output="+archive, base)); err != nil {
+					return fmt.Errorf("prepare candidate: git archive %s: %w", base, err)
+				}
+				if err := xshell.Check(xshell.Run(ctx, "tar", "-xf", archive, "-C", candidateDir)); err != nil {
+					return fmt.Errorf("prepare candidate: tar extract: %w", err)
+				}
+				if err := PreserveModes(candidateDir); err != nil {
+					return fmt.Errorf("prepare candidate: %w", err)
+				}
 			}
 		}
 	}
 
-	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "init", "-q", "--initial-branch=main")); err != nil {
-		return fmt.Errorf("prepare candidate: git init: %w", err)
+	if comparison == "" {
+		if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "init", "-q", "--initial-branch=main")); err != nil {
+			return fmt.Errorf("prepare candidate: git init: %w", err)
+		}
+		if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "add", "-f", "-A")); err != nil {
+			return fmt.Errorf("prepare candidate: stage dependency comparison tree: %w", err)
+		}
+		tree, err := xshell.RunIn(ctx, candidateDir, "git", "write-tree")
+		if err := xshell.Check(tree, err); err != nil {
+			return fmt.Errorf("prepare candidate: snapshot dependency comparison tree: %w", err)
+		}
+		comparison = strings.TrimSpace(string(tree.Stdout))
 	}
-	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "add", "-f", "-A")); err != nil {
-		return fmt.Errorf("prepare candidate: stage dependency comparison tree: %w", err)
-	}
-	tree, err := xshell.RunIn(ctx, candidateDir, "git", "write-tree")
-	if err := xshell.Check(tree, err); err != nil {
-		return fmt.Errorf("prepare candidate: snapshot dependency comparison tree: %w", err)
-	}
-	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "update-ref", dependencyBaseRef, strings.TrimSpace(string(tree.Stdout)))); err != nil {
+	if err := xshell.Check(xshell.RunIn(ctx, candidateDir, "git", "update-ref", dependencyBaseRef, comparison)); err != nil {
 		return fmt.Errorf("prepare candidate: retain dependency comparison tree: %w", err)
 	}
 
@@ -146,6 +162,26 @@ func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, d
 	}
 
 	return nil
+}
+
+func useVersionedParent(ctx context.Context, base string) bool {
+	if revisionKitMajor(ctx, "", base) >= 1 {
+		return true
+	}
+	kitRoot, err := resolveKitRoot()
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(kitRoot, "VERSION"))
+	return err == nil && kitver.ParseMajor(string(data)) >= 1
+}
+
+func revisionKitMajor(ctx context.Context, root, ref string) int {
+	version, err := xshell.RunInC(ctx, root, "git", "show", ref+":.substrate/VERSION")
+	if err != nil || version.Code != 0 {
+		return 0
+	}
+	return kitver.ParseMajor(string(version.Stdout))
 }
 
 func RenderCandidate(ctx context.Context, candidateDir, renderHome, output string, c *Context) error {
@@ -209,6 +245,12 @@ func RenderCandidate(ctx context.Context, candidateDir, renderHome, output strin
 }
 
 func GateCandidate(ctx context.Context, candidateDir, output, callerHome string, c *Context) (resultErr error) {
+	major := kitver.Major(candidateDir)
+	if c.Checkpoint && major >= 1 {
+		if err := transaction.CheckMessage(candidateDir, c.Message); err != nil {
+			return fmt.Errorf("checkpoint %w", err)
+		}
+	}
 	if err := xshell.Check(xshell.Run(ctx, "git", "-C", candidateDir, "add", "-f", "-A")); err != nil {
 		return fmt.Errorf("gate candidate: git add: %w", err)
 	}
@@ -241,6 +283,10 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 		"HOME=" + callerHome,
 		"SUBSTRATE_DEPENDENCY_BASE=" + dependencyBaseRef,
 	}
+	if major >= 1 || revisionKitMajor(ctx, candidateDir, dependencyBaseRef) >= 1 {
+		gateEnv = append(gateEnv, "SUBSTRATE_MAINTENANCE_CANDIDATE=1", "SUBSTRATE_SLOP_SOURCE_ROOT="+sourceRoot,
+			"SUBSTRATE_DEPENDENCY_TREE=", "SUBSTRATE_FILE_LIST=", "SUBSTRATE_CHECKPOINT_PATHS=", "GITHUB_EVENT_NAME=", "GITHUB_EVENT_PATH=")
+	}
 	runGate := func(args ...string) ([]byte, error) {
 		res, err := xshell.RunInEnv(ctx, candidateDir, gateEnv, bin, append([]string{"gate"}, args...)...)
 		combined := append(res.Stdout, res.Stderr...)
@@ -267,7 +313,7 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 			fmt.Fprintf(os.Stderr, "maintenance blocked: initial debt requires --accept-baseline\n")
 			return fmt.Errorf("gate candidate: initial debt requires --accept-baseline")
 		}
-	} else if c.AcceptBaseline && kitver.Major(candidateDir) >= 1 {
+	} else if c.AcceptBaseline && major >= 1 {
 		out, err := runGate("--update-baseline")
 		combined = append(combined, out...)
 		if err != nil {

@@ -163,7 +163,7 @@ func RunChecks(ctx *RunContext, specs []checkSpec, claimsData []byte) error {
 	for _, spec := range specs {
 		var disabled bool
 		if slopInputs != nil && (spec.Name == commentsCheck || spec.Name == proseCheck) {
-			disabled = slopInputs.err == nil && slopInputs.cfg.SlopCheckDisabled(spec.Name)
+			disabled = slopInputs.err == nil && slopInputs.cfg.SlopCheckDisabled(spec.Name) && !slopInputs.scansTracking(spec.Name)
 		} else {
 			disabled = isDisabled(spec.Name, ctx.Config)
 		}

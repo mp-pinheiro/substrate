@@ -29,13 +29,21 @@ func EnforceJJ(in Input, repoRoot string) Decision {
 		return allow()
 	}
 	if reGitMutate.match(cmd) {
-		return block("BLOCKED: this repo is jj-managed — use substrate_checkpoint after direct verification, not direct VCS mutation (see docs/jj-workflow.md).\n")
+		return jjMutationDecision()
 	}
 	if reGitPush.match(cmd) {
 		if reTagPush.match(cmd) {
 			return allow()
 		}
-		return block("BLOCKED: use the guarded publication workflow, not git push, in this jj-managed repo (release tags are the exception: 'git push origin vX.Y.Z'). See docs/jj-workflow.md.\n")
+		return jjPushDecision()
 	}
 	return allow()
+}
+
+func jjMutationDecision() Decision {
+	return block("BLOCKED: this repo is jj-managed — use substrate_checkpoint after direct verification, not direct VCS mutation (see docs/jj-workflow.md).\n")
+}
+
+func jjPushDecision() Decision {
+	return block("BLOCKED: use the guarded publication workflow, not git push, in this jj-managed repo (release tags are the exception: 'git push origin vX.Y.Z'). See docs/jj-workflow.md.\n")
 }

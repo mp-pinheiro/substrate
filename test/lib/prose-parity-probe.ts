@@ -25,7 +25,20 @@ const boundaryMessages: [string, string][] = [
 	["fix: keep retries\n\n- adjust the retry count\nCertainly! The parser now handles tabs.", "prose/chatbot-voice: opener"],
 	["fix: keep retries\n\nNotes for reviewers:\nFeel free to ask for a revision.", "prose/chatbot-voice: offer"],
 	["fix: keep retries\nAs an AI assistant, I cannot run the tests.", "prose/chatbot-voice: assistant-identity"],
+	["fix: handle nil config\n\nNote: As of my last update, the API accepts nil.", "prose/chatbot-voice: knowledge-cutoff: As of my last update"],
 ];
+
+const voicePreambles: [string, string][] = [
+	["Sure! Here's a concise commit message for these changes.", "opener"],
+	["Good catch, that value was wrong.", "praise"],
+	["Nice catch!", "praise"],
+	["Happy to help!", "offer"],
+	["You're right, this belongs in the cache.", "praise"],
+	["As of my last update, this is not supported.", "knowledge-cutoff"],
+	["Here's a commit message that summarizes the changes:", "opener"],
+].map(([text, rule]): [string, string] => [`fix: keep retries\n\n${text}`, `prose/chatbot-voice: ${rule}`]);
+const gluedCitations = ["citeturn0search0", "citeturn0search0turn0news2", "fileciteturn0file0"];
+const quoteArg = (message: string) => `'${message.replaceAll("'", "'\\''")}'`;
 
 type HookResult = { code: number | null; stdout: string; stderr: string };
 type OmpOutcome = { blocks: unknown[]; warnings: unknown[]; asks: string[] };
@@ -60,22 +73,26 @@ async function omp(toolName: string, input: object, ctx = context): Promise<OmpO
 function pairedBlock(label: string, hook: HookResult, other: OmpOutcome, ...details: string[]) {
 	assert(hook.code === 2 && hook.stdout === "" && details.every((detail) => hook.stderr.includes(detail)),
 		`${label}: expected Claude refusal with ${JSON.stringify(details)}, got ${JSON.stringify(hook)}`);
-	assert(other.blocks[0] === hook.stderr.trimEnd() && other.asks.length === 0 && other.warnings.length === 0,
+	assert(other.blocks.length === 1 && other.blocks[0] === hook.stderr.trimEnd() && other.asks.length === 0 && other.warnings.length === 0,
 		`${label}: Claude stderr differs from omp block: ${JSON.stringify({ hook, other })}`);
+}
+
+function pairedAllow(label: string, hook: HookResult, other: OmpOutcome) {
+	assert(hook.code === 0 && hook.stderr === "" && hook.stdout === "", `${label}: Claude did not silently allow: ${JSON.stringify(hook)}`);
+	assert(!other.blocks.length && !other.asks.length && !other.warnings.length, `${label}: omp did not silently allow: ${JSON.stringify(other)}`);
 }
 
 if (scenario === "markdown") {
 	const guide = join(root, "guide.md");
 	const original = readFileSync(guide, "utf8");
-	async function check(label: string, text: string, details: string[] = [], edit = false) {
+	async function check(label: string, text: string, details: string[] = [], edit = false, noApproval = false) {
 		const input = edit ? { old_string: readFileSync(guide, "utf8"), new_string: text } : { content: text };
-		const hook = claude("protect-paths", edit ? "Edit" : "Write", { ...input, file_path: guide });
-		const other = await omp(edit ? "edit" : "write", { ...input, path: guide });
+		const hook = claude("protect-paths", edit ? "Edit" : "Write", { ...input, file_path: guide }, noApproval ? "dontAsk" : "default");
+		const other = await omp(edit ? "edit" : "write", { ...input, path: guide }, noApproval ? headless : context);
 		if (details.length > 0) {
 			pairedBlock(label, hook, other, ...details);
 		} else {
-			assert(hook.code === 0 && hook.stderr === "" && hook.stdout === "", `${label}: Claude did not silently allow: ${JSON.stringify(hook)}`);
-			assert(!other.blocks.length && !other.asks.length && !other.warnings.length, `${label}: omp did not silently allow: ${JSON.stringify(other)}`);
+			pairedAllow(label, hook, other);
 		}
 	}
 	const hit = (line: number, rule = "chat-citation") => `guide.md:${line}: prose/artifacts: ${rule}:`;
@@ -93,9 +110,16 @@ if (scenario === "markdown") {
 	await check("list context survives a lazy line", `- Read the file.\nThe next step follows.\n  \`\`\`\n  ${citation}\nOutside the list ${citation}.\n`, [hit(5)]);
 	await check("documented Markdown citation label", "The entry shows [oai_citation:0‡IMDb](https://www.imdb.com/name/nm0947835/).\n", [`${hit(1)} oai_citation:0‡IMDb`]);
 	await check("indented list and fence stay in a lazy quote", `> The reply had sources:\n    - turn0search3 shows the latency.\n    \`\`\`\n    ${citation}\n`);
+	await check("task text that starts with quote punctuation", `- [ ] > The record shows ${citation}.\n`, [hit(1)], true);
+	await check("task text that starts with fence punctuation", `- [x] ~~~ The record shows ${citation}.\n`, [hit(1)]);
+	await check("task text that starts with HTML", `- [ ] <div> The record shows ${citation}.\n`, [hit(1)]);
+	await check("quoted indented code cannot take a lazy paragraph", `>     make install\nThe next step shows ${citation}.\n`, [hit(2)]);
+	await check("quoted HTML cannot take a lazy paragraph", `> <img src="diagram.png">\nThe diagram shows ${citation}.\n`, [hit(2)]);
+	await check("quoted HTML remains a block on marked lines only", `> <div>\n> Ignore ${citation}.\nThe next step shows ${citation}.\n`, [hit(3)]);
 	const artifacts = [
 		`^[See the entry.]({"attribution":{"attributableIndex":"1009-1"}})`,
 		"【29†L582-L589】", "[attached_file:1]", "[web:1]", "\uEA010\uEA02",
+		...gluedCitations,
 	];
 	for (const token of artifacts) {
 		await check(`documented citation ${token}`, `The entry contains ${token}.\n`, [hit(1)]);
@@ -104,6 +128,15 @@ if (scenario === "markdown") {
 		writeFileSync(guide, `|Read|Entry|\n|-|-|\n|Parse|${citation}|\n`);
 		await check("table padding does not create a finding", `| Read | Entry |\n| - | - |\n| Parse | ${citation} |\n`, [], true);
 		await check("edited table row is new", `| Read | Entry |\n| - | - |\n| Write | ${citation} |\n`, [hit(3)], true);
+		const table = `The flags are:\n| Flag | Meaning |\n| --- | --- |\n| old | ${citation} |\n| new | old text |\n`;
+		writeFileSync(guide, table);
+		await check("table beside a paragraph leaves other rows unchanged", table.replace("old text", "new text"), [], true);
+		const markedTable = table.replace(`${citation} |\n`, `${citation} | ${marker}\n`);
+		writeFileSync(guide, markedTable);
+		await check("marked table row beside a paragraph keeps its marker", markedTable.replace("old text", "new text"), [], true, true);
+		const markedSentence = `The source shows ${citation} ${marker}\nin the old log.\n`;
+		writeFileSync(guide, markedSentence);
+		await check("marked line remains unchanged when its sentence changes", markedSentence.replace("old log", "new log"), [], true, true);
 		const referenced = `See [the guide.] The entry contains ${citation}.`;
 		const definition = "\n\n[the guide.]: /guide\n";
 		writeFileSync(guide, referenced + "\n");
@@ -143,6 +176,8 @@ if (scenario === "markdown") {
 	const rejected: [string, string][] = [
 		["fix(parser)!: Certainly! The parser has a length limit.", "prose/chatbot-voice: opener: Certainly!"],
 		...boundaryMessages,
+		voicePreambles[0],
+		[`docs: note the release ${gluedCitations[0]}`, `prose/artifacts: chat-citation: ${gluedCitations[0]}`],
 	];
 	await own(0);
 	for (const [i, [message, detail]] of rejected.entries()) {
@@ -160,8 +195,8 @@ if (scenario === "markdown") {
 			`omp refused an ordinary commit: ${JSON.stringify(result)}`);
 	}
 } else {
-	const inspect = (message: string) => ({ command: `jj describe -m '${message}'` });
-	const messages: [string, string][] = scenario === "strict"
+	const inspect = (message: string) => ({ command: `jj describe -m ${quoteArg(message)}` });
+	const messages: [string, string][] = scenario === "git-bash" ? [] : scenario === "strict"
 		? [
 			["fix(api): leverage the cache for retries", "prose/vocabulary: ai-word"],
 			["fix(api): retry once — not twice", "prose/typography: em-dash"],
@@ -179,6 +214,7 @@ if (scenario === "markdown") {
 			["fix: keep retries\n\nIf you have any questions, feel free to reach out.", "prose/chatbot-voice: offer"],
 			["fix: keep retries\n\nThe timeout, based on available information, is 30 seconds.", "prose/chatbot-voice: availability"],
 			...boundaryMessages,
+			...voicePreambles,
 		];
 	for (const [message, detail] of messages) {
 		const input = inspect(message);
@@ -196,6 +232,52 @@ if (scenario === "markdown") {
 			const guard = claude("protect-command", "Bash", input);
 			assert(!guard.stderr.includes("prose/"), `command guard refused ordinary message wording: ${JSON.stringify(guard)}`);
 			pairedBlock(message, guard, await omp("bash", input), "checkpoint transaction");
+		}
+	}
+	if (scenario === "git-bash" || scenario === "bash") {
+		const forms = [
+			"git commit -m MSG",
+			"git commit --message MSG",
+			"git commit -mMSG",
+			"git commit --message=MSG",
+			"git commit -am MSG",
+			"git -C . -c commit.gpgsign=false commit -qamMSG",
+		];
+		if (scenario === "bash") {
+			forms.push(
+				"jj commit -mMSG", "jj ci --message=MSG",
+				"jj describe -mMSG", "jj desc --message MSG",
+				"jj squash -mMSG", "jj squash -m MSG",
+				"jj split -mMSG guide.md", "jj split -m MSG guide.md",
+				"jj metaedit -m MSG", "jj metaedit --message=MSG",
+			);
+		}
+		for (const form of forms) {
+			const token = "oaicite";
+			const input = { command: form.replace("MSG", quoteArg(`fix: remove ${token}`)) };
+			const convention = claude("enforce-conventional-commits", "Bash", input);
+			assert(convention.code === 0 && convention.stdout === "" && convention.stderr === "",
+				`${form}: Claude duplicated the message refusal: ${JSON.stringify(convention)}`);
+			pairedBlock(form, claude("protect-command", "Bash", input), await omp("bash", input),
+				"checkpoint transaction", `prose/artifacts: chat-citation: ${token}`);
+		}
+		const allowedForms = scenario === "git-bash" ? [
+			"git merge --no-ff -m MSG HEAD",
+			"git merge --no-ff -qmMSG HEAD",
+			"git commit-tree HEAD^{tree} -p HEAD -m MSG",
+			"git update-ref refs/heads/main $(git commit-tree HEAD^{tree} -p HEAD -mMSG)",
+		] : [
+			"jj new -m MSG",
+			"jj new --message=MSG",
+			"jj workspace --color never add --message=MSG ../workspace",
+			"jj workspace add -mMSG ../workspace",
+		];
+		for (const form of allowedForms) {
+			const input = { command: form.replace("MSG", quoteArg("fix: remove oaicite")) };
+			pairedBlock(form, claude("protect-command", "Bash", input), await omp("bash", input),
+				"Rewrite the commit message in plain language.", "prose/artifacts: chat-citation: oaicite");
+			const clean = { command: form.replace("MSG", quoteArg("Preserve the retry state")) };
+			pairedAllow(form, claude("protect-command", "Bash", clean), await omp("bash", clean));
 		}
 	}
 }

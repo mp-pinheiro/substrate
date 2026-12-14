@@ -8,7 +8,7 @@ import (
 const maxLicenseHolderWords = 16
 const maxLicenseHolderBytes = 200
 
-var licenseRole = regexp.MustCompile(`(?i)^(?:the )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|organi[sz]ation|library)(?: (?:and|or) (?:the |its )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents))*$`)
+var licenseRole = regexp.MustCompile(`(?i)^(?:the )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|organi[sz]ation|library|suppliers?)(?: (?:and(?:/or)?|or) (?:the |its |their )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|suppliers?))*$`)
 
 type licenseWord struct {
 	value string

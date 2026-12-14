@@ -122,7 +122,7 @@ func TestDirectivePayloadSyntaxAndSites(t *testing.T) {
 		{"python", "a.py", "import os # noqa: F401 # The vendor drops the first connection.\n", []int{1}},
 		{"python", "a.py", "import os # type: ignore # noqa: F401 # The vendor drops the first connection.\n", []int{1}},
 		{"python", "a.py", "import os # type: ignore # noqa: F401\n", nil},
-		{"shell", "a.sh", "x=1\n# shellcheck disable=SC2086 # The vendor drops the first connection.\necho $x\n", []int{2}},
+		{"shell", "a.sh", "x=1\n# shellcheck disable=SC2086 # The vendor drops the first connection.\necho $x\n", nil},
 		{"typescript", "a.ts", "/* webpackChunkName: 'fixture' */\nexport const value = 1;\n", []int{1}},
 		{"typescript", "a.ts", "export const p = import(\n /* webpackChunkName: 'fixture' */\n './fixture'\n);\n", nil},
 		{"typescript", "a.ts", "export const p = import(\n // webpackChunkName: 'fixture'\n './fixture'\n);\n", nil},

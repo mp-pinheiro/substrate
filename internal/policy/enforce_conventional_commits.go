@@ -35,14 +35,7 @@ func EnforceConventionalCommits(in Input, repoRoot string) Decision {
 		return allow()
 	}
 	if reJJCommitForms.match(cmd) && !reConventional.match(cmd) {
-		return block("BLOCKED: commit message must follow Conventional Commits — 'type(scope): subject'. Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert (append ! for breaking). Example: jj commit -m 'feat(auth): add login'.\n")
-	}
-	proseCheck := messageProseCheck{root: repoRoot}
-	if err := proseCheck.shell(cmd); err != nil {
-		return block(err.Error() + "\n")
-	}
-	if warning := proseCheck.warning(); warning != "" {
-		return Decision{Level: LevelWarn, Message: warning}
+		return conventionalCommitFormat()
 	}
 	return allow()
 }
@@ -183,104 +176,4 @@ func committedMessageFiles(root string) (func(string) ([]byte, bool, error), err
 		}
 		return nil, false, fmt.Errorf("unexpected Git object type for %q: %s", object, header)
 	}, nil
-}
-
-func (c *messageProseCheck) shell(source string) error {
-	list, ok := parseShell(source)
-	if !ok {
-		return nil
-	}
-	return c.list(list)
-}
-
-func (c *messageProseCheck) list(list *shList) error {
-	for _, pipeline := range list.pipelines {
-		for _, command := range pipeline.cmds {
-			if command.group != nil {
-				if err := c.list(command.group); err != nil {
-					return err
-				}
-			}
-			if err := c.words(command.words); err != nil {
-				return err
-			}
-			for _, word := range command.words {
-				for _, part := range word.parts {
-					if part.kind == partSubst {
-						if err := c.shell(part.text); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (c *messageProseCheck) words(words []shWord) error {
-	if len(words) < 3 {
-		return nil
-	}
-	program, literal := messageLiteral(words[0])
-	if !literal || filepath.Base(program) != "jj" {
-		return nil
-	}
-	verb := 1
-	for ; verb < len(words); verb++ {
-		option, ok := messageLiteral(words[verb])
-		if !ok {
-			return nil
-		}
-		if !strings.HasPrefix(option, "-") {
-			break
-		}
-		name, _, attached := strings.Cut(option, "=")
-		if !attached && jjValueFlags[name] {
-			verb++
-		}
-	}
-	if verb >= len(words) {
-		return nil
-	}
-	switch words[verb].literalText() {
-	case "commit", "ci", "describe", "desc", "squash":
-	default:
-		return nil
-	}
-	for i := verb + 1; i < len(words); i++ {
-		arg, literal := messageLiteral(words[i])
-		if !literal {
-			continue
-		}
-		if arg == "--" {
-			break
-		}
-		flag, message, attached := strings.Cut(arg, "=")
-		if flag != "-m" && flag != "--message" {
-			continue
-		}
-		if !attached {
-			i++
-			if i == len(words) {
-				break
-			}
-			message, literal = messageLiteral(words[i])
-		}
-		if literal {
-			if err := c.message(message); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func messageLiteral(word shWord) (string, bool) {
-	for _, part := range word.parts {
-		if part.kind != partLiteral || !part.quoted && strings.ContainsAny(part.text, "*?[{~") {
-			return "", false
-		}
-	}
-	return word.literalText(), true
 }

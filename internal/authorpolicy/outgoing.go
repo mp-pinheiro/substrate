@@ -95,13 +95,17 @@ func (p *Policy) checkCI(ctx context.Context, root string, args []string) error 
 				return err
 			}
 			if kept {
-				return p.checkCommitRanges(ctx, root, "", []update{rangeToCheck}, nil)
+				shallow, err := p.ciShallowBoundaries(ctx, root)
+				if err != nil {
+					return err
+				}
+				return p.checkCommitRanges(ctx, root, "", []update{rangeToCheck}, nil, shallow)
 			}
 		}
 	}
 	shallow, err := gitOutput(ctx, root, "", "rev-parse", "--is-shallow-repository")
 	if err != nil || shallow != "false" {
-		return fmt.Errorf("cannot check complete CI author history against %s; set actions/checkout fetch-depth: 0", p.path)
+		return p.ciShallowError()
 	}
 	var known []string
 	if push {
@@ -122,7 +126,34 @@ func (p *Policy) checkCI(ctx context.Context, root string, args []string) error 
 			known = []string{tip}
 		}
 	}
-	return p.checkCommitRanges(ctx, root, "", []update{rangeToCheck}, known)
+	return p.checkCommitRanges(ctx, root, "", []update{rangeToCheck}, known, nil)
+}
+
+func (p *Policy) ciShallowError() error {
+	return fmt.Errorf("cannot check complete CI author history against %s; set actions/checkout fetch-depth: 0", p.path)
+}
+
+func (p *Policy) ciShallowBoundaries(ctx context.Context, root string) (map[string]bool, error) {
+	shallow, err := gitOutput(ctx, root, "", "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return nil, p.ciShallowError()
+	}
+	if shallow == "false" {
+		return nil, nil
+	}
+	path, err := gitOutput(ctx, root, "", "rev-parse", "--path-format=absolute", "--git-path", "shallow")
+	if err != nil {
+		return nil, p.ciShallowError()
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, p.ciShallowError()
+	}
+	boundaries := make(map[string]bool)
+	for _, id := range strings.Fields(string(data)) {
+		boundaries[id] = true
+	}
+	return boundaries, nil
 }
 
 func ancestorCommit(ctx context.Context, root, ancestor, commit string) (bool, error) {
@@ -374,10 +405,10 @@ func (p *Policy) checkRanges(ctx context.Context, root, gitDir string, updates [
 	if err != nil || shallow != "false" {
 		return fmt.Errorf("cannot check complete outgoing history; fetch a full history before checking authors against %s", p.path)
 	}
-	return p.checkCommitRanges(ctx, root, gitDir, updates, known)
+	return p.checkCommitRanges(ctx, root, gitDir, updates, known, nil)
 }
 
-func (p *Policy) checkCommitRanges(ctx context.Context, root, gitDir string, updates []update, known []string) error {
+func (p *Policy) checkCommitRanges(ctx context.Context, root, gitDir string, updates []update, known []string, shallow map[string]bool) error {
 	for _, u := range updates {
 		args := []string{"log", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ae", u.new + "^{commit}", "--not"}
 		if !zeroID(u.old) {
@@ -390,6 +421,15 @@ func (p *Policy) checkCommitRanges(ctx context.Context, root, gitDir string, upd
 		out, err := gitOutput(ctx, root, gitDir, append(args, "--")...)
 		if err != nil {
 			return fmt.Errorf("cannot inspect outgoing range %s..%s for %s; fetch the remote base: %w", u.old, u.new, p.path, err)
+		}
+		if len(shallow) != 0 {
+			for remaining := out; remaining != ""; {
+				revision, pair, _ := strings.Cut(remaining, "\x00")
+				_, remaining, _ = strings.Cut(pair, "\x00")
+				if shallow[revision] {
+					return p.ciShallowError()
+				}
+			}
 		}
 		for out != "" {
 			revision, tail, haveRevision := strings.Cut(out, "\x00")

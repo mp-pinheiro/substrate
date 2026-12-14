@@ -1,7 +1,7 @@
 // User-scoped OMP enforcement installed by `substrate bootstrap`. Repository
 // behavior comes from the target repo's vendored scripts and substrate.json.
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
 	bashCheckout,
@@ -12,7 +12,6 @@ import {
 	chooseCheckout,
 	fileTargets,
 	markWritten,
-	mayNeedCheckoutRail,
 	observedFingerprint,
 	ompOperand,
 	rememberCheckout,
@@ -22,22 +21,21 @@ import { initializeRuntime, writeRuntimeState } from "./substrate-quality/identi
 import { registerBlockedTool, registerSessionLifecycle } from "./substrate-quality/lifecycle";
 import {
 	applyPolicyDecision,
-	commandArgv,
 	commandTargetCwd,
-	commandVerbIndex,
 	hasDirectCommit,
-	hasCommitFormV1,
 	hasGitMutation,
 	hasRawGitPush,
 	hasPush,
 	findGateRoot,
 	findJjRoot,
 	hookDecision,
+	legacyTargetDirectories,
 	pathPolicyPayload,
 	runCommand,
 	SUBSTRATE_POLICY,
 	toolPath,
 } from "./substrate-quality/policy";
+import type { PolicyDecision } from "./substrate-quality/policy";
 import { registerReadNote } from "./substrate-quality/read-note";
 import { registerRestructureTool } from "./substrate-quality/restructure";
 import {
@@ -51,7 +49,9 @@ import {
 	kitV1,
 	ledgerSession,
 	observeToolPhase,
+	sessionLedgerPrefix,
 	settleWithin,
+	slopKitV1,
 	stopInFlight,
 	withRootLock,
 } from "./substrate-quality/runtime";
@@ -75,28 +75,137 @@ const GATE_TOOLS: Record<string, true> = {
 };
 const DIRECT_COMMIT = "BLOCKED: use the substrate_checkpoint tool after direct verification. It enforces ownership, runs the gate, tightens the baseline, and commits locally. A commit in a repository outside Substrate runs normally when the command names it with git -C <path>.";
 
-type ScanTarget = { root: string; primary: boolean; paths?: string[] };
+type ScanTarget = { root: string; primary: boolean; paths?: string[]; modern?: boolean };
 type ToolObservation = ScanTarget & { ledger?: string; before?: string; changed?: boolean };
+const bashRoutes = new WeakMap<object, string[] | null>();
+const modernBash = new WeakSet<object>();
+const bashCapabilities = new Map<string, Promise<boolean>>();
+const pinnedBashCapabilities = new Map<string, Promise<boolean>>();
 
 function blockedBash(reason: string): { block: true; reason: string } {
 	return { block: true, reason };
 }
-function trackingTargets(event: ToolInput, ctx: SessionContext): ScanTarget[] {
+
+function runBashHook(cwd: string, engine: string, args: string[], stdin: string) {
+	return runCommand(cwd, [engine, "hook", ...args], { env: { PATH: process.env.PATH ?? "" }, stdin });
+}
+
+async function advertisedBashPolicy(cwd: string, engine: string): Promise<boolean> {
+	let supported = bashCapabilities.get(engine);
+	if (!supported) {
+		supported = runCommand(cwd, [engine, "capabilities"]).then((result) => {
+			if (result.exitCode !== 0) {
+				throw new Error(result.stderr.trim() || `Substrate capability check exited ${result.exitCode}`);
+			}
+			return result.stdout.split(/\r?\n/).includes("hook.bash-policy");
+		});
+		bashCapabilities.set(engine, supported);
+	}
+	return supported;
+}
+
+function pathBashEngine(cwd: string): string | null {
+	return Bun.which("substrate-engine", { PATH: process.env.PATH ?? "", cwd });
+}
+
+async function bashPolicyEngine(cwd: string): Promise<string | null> {
+	const engine = pathBashEngine(cwd);
+	if (!engine) return null;
+	if (await advertisedBashPolicy(cwd, engine)) return engine;
+
+	const session = checkoutRoot(cwd);
+	if (!session || !await slopKitV1(session)) return null;
+	const root = realpathSync(session);
+
+	const key = `${engine}\0${root}`;
+	let pinned = pinnedBashCapabilities.get(key);
+	if (!pinned) {
+		pinned = runBashHook(cwd, engine, ["bash-policy", "--targets"],
+			JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command: "pwd" } })).then((result) => {
+			if (result.exitCode !== 0) return false;
+			const roots: unknown = JSON.parse(result.stdout);
+			return Array.isArray(roots) && roots.includes(root);
+		});
+		pinnedBashCapabilities.set(key, pinned);
+	}
+	return await pinned ? engine : null;
+}
+
+function legacyJjBlock(command: string, cwd: string) {
+	if (hasGitMutation(command, cwd)) {
+		return blockedBash("BLOCKED: this repo is jj-managed, so VCS changes go through substrate_checkpoint after direct verification (see docs/jj-workflow.md). Git aimed at another repository runs normally when the command names it with git -C <path>.");
+	}
+	if (hasRawGitPush(command, cwd) && !/(--tags|\sv\d)/.test(command)) {
+		return blockedBash("BLOCKED: use 'jj git push', not 'git push', in this jj-managed repo (release tags are the exception: 'git push origin vX.Y.Z'). See docs/jj-workflow.md.");
+	}
+}
+
+function legacyPush(command: string): boolean {
+	return hasPush(command) && !/\s-R\s/.test(command);
+}
+
+async function legacyPushBlock(root: string) {
+	const result = await runCommand(root, [".substrate/push-gate.sh"]);
+	if (result.exitCode === 0) return;
+	const report = [result.stdout, result.stderr].join("\n").trim().split("\n").slice(-25).join("\n");
+	return blockedBash(`blocked: push guard rejected this state\n${report}`);
+}
+
+async function legacySessionBash(cwd: string, engine: string, stdin: string) {
+	let chosen: PolicyDecision | undefined;
+	for (const hook of ["protect-command", "enforce-jj", "enforce-conventional-commits", "gate-before-push"]) {
+		const result = await runBashHook(cwd, engine, [hook], stdin);
+		const decision = hookDecision(result, "BLOCKED: Bash governance guard failed");
+		if (decision.level === "block") return decision;
+		if (decision.level === "ask" || (decision.level === "warn" && !chosen)) chosen = decision;
+	}
+	return chosen;
+}
+
+async function legacyTouchesModern(event: ToolInput, cwd: string, session: string | null): Promise<boolean> {
+	if (session && await slopKitV1(session)) return true;
+	const checked = new Set([session]);
+	const input = event.input as { cwd?: unknown; command?: unknown };
+	const shellCwd = typeof input.cwd === "string" ? resolve(cwd, input.cwd) : cwd;
+	for (const target of legacyTargetDirectories(String(input.command ?? ""), shellCwd)) {
+		const root = findGateRoot(target);
+		if (!root || checked.has(root)) continue;
+		checked.add(root);
+		if (await slopKitV1(root)) return true;
+	}
+	return false;
+}
+
+async function trackingTargets(event: ToolInput, ctx: SessionContext): Promise<ScanTarget[]> {
 	if (GATE_TOOLS[event.toolName] || isReadOnlyTool(event.toolName, event.input)) return [];
 	if (event.toolName === "bash") {
-		const { root } = bashCheckout(event, ctx.cwd);
+		let roots = bashRoutes.get(event);
+		if (roots === undefined) {
+			const engine = await bashPolicyEngine(ctx.cwd);
+			roots = null;
+			if (engine) {
+				const route = await runBashHook(ctx.cwd, engine, ["bash-policy", "--targets"],
+					JSON.stringify({ tool_name: "Bash", cwd: ctx.cwd, tool_input: event.input }));
+				if (route.exitCode === 0) roots = JSON.parse(route.stdout) as string[];
+				else if (route.exitCode !== 3) throw new Error(route.stderr.trim() || `Substrate Bash routing exited ${route.exitCode}`);
+			}
+			bashRoutes.set(event, roots);
+		}
+		if (roots !== null) return roots.map((root) => ({ root, primary: true, modern: true }));
+		const { root, sessionRoot } = bashCheckout(event, ctx.cwd);
+		if (pathBashEngine(ctx.cwd) && !await bashPolicyEngine(ctx.cwd) && await legacyTouchesModern(event, ctx.cwd, sessionRoot)) {
+			return sessionRoot ? [{ root: sessionRoot, primary: true }] : [];
+		}
 		return checkoutRoots(ctx, root).map((checkout) => ({ root: checkout, primary: checkout === root }));
 	}
-	const pathsByRoot = new Map<string, string[]>();
-	for (const { root, path, modern } of fileTargets(event, ctx.cwd)) {
+	const pathsByRoot = new Map<string, ScanTarget & { paths: string[] }>();
+	for (const { root, path, modern } of await fileTargets(event, ctx.cwd)) {
 		if (!modern && /^file:\/\//i.test(toolPath(event.input))) continue;
-		const paths = pathsByRoot.get(root);
-		if (paths) paths.push(path);
-		else pathsByRoot.set(root, [path]);
+		const target = pathsByRoot.get(root);
+		if (target) target.paths.push(path);
+		else pathsByRoot.set(root, { root, paths: [path], primary: true, modern });
 	}
-	if (pathsByRoot.size > 0) {
-		return [...pathsByRoot].map(([root, paths]) => ({ root, paths, primary: true }));
-	}
+	if (pathsByRoot.size > 0) return [...pathsByRoot.values()];
 	const root = toolPath(event.input) ? null : checkoutRoot(ctx.cwd);
 	return root ? [{ root, primary: true }] : [];
 }
@@ -326,9 +435,10 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// mirrors: protect-paths.sh
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "write" && event.toolName !== "edit" && event.toolName !== "apply_patch") return;
-		const targets = fileTargets(event, ctx.cwd).filter(({ modern }) => event.toolName !== "apply_patch" || modern);
+		const targets = (await fileTargets(event, ctx.cwd)).filter(({ modern }) => event.toolName !== "apply_patch" || modern);
 		if (targets.length === 0) return;
-		const operand = ompOperand(toolPath(event.input)) ?? undefined;
+		const primary = ompOperand(toolPath(event.input));
+		const operand = primary ? isAbsolute(primary) ? primary : resolve(ctx.cwd, primary) : undefined;
 		const hashlineDisplay = event.toolName === "write" && targets.some(({ modern }) => modern) &&
 			"content" in event.input && typeof event.input.content === "string" &&
 			/^\s*(?:[\[>+*\-.…]|\p{Nd})/u.test(event.input.content) &&
@@ -353,10 +463,40 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// mirrors: protect-command.sh — shared Bash governance policy backs Claude PreToolUse.
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "bash") return;
+		const engine = await bashPolicyEngine(ctx.cwd);
+		const modern = engine && await runBashHook(ctx.cwd, engine, ["bash-policy", "--omp"], JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_input: event.input,
+			cwd: ctx.cwd,
+			substrate_no_ui: !ctx.hasUI,
+			tool_name: "Bash",
+			session_id: sessionLedgerPrefix(ctx),
+		}));
+		if (modern && modern.exitCode !== 3) {
+			modernBash.add(event);
+			if (modern.exitCode !== 0) {
+				return applyPolicyDecision(hookDecision(modern, "BLOCKED: Bash governance guard failed"), ctx);
+			}
+			const { targets, decision } = JSON.parse(modern.stdout) as { targets: string[] | null; decision?: object };
+			bashRoutes.set(event, targets);
+			const result = { ...modern, stdout: decision ? JSON.stringify(decision) : "" };
+			return applyPolicyDecision(hookDecision(result, "BLOCKED: Bash governance guard failed"), ctx);
+		}
+		bashRoutes.set(event, null);
 		const route = bashCheckout(event, ctx.cwd);
-		const cmd = String(event.input.command ?? "");
+		const legacyEngine = !engine && pathBashEngine(ctx.cwd);
+		if (legacyEngine && await legacyTouchesModern(event, ctx.cwd, route.sessionRoot)) {
+			modernBash.add(event);
+			if (!route.sessionRoot) return;
+			const decision = await legacySessionBash(ctx.cwd, legacyEngine, JSON.stringify({
+				hook_event_name: "PreToolUse",
+				tool_input: event.input,
+				cwd: ctx.cwd,
+				tool_name: "Bash",
+			}));
+			return decision && applyPolicyDecision(decision, ctx);
+		}
 		const root = route.root ?? route.sessionRoot;
-		if ((!root || !kitV1(root)) && await hasCommitFormV1(cmd, ctx.cwd) && !mayNeedCheckoutRail(ctx, route)) return blockedBash(DIRECT_COMMIT);
 		if (!root) return;
 		const env = engineHookEnv(root);
 		const stdin = JSON.stringify({
@@ -375,22 +515,17 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// mirrors: enforce-jj.sh — substrate-managed jj repos only (plain jj repos
 	// keep their own hooks); `jj git push` is sanctioned and flows to the gate.
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash") return;
+		if (event.toolName !== "bash" || modernBash.has(event)) return;
 		const { root, sessionRoot, cwd, command, routed } = bashCheckout(event, ctx.cwd);
 		const guarded = root ?? sessionRoot;
 		if (!guarded) return;
 		if (routed ? !existsSync(join(guarded, ".jj")) : !findJjRoot(ctx.cwd)) return;
-		if (hasGitMutation(command, cwd)) {
-			return blockedBash("BLOCKED: this repo is jj-managed, so VCS changes go through substrate_checkpoint after direct verification (see docs/jj-workflow.md). Git aimed at another repository runs normally when the command names it with git -C <path>.");
-		}
-		if (hasRawGitPush(command, cwd) && !/(--tags|\sv\d)/.test(command)) {
-			return blockedBash("BLOCKED: use 'jj git push', not 'git push', in this jj-managed repo (release tags are the exception: 'git push origin vX.Y.Z'). See docs/jj-workflow.md.");
-		}
+		return legacyJjBlock(command, cwd);
 	});
 
 	// Commits are a transaction, not an arbitrary shell command.
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash") return;
+		if (event.toolName !== "bash" || modernBash.has(event)) return;
 		const { routed, root, command } = bashCheckout(event, ctx.cwd);
 		if (routed || !root || !hasDirectCommit(command, ctx.cwd)) return;
 		return blockedBash(DIRECT_COMMIT);
@@ -398,38 +533,22 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 
 	// mirrors: gate-before-push.sh
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash") return;
+		if (event.toolName !== "bash" || modernBash.has(event)) return;
 		const cmd = String(event.input.command ?? "");
-		if (!hasPush(cmd)) return;
+		if (!legacyPush(cmd)) return;
 		const route = bashCheckout(event, ctx.cwd);
-		const explicitRepo = /\s-R\s/.test(cmd);
 		const root = route.routed ? route.root : findGateRoot(commandTargetCwd(cmd, ctx.cwd));
 		if (!root) return;
-		if (kitV1(root)) {
-			const jj = commandArgv(cmd).some((argv) => {
-				const verb = commandVerbIndex(argv);
-				return argv[0] === "jj" && verb >= 0 && argv[verb] === "git" && argv[verb + 1] === "push";
-			});
-			const result = await runCommand(root, [...engineBaseCmd(root), "hook", "gate-before-push"], {
-				env: engineHookEnv(root),
-				stdin: JSON.stringify({ tool_input: { command: jj ? "jj git push" : "git push" }, cwd: ctx.cwd }),
-			});
-			return applyPolicyDecision(hookDecision(result, "blocked: push guard failed"), ctx);
-		}
-		if (explicitRepo) return;
-		const result = await runCommand(root, [".substrate/push-gate.sh"]);
-		if (result.exitCode === 0) return;
-		const report = [result.stdout, result.stderr].join("\n").trim().split("\n").slice(-25).join("\n");
-		return blockedBash(`blocked: push guard rejected this state\n${report}`);
+		return legacyPushBlock(root);
 	});
 
 	const scans = new Map<string, ToolObservation[]>();
 	const scanKey = (session: string, tool: string) => `${session}\0${tool}`;
 
 	pi.on("tool_call", async (event, ctx) => {
-		const targets: ToolObservation[] = trackingTargets(event, ctx);
+		const targets: ToolObservation[] = await trackingTargets(event, ctx);
 		if (targets.length === 0) return;
-		if (targets.some(({ root }) => kitV1(root))) {
+		if (targets.some(({ root, modern }) => modern ?? kitV1(root))) {
 			if (scans.size >= 64) {
 				const oldest = scans.keys().next();
 				if (!oldest.done) scans.delete(oldest.value);
@@ -440,7 +559,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		await settleWithin(Promise.all(targets.map(async (target) => {
 			const { root } = target;
 			if (kitV1(root)) target.ledger = rememberCheckout(ctx, root);
-			await observeToolPhase(root, ledgerSession(ctx, root), phase, ctx.cwd);
+			await observeToolPhase(root, ledgerSession(ctx, root), phase, ctx.cwd, target.modern);
 			target.before = observedFingerprint(target.ledger);
 		})), handlerBudgetMs());
 	});
@@ -448,11 +567,11 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// non-read-only tool call; the engine owns snapshot/fingerprint/reconcile.
 	pi.on("tool_result", async (event, ctx) => {
 		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
-		const targets: ToolObservation[] = scans.get(key) ?? trackingTargets(event, ctx);
+		const targets: ToolObservation[] = scans.get(key) ?? await trackingTargets(event, ctx);
 		if (targets.length === 0) return;
 		const phase = { event: "PostToolUse" as const, toolUseId: event.toolCallId };
 		await settleWithin(Promise.all(targets.map(async (target) => {
-			await observeToolPhase(target.root, ledgerSession(ctx, target.root), phase, ctx.cwd);
+			await observeToolPhase(target.root, ledgerSession(ctx, target.root), phase, ctx.cwd, target.modern);
 			const after = observedFingerprint(target.ledger);
 			target.changed = Boolean(after && target.before && after !== target.before);
 		})).then(() => {
@@ -464,14 +583,14 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered
 	pi.on("tool_result", async (event, ctx) => {
 		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
-		const targets = scans.get(key) ?? trackingTargets(event, ctx);
+		const targets = scans.get(key) ?? await trackingTargets(event, ctx);
 		scans.delete(key);
 		const eligible = targets.filter((target: ToolObservation) => target.primary || target.changed);
 		if (eligible.length === 0) return;
 		const deadline = AbortSignal.timeout(handlerBudgetMs());
-		const reports = await Promise.all(eligible.map(async ({ root, paths }) => {
+		const reports = await Promise.all(eligible.map(async ({ root, paths, modern }) => {
 			const result = await runCommand(root, [...engineBaseCmd(root), "hook", "changed-files-scan"], {
-				env: engineHookEnv(root),
+				env: engineHookEnv(root, modern),
 				signal: deadline,
 				stdin: JSON.stringify({
 					hook_event_name: "PostToolUse",
@@ -485,16 +604,21 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			if (deadline.aborted) return null;
 			const status = result.exitCode === 0 ? "pass" : "fail";
 			writeRuntimeState(root, { lastScan: { status, at: new Date().toISOString() } });
-			const output = result.stderr.trim();
+			const warning = status === "pass" ? hookDecision(result, "unreadable scan report") : null;
+			const output = status === "fail" ? result.stderr.trim() : warning?.level === "warn" ? warning.reason : "";
 			const report = output && eligible.length > 1 ? `Checkout ${root}\n${output}` : output;
-			return { blocking: status === "fail" ? report : "", warning: status === "pass" && kitV1(root) ? report : "" };
+			return { blocking: status === "fail" ? report : "", warning: status === "pass" ? report : "" };
 		}));
 		const blocking = reports.map((report) => report?.blocking).filter(Boolean).join("\n");
 		const warnings = reports.map((report) => report?.warning).filter(Boolean).join("\n");
 		if (!blocking && !warnings) return;
 		const content = [...event.content];
-		if (blocking) content.push({ type: "text", text: `\n[substrate — fix before proceeding]\n${blocking}` });
-		if (warnings) content.push({ type: "text", text: `\n[substrate — non-blocking warning]\n${warnings}` });
+		const combineBashReport = blocking && warnings && event.toolName === "bash" && eligible.every(({ modern }) => modern);
+		if (blocking) {
+			const report = combineBashReport ? `${blocking}\n${warnings}` : blocking;
+			content.push({ type: "text", text: `\n[substrate — fix before proceeding]\n${report}` });
+		}
+		if (warnings && !combineBashReport) content.push({ type: "text", text: `\n[substrate — non-blocking warning]\n${warnings}` });
 		return { content };
 	});
 }

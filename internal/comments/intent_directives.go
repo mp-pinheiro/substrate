@@ -6,7 +6,7 @@ func (d directiveScan) intentDirectiveTails(span sourceComment, exempt []bool) (
 	var tails []string
 	for i, line := range span.lines {
 		if exemptLine(exempt, i) {
-			if d.goKind(span.start+i) == goCgoPreamble || scopedMarkerExempts(line) {
+			if d.goKind(span.start+i)&(goCgoPreamble|goExampleOutput) != 0 || scopedMarkerExempts(line) {
 				continue
 			}
 			tail := d.directiveTail(line.body)
@@ -71,6 +71,9 @@ func (d directiveScan) directiveTail(body string) string {
 		}
 		return pythonDetachedProse(body)
 	case "typescript", "tsx", "javascript":
+		if matched := istanbulPragma.FindStringIndex(body); matched != nil {
+			return strings.TrimLeft(body[matched[1]:], " \t:-")
+		}
 		if strings.HasPrefix(word, "oxlint-") {
 			return separatorTail(rest, "-")
 		}
@@ -108,14 +111,7 @@ func (d directiveScan) directiveTail(body string) string {
 }
 
 func (d directiveScan) hasDetachedProse(body string) bool {
-	switch d.lang {
-	case "bash":
-		word, rest, _ := cutFirstWord(body)
-		return word == "shellcheck" && separatorTail(rest, "#") != ""
-	case "python":
-		return !strings.HasPrefix(body, "pylint:") && pythonDetachedProse(body) != ""
-	}
-	return false
+	return d.lang == "python" && pythonDetachedProse(body) != ""
 }
 
 func pythonDetachedProse(body string) string {

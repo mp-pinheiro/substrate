@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
+	"github.com/mp-pinheiro/substrate/internal/policy"
 )
 
 var rawJJPush = regexp.MustCompile(`(?:^|[[:space:];&|(])(?:[^[:space:];&|()]+/)?jj(?:[[:blank:]]+[^;&|()\n]*?)?[[:blank:]]+git[[:blank:]]+push(?:$|[[:space:];&|)])`)
@@ -54,32 +55,36 @@ func dispatchGateBeforePush(ctx context.Context, e env, payload hookPayload) int
 		cmd, _ = jqAlt(payload.value, "tool_input.command")
 	}
 	if rawJJPush.MatchString(cmd) {
-		enabled, err := authorpolicy.Enabled(e.repoRoot)
-		if err != nil {
-			writeResult(nil, []byte(fmt.Sprintf("push blocked: cannot read author policy: %v\n", err)))
-			return 2
-		}
-		if enabled {
-			writeResult(nil, []byte("push blocked: use the managed 'jj push' alias to check the authors of the actual outgoing commits\n"))
-			return 2
+		if decision := checkRawJJPush(e.repoRoot); decision.Level == policy.LevelBlock {
+			return render(policy.Input{}, decision)
 		}
 	}
-	if !strings.Contains(cmd, "jj git push") && !strings.Contains(cmd, "git push") {
-		return 0
-	}
-	if strings.Contains(cmd, "-R ") {
+	if !legacyBashPush(cmd) {
 		return 0
 	}
 
-	script := e.substrateDir + "/push-gate.sh"
-	output, code, err := runMergedPush(ctx, e.repoRoot, script)
+	return render(policy.Input{}, runPushGate(ctx, e.repoRoot, e.substrateDir))
+}
+
+func checkRawJJPush(root string) policy.Decision {
+	enabled, err := authorpolicy.Enabled(root)
 	if err != nil {
-		writeResult(nil, []byte("push blocked: fix the failing gate checks first\n"))
-		return 2
+		return policy.Decision{Level: policy.LevelBlock, Message: fmt.Sprintf("push blocked: cannot read author policy: %v\n", err)}
+	}
+	if enabled {
+		return policy.Decision{Level: policy.LevelBlock, Message: "push blocked: use the managed 'jj push' alias to check the authors of the actual outgoing commits\n"}
+	}
+	return policy.Decision{Level: policy.LevelAllow}
+}
+
+func runPushGate(ctx context.Context, root, substrateDir string) policy.Decision {
+	output, code, err := runMergedPush(ctx, root, substrateDir+"/push-gate.sh")
+	const refusal = "push blocked: fix the failing gate checks first\n"
+	if err != nil {
+		return policy.Decision{Level: policy.LevelBlock, Message: refusal}
 	}
 	if code != 0 {
-		writeResult(nil, []byte(strings.TrimRight(output, "\n")+"\npush blocked: fix the failing gate checks first\n"))
-		return 2
+		return policy.Decision{Level: policy.LevelBlock, Message: strings.TrimRight(output, "\n") + "\n" + refusal}
 	}
-	return 0
+	return policy.Decision{Level: policy.LevelAllow}
 }

@@ -148,6 +148,16 @@ git clone -q --depth=1 "file://$T/git" "$T/git-shallow"
     tip=$(git rev-parse HEAD)
     expect pass '' substrate-engine author-policy ci "$(git rev-parse "$tip^")" "$tip" refs/heads/main
 )
+(
+    ancestor=$(printf 'fix: side change\n' | GIT_AUTHOR_EMAIL="$rejected" git commit-tree "$published^{tree}" -p "$published")
+    side=$(printf 'fix: side tip\n' | GIT_AUTHOR_EMAIL="$allowed" git commit-tree "$published^{tree}" -p "$ancestor")
+    merge=$(printf 'fix: merge side branch\n' | GIT_AUTHOR_EMAIL="$allowed" git commit-tree "$published^{tree}" -p "$published" -p "$side")
+    git branch -f author-merge-fixture "$merge"
+    expect block "$rejected" env GITHUB_EVENT_NAME=push substrate-engine author-policy ci "$published" "$merge" refs/heads/author-merge-fixture
+    git clone -q --depth=2 --branch author-merge-fixture "file://$T/git" "$T/author-merge-shallow"
+    cd "$T/author-merge-shallow"
+    expect block 'fetch-depth: 0' env GITHUB_EVENT_NAME=push substrate-engine author-policy ci "$published" "$merge" refs/heads/author-merge-fixture
+)
 expect block 'valid event base and head object IDs' substrate-engine author-policy ci malformed "$good" refs/heads/separate
 expect pass '' substrate-engine author-policy ci "$bad" "$zero" refs/heads/separate
 git symbolic-ref --delete refs/remotes/origin/HEAD

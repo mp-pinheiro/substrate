@@ -15,17 +15,23 @@ import (
 )
 
 type Base struct {
-	Tree          string
-	Description   string
-	git           baseGit
-	localFallback bool
+	Tree              string
+	Description       string
+	git               baseGit
+	revision          string
+	localFallback     bool
+	candidateRevision string
 }
 
 func (b Base) ComparisonKey() string {
-	if b.localFallback {
-		return "local-head:" + b.Tree
+	key := b.Tree
+	if b.revision != "" {
+		key += ":" + b.revision
 	}
-	return b.Tree
+	if b.localFallback {
+		return "local-head:" + key
+	}
+	return key
 }
 
 type baseGit struct {
@@ -81,7 +87,20 @@ func (g baseGit) tree(ctx context.Context, ref, description string) (Base, error
 	if tree == "" {
 		return Base{}, fmt.Errorf("revision %q is not available", ref)
 	}
-	return Base{Tree: tree, Description: description, git: g}, nil
+	return Base{Tree: tree, Description: description, git: g, revision: ref}, nil
+}
+
+func (g baseGit) comparisonAtRef(ctx context.Context, ref string) (Base, error) {
+	id, err := g.resolve(ctx, ref, "commit")
+	if err != nil {
+		return Base{}, err
+	}
+	if id != "" {
+		return g.tree(ctx, id, "the parent revision")
+	}
+	base, err := g.tree(ctx, ref, "the parent revision")
+	base.revision = ""
+	return base, err
 }
 
 func (b Base) ReadFile(ctx context.Context, rel string) ([]byte, bool, error) {
@@ -166,6 +185,18 @@ func (b Base) WorktreeRenames(ctx context.Context, includeUntracked bool) (map[s
 	return b.git.unstagedRenames(ctx, untracked.Stdout, args)
 }
 
+func (b Base) treeRenames(ctx context.Context, candidate Base) (map[string]string, error) {
+	if b.Tree == "" {
+		return nil, nil
+	}
+	res, err := b.git.run(ctx, "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-filter=R", "--name-status", "-z", b.Tree, candidate.Tree, "--")
+	if err := xshell.Check(res, err); err != nil {
+		return nil, fmt.Errorf("find renames from %s: %w", b.Description, err)
+	}
+	renames, _, err := decodeRenames(res.Stdout)
+	return renames, err
+}
+
 func decodeRenames(data []byte) (map[string]string, bool, error) {
 	var renames map[string]string
 	deleted := false
@@ -243,11 +274,11 @@ func copyRenameIndex(source, target string) error {
 
 func GitHeadBase(ctx context.Context, repoRoot string) (Base, error) {
 	git := baseGit{root: repoRoot}
-	tree, err := git.resolve(ctx, "HEAD", "tree")
-	if err != nil || tree == "" {
+	commit, err := git.resolve(ctx, "HEAD", "commit")
+	if err != nil || commit == "" {
 		return Base{}, err
 	}
-	return Base{Tree: tree, Description: "the parent revision", git: git}, nil
+	return git.tree(ctx, commit, "the parent revision")
 }
 
 func ResolveBase(ctx context.Context, repoRoot string) (Base, error) {
@@ -256,7 +287,7 @@ func ResolveBase(ctx context.Context, repoRoot string) (Base, error) {
 		return Base{}, fmt.Errorf("slop comparison base: %w", err)
 	}
 	if ref := os.Getenv("SUBSTRATE_DEPENDENCY_BASE"); ref != "" {
-		base, err := git.tree(ctx, ref, "the parent revision")
+		base, err := git.comparisonAtRef(ctx, ref)
 		if err != nil {
 			return Base{}, fmt.Errorf("slop comparison base from SUBSTRATE_DEPENDENCY_BASE: %w", err)
 		}
@@ -266,10 +297,13 @@ func ResolveBase(ctx context.Context, repoRoot string) (Base, error) {
 		return Base{}, nil
 	}
 	name, path := os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_EVENT_PATH")
-	if path != "" && (name == "push" || name == "pull_request" || name == "pull_request_target") {
+	if name == "push" || name == "pull_request" || name == "pull_request_target" {
+		if path == "" {
+			return Base{}, fmt.Errorf("slop comparison base for CI %s: missing CI event path", name)
+		}
 		base, err := git.eventBase(ctx, name, path)
 		if err != nil {
-			return Base{}, fmt.Errorf("slop comparison base for CI %s: %w; fetch the base and its history (set actions/checkout fetch-depth: 0)", name, err)
+			return base, fmt.Errorf("slop comparison base for CI %s: %w; fetch the base and its history (set actions/checkout fetch-depth: 0)", name, err)
 		}
 		return base, nil
 	}
@@ -280,17 +314,12 @@ func ResolveBase(ctx context.Context, repoRoot string) (Base, error) {
 	return base, nil
 }
 
-func ResolveBaseTree(ctx context.Context, root, ref string) (string, error) {
-	base, err := BaseAtRevision(ctx, root, ref)
-	return base.Tree, err
-}
-
 func BaseAtRevision(ctx context.Context, root, ref string) (Base, error) {
 	git, err := comparisonGit(ctx, root)
 	if err != nil {
 		return Base{}, err
 	}
-	return git.tree(ctx, ref, "the parent revision")
+	return git.comparisonAtRef(ctx, ref)
 }
 
 func JJWorkingParents(ctx context.Context, root string) ([]string, error) {
@@ -407,6 +436,7 @@ func (g baseGit) jjOrigin(ctx context.Context) (string, string, error) {
 }
 
 type baseEvent struct {
+	After      string `json:"after"`
 	Before     string `json:"before"`
 	Ref        string `json:"ref"`
 	Repository struct {
@@ -428,21 +458,39 @@ func (g baseGit) eventBase(ctx context.Context, name, path string) (Base, error)
 	if err := json.Unmarshal(data, &event); err != nil {
 		return Base{}, fmt.Errorf("parse CI event: %w", err)
 	}
-	head, err := g.resolve(ctx, "HEAD", "commit")
+	ref := "HEAD"
+	if name == "push" && event.After != "" {
+		if !eventSHA(event.After) || strings.Trim(event.After, "0") == "" {
+			return Base{}, errors.New("push event is missing a valid after SHA")
+		}
+		ref = event.After
+	}
+	head, err := g.resolve(ctx, ref, "commit")
 	if err != nil {
 		return Base{}, err
 	}
 	if head == "" {
-		return Base{}, errors.New("HEAD is not available")
+		return Base{}, fmt.Errorf("CI candidate revision %s is not available", ref)
 	}
+	var base Base
 	if name == "push" {
-		return g.pushBase(ctx, head, event)
+		base, err = g.pushBase(ctx, head, event)
+	} else {
+		base, err = g.pullRequestBase(ctx, head, event)
 	}
+	base.candidateRevision, base.git = head, g
+	return base, err
+}
+
+func (g baseGit) pullRequestBase(ctx context.Context, head string, event baseEvent) (Base, error) {
 	parents, err := g.parents(ctx, head)
-	if err != nil || len(parents) == 0 {
+	if err != nil {
 		return Base{}, err
 	}
 	if len(parents) > 1 && strings.EqualFold(parents[1], event.PullRequest.Head.SHA) {
+		if _, err := g.mergeBase(ctx, parents[1], parents[0], "the pull request target"); err != nil {
+			return Base{}, err
+		}
 		return g.tree(ctx, parents[0], "the pull request's first parent "+shortRevision(parents[0]))
 	}
 	target := event.PullRequest.Base.SHA
@@ -478,14 +526,9 @@ func (g baseGit) pushBase(ctx context.Context, head string, event baseEvent) (Ba
 		if strings.TrimSpace(string(shallow.Stdout)) == "true" {
 			return Base{}, fmt.Errorf("the push's previous tip %s is unavailable or not a known ancestor in a shallow checkout", shortRevision(event.Before))
 		}
-		if event.Ref == "" {
-			return Base{}, errors.New("push event is missing ref")
-		}
-	} else {
-		parents, err := g.parents(ctx, head)
-		if err != nil || len(parents) == 0 {
-			return Base{}, err
-		}
+	}
+	if event.Ref == "" {
+		return Base{}, errors.New("push event is missing ref")
 	}
 	if event.Repository.DefaultBranch == "" {
 		return Base{}, errors.New("push event is missing repository.default_branch")

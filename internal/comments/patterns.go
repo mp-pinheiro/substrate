@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/config"
 )
 
 const (
@@ -11,8 +13,10 @@ const (
 	narrationTpl    = `(^|[[:space:]])%M%[[:space:]]*(we[[:space:]]|let'?s[[:space:]]|now[[:space:]]|then[[:space:]]|note that|here we|this (is|will|does|function|method|block)|as (mentioned|noted|described|above))`
 	stepNumberTpl   = `(^|[[:space:]])%M%[[:space:]]*(step[[:space:]]*[0-9]|[0-9]+\.[[:space:]]+[[:alnum:]])`
 	bannerTpl       = `^[[:space:]]*%M%[[:space:]]*[=*_~-]{3,}`
-	todoTpl         = `(^|[[:space:]])%M%[[:space:]]*(todo|fixme|xxx|placeholder|for now|temporar|stub[[:space:]:])`
+	todoPrefix      = `(^|[[:space:]])%M%[[:space:]]*`
 )
+
+var todoTpl = todoPrefix + config.TodoChatterPattern()
 
 var patternNames = [3]string{"restates-code", "narration", "step-numbering"}
 var patternTemplates = [3]string{restatesCodeTpl, narrationTpl, stepNumberTpl}

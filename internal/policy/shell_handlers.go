@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/config"
 )
 
 var (
@@ -24,25 +26,33 @@ type codeTarget struct {
 	finding *finding
 }
 
-func (j *judge) codeTargets() []codeTarget {
-	if j.targets != nil {
-		return j.targets
+func (j *judge) codeTargets(cfg *config.Config) []codeTarget {
+	if targets := j.targets[cfg]; targets != nil {
+		return targets
 	}
+	var targets []codeTarget
 	add := func(needle string, f *finding) {
 		if re, err := regexp.Compile(strings.ReplaceAll(codeWriteTemplate, "N", needle)); err == nil {
-			j.targets = append(j.targets, codeTarget{write: re, finding: f})
+			targets = append(targets, codeTarget{write: re, finding: f})
 		}
 	}
 	add(regexp.QuoteMeta(baselineName), &finding{level: LevelBlock, path: baselineName, label: "baseline"})
 	add(`\.substrate(?:/|\b)`, &finding{level: LevelBlock, path: kitDirName, label: "vendored kit"})
-	for _, needle := range j.codeNeedles() {
+	for _, needle := range codeNeedles(cfg) {
 		add(regexp.QuoteMeta(needle), &finding{level: LevelBlock, path: needle, label: "protected_paths"})
 	}
-	return j.targets
+	if j.targets == nil {
+		j.targets = make(map[*config.Config][]codeTarget)
+	}
+	j.targets[cfg] = targets
+	return targets
 }
 
-func (j *judge) codeWrites(code string) {
-	for _, target := range j.codeTargets() {
+func (j *judge) codeWrites(code string, env *shEnv) {
+	if code == "" {
+		return
+	}
+	for _, target := range j.codeTargets(j.shellConfig(env)) {
 		if target.write.MatchString(code) {
 			j.add(target.finding)
 		}
@@ -72,7 +82,7 @@ func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, ups
 		return
 	}
 	if upstreamText != "" {
-		j.add(j.opaque(upstreamText))
+		j.add(opaque(upstreamText, j.shellConfig(env)))
 	}
 }
 
@@ -86,7 +96,7 @@ func (j *judge) interpreter(c *shCommand, name string, args []shArg, flat []stri
 		case skip:
 			skip = false
 		case containsString(codeFlags, a) && i+1 < len(flat):
-			j.codeWrites(flat[i+1])
+			j.codeWrites(flat[i+1], env)
 			hadCode, skip = true, true
 		case a == "-m" && i+1 < len(flat) && flat[i+1] == "json.tool":
 			return
@@ -104,9 +114,9 @@ func (j *judge) interpreter(c *shCommand, name string, args []shArg, flat []stri
 		j.operands(files[1:], env, true)
 	default:
 		if body, ok := j.stdinText(c, env); ok {
-			j.codeWrites(body)
+			j.codeWrites(body, env)
 		} else {
-			j.codeWrites(upstreamText)
+			j.codeWrites(upstreamText, env)
 		}
 	}
 }
@@ -124,7 +134,7 @@ func (j *judge) awk(args []shArg, flat []string, env *shEnv) {
 		case strings.HasPrefix(a, "-") && a != "-":
 		case !programGiven:
 			programGiven = true
-			j.codeWrites(a)
+			j.codeWrites(a, env)
 		case inPlace:
 			j.operands(args[i:i+1], env, false)
 		}
@@ -235,6 +245,11 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 	if v.verb == "" {
 		return nil
 	}
+	var target *bashCheckout
+	if j.bash != nil {
+		target = j.bash.vcsCheckout(v, env.state)
+		j.bash.record(target)
+	}
 	if j.depth < maxNestDepth {
 		if words, script := v.alias(); script != "" {
 			scope := env.clone()
@@ -264,10 +279,9 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 			return j.vcs(name, expanded, values, env)
 		}
 	}
-	if j.vcsGuard != nil && j.vcsDecision.Level != LevelBlock {
-		j.vcsDecision = j.vcsGuard(v)
-	}
-	if v.commitForm() && governedVCSCommit(v, env) {
+	if j.bash != nil {
+		j.bash.vcs(j, v, args, target)
+	} else if v.commitForm() && governedVCSCommit(v, env) {
 		j.add(&finding{level: LevelBlock, label: "direct commit"})
 	}
 	readOnly, treeSafe := gitReadOnly, gitTreeSafe

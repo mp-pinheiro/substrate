@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,16 +11,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
-	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/policy"
-	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -153,26 +149,31 @@ func precheckInfra(paths config.Paths) error {
 }
 
 func dispatchChangedFilesScan(ctx context.Context, e env, payload hookPayload) int {
+	stdout, stderr, code := changedFilesScan(ctx, e, payload)
+	writeResult(stdout, stderr)
+	return code
+}
+
+func changedFilesScan(ctx context.Context, e env, payload hookPayload) ([]byte, []byte, int) {
 	call := parseScanCall(payload)
 	paths := e.paths()
 	_, statErr := os.Stat(paths.ConfigPath)
 	if statErr != nil && call == nil {
-		return 0
+		return nil, nil, 0
 	}
 	repo, err := e.repo()
 	if err != nil {
-		return 0
+		return nil, nil, 0
 	}
 	changes, major, err := scanChanges(ctx, repo, paths.RepoRoot)
 	if err != nil {
 		if major >= 1 {
-			writeResult(nil, []byte(fmt.Sprintf("governed scan: %v\n", err)))
-			return 2
+			return nil, fmt.Appendf(nil, "governed scan: %v\n", err), 2
 		}
-		return 0
+		return nil, nil, 0
 	}
 	if major < 1 && (statErr != nil || call != nil && call.failureEvent) {
-		return 0
+		return nil, nil, 0
 	}
 	cfg, err := config.LoadConfig(paths.ConfigPath)
 	if cfg == nil {
@@ -183,20 +184,17 @@ func dispatchChangedFilesScan(ctx context.Context, e env, payload hookPayload) i
 		if err != nil {
 			message = fmt.Sprintf("governed scan: %v\n", err)
 		}
-		writeResult(nil, []byte(message))
-		return 2
+		return nil, []byte(message), 2
 	}
 	governed := ""
 	if major >= 1 {
 		if cfg.Present && !cfg.ContractsValid() {
-			writeResult(nil, []byte("governed scan: invalid substrate.json contracts; check name, regen and paths\n"))
-			return 2
+			return nil, []byte("governed scan: invalid substrate.json contracts; check name, regen and paths\n"), 2
 		}
 		verifierErr := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major)
 		governed = deletedProtected(paths.RepoRoot, repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, call, changes)
 		if verifierErr != nil {
-			writeResult(nil, []byte(governed))
-			return failVerifierPolicy(verifierErr)
+			return nil, fmt.Appendf([]byte(governed), "blocked: %v\n", verifierErr), 2
 		}
 	}
 
@@ -208,14 +206,12 @@ func dispatchChangedFilesScan(ctx context.Context, e env, payload hookPayload) i
 	}
 	if len(changedPaths) == 0 {
 		if governed == "" {
-			return 0
+			return nil, nil, 0
 		}
-		writeResult(nil, []byte(governed))
-		return 2
+		return nil, []byte(governed), 2
 	}
 	if !cfg.PathRulesValid(major) {
-		writeResult(nil, []byte(config.PathRulesHint+": fix the config\n"))
-		return 2
+		return nil, []byte(config.PathRulesHint + ": fix the config\n"), 2
 	}
 
 	if major >= 1 {
@@ -284,10 +280,9 @@ func dispatchChangedFilesScan(ctx context.Context, e env, payload hookPayload) i
 	report.WriteString(governed)
 
 	if report.Len() == 0 {
-		return 0
+		return nil, nil, 0
 	}
-	writeResult(nil, []byte(report.String()))
-	return 2
+	return nil, []byte(report.String()), 2
 }
 
 func loadScanCache(path string) map[string]bool {
@@ -297,25 +292,6 @@ func loadScanCache(path string) map[string]bool {
 		return nil
 	}
 	return lines
-}
-
-type scanContent func(string) ([]byte, bool, error)
-
-type scopedSlopScan struct {
-	gate.SlopPolicy
-	baseline *config.Baseline
-	scanner  *comments.Scanner
-	base     gate.Base
-}
-
-func newScopedSlopScan(ctx context.Context, cand *config.Config, lm *config.LangMap, baseline *config.Baseline, base gate.Base, major int) (*scopedSlopScan, error) {
-	p, err := gate.LoadSlopPolicy(func(rel string) ([]byte, bool, error) {
-		return base.ReadFile(ctx, rel)
-	}, cand, lm, major)
-	if err != nil {
-		return nil, fmt.Errorf("comment gate: %w", err)
-	}
-	return &scopedSlopScan{SlopPolicy: p, baseline: baseline, scanner: slop.NewScanner(p.Config), base: base}, nil
 }
 
 func slopScanBase(ctx context.Context, repo *vcs.Repo) (gate.Base, error) {
@@ -340,7 +316,7 @@ func slopScanBase(ctx context.Context, repo *vcs.Repo) (gate.Base, error) {
 	return base, nil
 }
 
-func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *config.Config, changed []string, major int, call *scanCall, governed string) int {
+func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *config.Config, changed []string, major int, call *scanCall, governed string) ([]byte, []byte, int) {
 	base, baseErr := slopScanBase(ctx, repo)
 	useCache := baseErr == nil && base.Tree != ""
 	cachePath := scanCachePath(paths.RepoRoot, paths.BaselinePath, paths.ConfigPath) + "-slop"
@@ -353,6 +329,7 @@ func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *
 	infraErr := precheckInfra(paths)
 	var scan *scopedSlopScan
 	var renames map[string]string
+	skipSlop := false
 	if infraErr == nil {
 		infraErr = baseErr
 	}
@@ -367,6 +344,9 @@ func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *
 			}
 		}
 		if infraErr == nil {
+			skipSlop = !scan.checks.comments && !scan.checks.prose
+		}
+		if infraErr == nil && !skipSlop {
 			renames, infraErr = base.WorktreeRenames(ctx, true)
 		}
 	}
@@ -376,13 +356,15 @@ func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *
 	}
 	var markerReport *markerWarnings
 	if call != nil {
-		path := filepath.Join(scanCacheFile(paths.RepoRoot+"|"+EngineVersion)+"-markers", "seen.json")
-		markerReport = &markerWarnings{output: &warnings, path: path, tree: base.Tree, session: call.session}
+		markerReport = markerWarningsFor(&warnings, paths.RepoRoot, base.Tree, call)
 	}
 	var newEntries []string
 	for _, rel := range changed {
 		if cfg.Protects(rel) {
 			fmt.Fprintf(&report, "protected path written outside the write hook: %s — revert it and edit the source instead\n", rel)
+			continue
+		}
+		if skipSlop {
 			continue
 		}
 		data, present, err := gate.ReadWorktreeFile(paths.RepoRoot, rel)
@@ -417,275 +399,27 @@ func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *
 	}
 	appendCacheLines(cachePath, newEntries)
 	report.WriteString(governed)
-	return finishSlopScan(report.String(), warnings.String())
-}
-
-type markerWarnings struct {
-	output              *strings.Builder
-	path, tree, session string
-}
-
-func (w *markerWarnings) emit(rel string, markers []slop.Marker) {
-	if len(markers) == 0 {
-		return
-	}
-	var copies map[string]int
-	if len(markers) > 1 {
-		copies = make(map[string]int)
-	}
-	now := time.Now()
-	for _, marker := range markers {
-		identity := marker.Token + "\x00" + strings.Join(strings.Fields(marker.Text), " ")
-		ordinal := copies[identity]
-		if copies != nil {
-			copies[identity] = ordinal + 1
-		}
-		key := xshell.SHA256Bytes([]byte(w.session + "\x00" + w.tree + "\x00" + rel + "\x00" + identity + "\x00" + strconv.Itoa(ordinal)))
-		if rememberReadNote(w.path, key, now) {
-			fmt.Fprintf(w.output, "Warning: new %s at %s:%d: %s\n", marker.Token, rel, marker.Line, marker.Text)
-		}
-	}
-}
-
-func (s *scopedSlopScan) check(ctx context.Context, report *strings.Builder, warnings *markerWarnings, rel, source string, data []byte) bool {
-	kind := slop.Classify(s.Config, s.LangMap, rel, data)
-	if kind == slop.KindNone {
-		return true
-	}
-	current, err := slop.Scan(ctx, s.scanner, s.Config, s.LangMap, rel, kind, data)
-	if err != nil {
-		report.WriteString(renderInfraFailureEntry(err))
-		return false
-	}
-	label, metric := "comment", "comments:"
-	if kind == slop.KindMarkdown {
-		label, metric = "prose", "prose:"
-	}
-	markers := warnings != nil && len(current.Comments.Markers)+len(current.Prose.Markers) != 0
-	var prior slop.Result
-	if s.base.Tree != "" {
-		hasBlocks := false
-		for _, f := range current.Comments.Findings {
-			hasBlocks = hasBlocks || f.Mode == config.ModeBlock
-		}
-		for _, f := range current.Prose.Findings {
-			hasBlocks = hasBlocks || f.Mode == config.ModeBlock
-		}
-		if !hasBlocks && !markers {
-			return true
-		}
-		priorPath, before, found, err := s.BeforeFile(ctx, s.base, rel, source, kind)
-		if err != nil {
-			report.WriteString(renderInfraFailureEntry(err))
-			return false
-		}
-		if found {
-			if bytes.Equal(data, before) {
-				return true
-			}
-			prior, err = slop.Scan(ctx, s.scanner, s.Config, s.LangMap, priorPath, kind, before)
-			if err != nil {
-				report.WriteString(renderInfraFailureEntry(err))
-				return false
-			}
-		}
-	}
-	cacheable := true
-	if markers {
-		fresh := slop.NewMarkers(current, prior)
-		warnings.emit(rel, fresh)
-		cacheable = len(fresh) == 0
-	}
-	if s.base.Tree == "" {
-		allowance, err := s.baseline.Allowance(metric + source)
-		if err != nil {
-			fmt.Fprintln(report, err)
-			return false
-		}
-		count := 0
-		for _, f := range current.Comments.Findings {
-			if f.Mode == config.ModeBlock {
-				count++
-			}
-		}
-		for _, f := range current.Prose.Findings {
-			if f.Mode == config.ModeBlock {
-				count++
-			}
-		}
-		if count <= allowance {
-			return cacheable
-		}
-		for _, f := range current.Comments.Findings {
-			if f.Mode == config.ModeBlock {
-				fmt.Fprintln(report, f.String())
-			}
-		}
-		for _, f := range current.Prose.Findings {
-			if f.Mode == config.ModeBlock {
-				fmt.Fprintln(report, f.String())
-			}
-		}
-		fmt.Fprintf(report, "%s ratchet: %s has %d finding(s), grandfathered allowance is %d.\n", label, rel, count, allowance)
-		return false
-	}
-	introduced := slop.Introduced(current, prior)
-	if introduced.Empty() {
-		return cacheable
-	}
-	for _, line := range introduced.Lines() {
-		fmt.Fprintln(report, line)
-	}
-	if kind == slop.KindMarkdown {
-		report.WriteString("prose gate: rewrite the new findings (compared with the committed version) in plain language.\n")
-	} else {
-		report.WriteString("comment gate: remove the new findings (compared with the committed version) or move the fact into names or structure.\n")
-	}
-	return false
+	return slopScanOutput(report.String(), warnings.String())
 }
 
 func finishSlopScan(report, warnings string) int {
+	stdout, stderr, code := slopScanOutput(report, warnings)
+	writeResult(stdout, stderr)
+	return code
+}
+
+func slopScanOutput(report, warnings string) ([]byte, []byte, int) {
 	if report != "" {
-		writeResult(nil, []byte(report+warnings))
-		return 2
+		return nil, []byte(report + warnings), 2
 	}
 	if warnings != "" {
 		jsonOut, _ := json.Marshal(map[string]map[string]string{"hookSpecificOutput": {
 			"hookEventName":     "PostToolUse",
 			"additionalContext": strings.TrimSpace(warnings),
 		}})
-		writeResult(append(jsonOut, '\n'), []byte(warnings))
+		return append(jsonOut, '\n'), []byte(warnings), 0
 	}
-	return 0
-}
-
-func dispatchIndexScan(ctx context.Context, e env) (int, bool) {
-	root := e.repoRoot
-	read := func(rel string) ([]byte, bool, error) {
-		return indexContent(ctx, root, rel)
-	}
-	version, _, err := read(kitVersionPath)
-	if err != nil {
-		return finishSlopScan(err.Error()+"\n", ""), true
-	}
-	major := kitver.ParseMajor(string(version))
-	if major < 1 {
-		repo := &vcs.Repo{Root: root, Kind: vcs.KindGit}
-		committed, _ := repo.BaseContent(ctx, kitVersionPath, "")
-		major = kitver.ParseMajor(committed)
-		if major < 1 {
-			return 0, false
-		}
-	}
-	err = scanIndex(ctx, root, major, read)
-	if err != nil {
-		return finishSlopScan(err.Error()+"\n", ""), true
-	}
-	return 0, true
-}
-
-func indexContent(ctx context.Context, root, rel string) ([]byte, bool, error) {
-	res, err := xshell.RunInC(ctx, root, "git", "show", ":"+rel)
-	if err != nil {
-		return nil, false, fmt.Errorf("read index file %s: %w", rel, err)
-	}
-	if res.Code == 0 {
-		return res.Stdout, true, nil
-	}
-	lookup, lookupErr := xshell.RunInC(ctx, root, "git", "--literal-pathspecs", "ls-files", "-z", "--cached", "--", rel)
-	if lookupErr == nil && lookup.Code == 0 && len(lookup.Stdout) == 0 {
-		return nil, false, nil
-	}
-	return nil, false, fmt.Errorf("read index file %s: %w", rel, xshell.Check(res, nil))
-}
-
-func scanIndex(ctx context.Context, root string, major int, read scanContent) error {
-	base, err := gate.GitHeadBase(ctx, root)
-	if err != nil {
-		return fmt.Errorf("comment gate: %w", err)
-	}
-	configData, found, err := read("substrate.json")
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errors.New("comment gate: substrate.json is missing from the index")
-	}
-	cfg, err := config.ParseConfig("substrate.json", configData)
-	if err != nil {
-		return fmt.Errorf("comment gate: %w", err)
-	}
-	langData, found, err := read(".substrate/langmap.json")
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errors.New("comment gate: .substrate/langmap.json is missing from the index")
-	}
-	lm, err := config.ParseLangMap(".substrate/langmap.json", langData, major)
-	if err != nil {
-		return fmt.Errorf("comment gate: %w", err)
-	}
-	baselineData, found, err := read("substrate-baseline.json")
-	if err != nil {
-		return err
-	}
-	var baseline *config.Baseline
-	if found {
-		baseline, err = config.ParseBaseline("substrate-baseline.json", baselineData)
-		if err != nil {
-			return fmt.Errorf("comment gate: %w", err)
-		}
-	}
-	scan, err := newScopedSlopScan(ctx, cfg, lm, baseline, base, major)
-	if err != nil {
-		return err
-	}
-	if scan.Warning != nil {
-		logx.Err().Warnf("%v", scan.Warning)
-	}
-	res, err := xshell.RunInC(ctx, root, "git", "diff", "--cached", "--raw", "-z", "--find-renames", "--diff-filter=AMRT", "--")
-	if err := xshell.Check(res, err); err != nil {
-		return fmt.Errorf("list changed index files: %w", err)
-	}
-	var report strings.Builder
-	for rest := string(res.Stdout); rest != ""; {
-		meta, body, _ := strings.Cut(rest, "\x00")
-		rel, remaining, ok := strings.Cut(body, "\x00")
-		if !ok {
-			return errors.New("invalid Git index diff record")
-		}
-		rest = remaining
-		source := rel
-		if status := meta[strings.LastIndexByte(meta, ' ')+1:]; strings.HasPrefix(status, "R") {
-			rel, rest, ok = strings.Cut(rest, "\x00")
-			if !ok {
-				return errors.New("invalid Git index rename record")
-			}
-		}
-		_, mode, _ := strings.Cut(meta, " ")
-		if !strings.HasPrefix(mode, "100") {
-			continue
-		}
-		if cfg.Protects(rel) {
-			fmt.Fprintf(&report, "protected path written outside the write hook: %s — revert it and edit the source instead\n", rel)
-			continue
-		}
-		if scan.Config.Unscans(rel) {
-			continue
-		}
-		data, found, err := read(rel)
-		if err != nil {
-			return err
-		}
-		if found {
-			scan.check(ctx, &report, nil, rel, source, data)
-		}
-	}
-	if report.Len() != 0 {
-		return errors.New(strings.TrimSpace(report.String()))
-	}
-	return nil
+	return nil, nil, 0
 }
 
 func dispatchCommentRatchet(ctx context.Context, e env, args []string) int {

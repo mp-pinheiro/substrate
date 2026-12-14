@@ -17,7 +17,9 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
 	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
+	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -73,23 +75,19 @@ func readNote(ctx context.Context, e env, payload hookPayload) []byte {
 	if err != nil {
 		return nil
 	}
-	commentCount, err := baseline.Allowance("comments:" + rel)
-	if err != nil {
-		return nil
-	}
-	proseCount, err := baseline.Allowance("prose:" + rel)
-	if err != nil || (commentCount == 0 && proseCount == 0) {
+	commentCount, _ := baseline.Allowance("comments:" + rel)
+	proseCount, _ := baseline.Allowance("prose:" + rel)
+	if commentCount <= 0 && proseCount <= 0 {
 		return nil
 	}
 	repo, err := vcs.Detect(root)
-	if err != nil {
+	if err != nil || !repo.SlopKitV1(ctx) {
 		return nil
 	}
-	cfg := lifecycle.CommentPolicyConfig(ctx, paths, repo)
-	if cfg == nil {
+	note := readNoteText(ctx, paths, repo, rel, target, commentCount, proseCount)
+	if note == "" {
 		return nil
 	}
-	note := formatReadNote(commentCount, proseCount, cfg.Directives())
 	metadata, err := repo.MetadataDir(ctx)
 	if err != nil {
 		return nil
@@ -121,16 +119,19 @@ func readNotePath(input *canonjson.Object, cwd string) string {
 	literal := path != ""
 	if !literal {
 		path = readNoteString(input, "path")
-		if path == "" || strings.Contains(path, "://") {
-			return ""
-		}
+	}
+	if !literal || !filepath.IsAbs(path) {
+		path = policy.OMPLocalOperand(path, false)
+	}
+	if path == "" {
+		return ""
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
-	}
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return ""
+		var err error
+		path, err = filepath.Abs(filepath.Join(cwd, path))
+		if err != nil {
+			return ""
+		}
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if !literal && errors.Is(err, os.ErrNotExist) {
@@ -148,22 +149,56 @@ func readNotePath(input *canonjson.Object, cwd string) string {
 	return resolved
 }
 
-func formatReadNote(comments, prose int, directives bool) string {
-	note := ""
-	if comments > 0 {
-		template := intentReadNote
-		if directives {
-			template = directivesReadNote
-		}
-		note = fmt.Sprintf(template, comments)
+func readNoteText(ctx context.Context, paths config.Paths, repo *vcs.Repo, rel, target string, comments, prose int) string {
+	candidate, err := config.LoadConfig(paths.ConfigPath)
+	if err != nil {
+		return ""
 	}
-	if prose > 0 {
-		if note != "" {
-			note += " "
-		}
-		note += fmt.Sprintf(proseReadNote, prose)
+	langData, err := os.ReadFile(paths.LangMapPath)
+	if err != nil {
+		return ""
 	}
-	return note
+	lm, err := config.ParseLangMap(paths.LangMapPath, langData, 1)
+	if err != nil {
+		return ""
+	}
+	revision, err := repo.WorkingParentRevision(ctx)
+	if err != nil {
+		return ""
+	}
+	effective, err := gate.LoadSlopPolicy(func(path string) ([]byte, bool, error) {
+		content, found := repo.BaseContent(ctx, path, revision)
+		return []byte(content), found, nil
+	}, candidate, lm, 1)
+	if err != nil || effective.Config.Unscans(rel) {
+		return ""
+	}
+	cfg, lm := effective.Config, effective.LangMap
+	checks := enabledSlopChecks(cfg)
+	if !checks.comments && !checks.prose {
+		return ""
+	}
+	entry, claimed := cfg.ScopedEntryForFile(lm, rel, target)
+	source := claimed && config.IsSourceMode(entry.Mode, true)
+	if !source && cfg.MayScanSource(lm, rel) {
+		if before, found := repo.BaseContent(ctx, rel, revision); found {
+			prior, ok := cfg.ScopedEntryForChange(lm, rel, nil, []byte(before))
+			source = ok && config.IsSourceMode(prior.Mode, true)
+		}
+	}
+	if source {
+		if !checks.comments || comments <= 0 {
+			return ""
+		}
+		if cfg.Directives() {
+			return fmt.Sprintf(directivesReadNote, comments)
+		}
+		return fmt.Sprintf(intentReadNote, comments)
+	}
+	if checks.prose && prose > 0 && (!claimed || entry.Mode != "exempt") && cfg.ProseGoverns(rel) {
+		return fmt.Sprintf(proseReadNote, prose)
+	}
+	return ""
 }
 
 func rememberReadNote(path, key string, now time.Time) bool {

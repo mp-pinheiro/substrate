@@ -71,7 +71,14 @@ declare module "node:fs" {
 	export function lstatSync(path: string): Stats;
 	export function lstatSync(path: string, options: { throwIfNoEntry: false }): Stats | undefined;
 	export function readlinkSync(path: string): string;
-	export function statSync(path: string): { isDirectory(): boolean };
+	interface BigIntStats extends Stats {
+		ino: bigint;
+		mtimeNs: bigint;
+		ctimeNs: bigint;
+	}
+	export function statSync(path: string): Stats;
+	export function statSync(path: string, options: { throwIfNoEntry: false }): Stats | undefined;
+	export function statSync(path: string, options: { bigint: true; throwIfNoEntry: false }): BigIntStats | undefined;
 	export function realpathSync(path: string): string;
 	export namespace realpathSync {
 		function native(path: string): string;
@@ -86,6 +93,11 @@ declare module "node:fs" {
 	export function renameSync(oldPath: string, newPath: string): void;
 	export function symlinkSync(target: string, path: string, type?: "dir" | "file" | "junction"): void;
 	export function unlinkSync(path: string): void;
+	export function chmodSync(path: string, mode: number): void;
+}
+
+declare module "node:fs/promises" {
+	export function realpath(path: string): Promise<string>;
 }
 
 declare module "node:path" {
@@ -102,6 +114,10 @@ declare module "node:path" {
 		isAbsolute: typeof isAbsolute;
 		normalize(path: string): string;
 		extname(path: string): string;
+	};
+	export const win32: {
+		isAbsolute(path: string): boolean;
+		normalize(path: string): string;
 	};
 }
 
@@ -120,5 +136,6 @@ declare module "node:crypto" {
 
 declare module "node:url" {
 	export function fileURLToPath(url: string): string;
+	export function pathToFileURL(path: string): { href: string };
 }
 

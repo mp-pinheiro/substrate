@@ -17,21 +17,28 @@ commit_guard() {
 
 omp_probe() {
     mkdir -p "$T/omp-home"
-    HOME="$T/omp-home" bun - "$KIT_ROOT" "$PWD" "$1" <<'TS'
-const [kit, root, operation] = process.argv.slice(2);
+    HOME="$T/omp-home" bun - "$KIT_ROOT" "$PWD" "$@" <<'TS'
+import { readFileSync } from "node:fs";
+const [kit, root, operation, option, candidate] = process.argv.slice(2);
 const { bootProbe } = await import(kit + "/test/lib/pi-probe.ts");
 const probe = await bootProbe(kit + "/core/omp/substrate-quality.ts");
-const ctx = probe.context(root);
+const initialize = operation !== "prewrite" && Boolean(option);
+const ctx = probe.context(root, undefined, initialize ? "lowered-kit-parity" : undefined);
 const event = {
-    toolName: operation === "read" || operation === "write" ? operation : "bash",
+    toolName: operation === "prewrite" || operation === "write" ? "write" : operation === "read" ? "read" : "bash",
     toolCallId: operation + "-parity",
     input: operation === "read" ? { path: "guide.md" } :
-        operation === "write" ? { path: "source.sh" } : { command: operation === "push" ? "git push" : "sh render" },
+        operation === "prewrite" ? { path: option, content: readFileSync(candidate, "utf8") } :
+            operation === "write" ? { path: "source.sh" } : { command: operation === "push" ? "git push" : "sh render" },
     content: [{ type: "text", text: "render complete" }], isError: false,
 };
-if (operation === "push") {
+if (operation === "push" || operation === "prewrite") {
     console.log(JSON.stringify(await probe.callAll("tool_call", event, ctx)));
 } else {
+    if (initialize) {
+        await probe.callAll("before_agent_start", { systemPrompt: [] }, ctx);
+        await probe.callAll("tool_call", event, ctx);
+    }
     const result = await probe.resultAll(event, ctx);
     console.log(JSON.stringify(result?.content?.slice(1).map(({ text }) => text) ?? []));
 }
@@ -57,9 +64,119 @@ post_parity() {
         fail "post-tool scan should have been silent: $report"
     fi
     local observed
-    observed=$(TMPDIR="$T/parity/omp" omp_probe "$operation") || fail 'omp post-tool scan did not run'
+    observed=$(TMPDIR="$T/parity/omp" omp_probe "$operation" "${4:-}") || fail 'omp post-tool scan did not run'
     [ "$observed" = "$rendered" ] || fail "omp post-tool output $observed did not match Claude: $rendered"
 }
+
+write_parity() {
+    local want="$1" needle="$2" target="$3" candidate="$4" rc=0 report='' rendered='[]' observed
+    jq -cn --arg cwd "$PWD" --arg path "$PWD/$target" --rawfile content "$candidate" \
+        '{hook_event_name:"PreToolUse",tool_name:"Write",cwd:$cwd,tool_input:{file_path:$path,content:$content}}' \
+        | substrate-engine hook protect-paths > "$T/claude-write-out" 2> "$T/claude-write-err" || rc=$?
+    [ "$rc" -eq "$want" ] || fail "Claude Write $target exited $rc, want $want: $(<"$T/claude-write-err")"
+    if [ "$rc" -eq 2 ]; then
+        report=$(<"$T/claude-write-err")
+        rendered=$(jq -cn --arg reason "$report" '[{block:true,reason:$reason}]')
+    elif [ -s "$T/claude-write-out" ]; then
+        report=$(jq -r '.hookSpecificOutput.additionalContext' "$T/claude-write-out")
+        rendered=$(jq -cn --arg context "$report" '[{additionalContext:$context}]')
+    fi
+    if [ -n "$needle" ]; then
+        [[ "$report" == *"$needle"* ]] || fail "Claude Write omitted '$needle': $report"
+    elif [ -n "${report:-}" ]; then
+        fail "Claude Write should have been silent: $report"
+    fi
+    observed=$(omp_probe prewrite "$target" "$candidate") || fail 'omp pre-tool write check did not run'
+    [ "$observed" = "$rendered" ] || fail "omp Write for $target: $observed did not match Claude: $rendered"
+}
+
+fixture "$T/generated-header"
+printf '%s\n' '# @generated' 'printf "generated\n"' '# Retry the export once after a deploy.' > source.sh
+post_parity 0 '' Write
+post_parity 0 ''
+printf '%s\n' '# @generated' 'printf "generated\n"' '# Retry the export once after a deploy.' > target.sh
+post_parity 0 'Warning: new generated-file header at target.sh:1: # @generated'
+post_parity 0 ''
+git add source.sh target.sh
+git -c core.hooksPath=/dev/null commit -qm 'chore: record generated fixtures'
+printf '%s\n' '#!/usr/bin/env bash' '# @generated' 'printf "regenerated\n"' > target.sh
+post_parity 0 ''
+
+fixture "$T/regenerated-marker"
+existing_marker='# The generated client retries once. gate:allow-comment'
+new_marker='# The generated client uses monotonic time. gate:allow-comment'
+printf '%s\n' '# @generated' "$existing_marker" 'printf "before\n"' > target.sh
+git add target.sh
+git -c core.hooksPath=/dev/null commit -qm 'chore: seed generated file with approved marker'
+printf '%s\n' '# @generated' "$existing_marker" 'printf "after\n"' > target.sh
+post_parity 0 ''
+printf '%s\n' "$new_marker" >> target.sh
+post_parity 0 "Warning: new gate:allow-comment at target.sh:4: $new_marker"
+! grep -Fq "$existing_marker" "$T/claude-out" || fail 'a regenerated file reported its existing marker'
+
+set_disabled_slop() {
+    jq --argjson disabled "$1" '.checks.disabled = $disabled' substrate.json > "$T/disabled-config"
+    mv "$T/disabled-config" substrate.json
+}
+disabled_slop='["10-comments.sh","11-prose.sh"]'
+printf '%s\n' '# Retry the export once after a deploy.' 'printf "new\n"' > "$T/comment-candidate"
+printf '%s\n' 'The report contains turn0search88 after the label.' > "$T/prose-candidate"
+fixture "$T/disabled-slop"
+set_disabled_slop "$disabled_slop"
+git add substrate.json
+git -c core.hooksPath=/dev/null commit -qm 'chore: disable slop checks'
+write_parity 0 '' target.sh "$T/comment-candidate"
+write_parity 0 '' guide.md "$T/prose-candidate"
+cp "$T/comment-candidate" target.sh
+cp "$T/prose-candidate" guide.md
+post_parity 0 ''
+
+fixture "$T/disabled-comments-only"
+set_disabled_slop '["10-comments.sh"]'
+git add substrate.json
+git -c core.hooksPath=/dev/null commit -qm 'chore: disable only comment checks'
+write_parity 0 '' target.sh "$T/comment-candidate"
+write_parity 2 'guide.md:1: prose/artifacts:' guide.md "$T/prose-candidate"
+cp "$T/comment-candidate" target.sh
+cp "$T/prose-candidate" guide.md
+post_parity 2 'guide.md:1: prose/artifacts:'
+! grep -Fq 'target.sh:' "$T/claude-err" || fail 'the post-tool scan ran the disabled comment check'
+
+fixture "$T/disable-slop-candidate-only"
+set_disabled_slop "$disabled_slop"
+write_parity 2 'target.sh:1: authored-comment:' target.sh "$T/comment-candidate"
+write_parity 2 'guide.md:1: prose/artifacts:' guide.md "$T/prose-candidate"
+cp "$T/comment-candidate" target.sh
+cp "$T/prose-candidate" guide.md
+post_parity 2 'target.sh:1: authored-comment:'
+grep -Fq 'guide.md:1: prose/artifacts:' "$T/claude-err" || fail 'a candidate-only disable hid the prose finding'
+
+fixture "$T/disable-slop-with-repaired-policy"
+jq '.comment.policy = "directive"' substrate.json > "$T/broken-config"
+cp substrate.json "$T/repaired-config"
+cp "$T/broken-config" substrate.json
+git add substrate.json
+git -c core.hooksPath=/dev/null commit -qm 'chore: seed invalid policy'
+cp "$T/repaired-config" substrate.json
+set_disabled_slop "$disabled_slop"
+write_parity 0 'committed substrate.json is invalid' target.sh "$T/comment-candidate"
+cp "$T/comment-candidate" target.sh
+post_parity 0 'committed substrate.json is invalid'
+
+fixture "$T/shebang-base-claim"
+jq '.__shebang__ = [{match:["bash","sh"],entry:{mode:"line",ast_lang:"bash",markers:["#"],profile:"base"}}]' \
+    .substrate/langmap.json > "$T/shebang-langmap"
+mv "$T/shebang-langmap" .substrate/langmap.json
+printf '%s\n' '#!/usr/bin/env bash' 'printf "seed\n"' > tool
+git add tool .substrate/langmap.json
+git -c core.hooksPath=/dev/null commit -qm 'chore: seed a claimed extensionless script'
+for shebang in '#!/usr/bin/env -S bash' '#!/usr/bin/env unclaimed'; do
+    printf '%s\n' "$shebang" 'printf "before\n"' > tool
+    printf '%s\n' "$shebang" '# Retry the export once after a deploy.' 'printf "after\n"' > "$T/shebang-candidate"
+    write_parity 2 'tool:2: authored-comment:' tool "$T/shebang-candidate"
+    cp "$T/shebang-candidate" tool
+    post_parity 2 'tool:2: authored-comment:'
+done
 
 fixture "$T/index"
 grep -Fxq 'exec substrate-engine hook changed-files-scan --index' .git/hooks/pre-commit || fail '1.x hook does not select index mode'
@@ -156,7 +273,7 @@ mv source.sh 'renamed file.sh'
 post_parity 0 ''
 mv 'renamed file.sh' source.sh
 git mv source.sh 'renamed file.sh'
-expect 0 '' substrate-engine hook changed-files-scan --index
+expect 2 'Findings on unchanged text are recorded by substrate checkpoint or substrate baseline.' substrate-engine hook changed-files-scan --index
 expect 0 '' post_scan
 expect 0 'gate: all checks passed' env SUBSTRATE_METRICS_OUT="$T/rename-metrics" substrate-engine gate
 jq -es 'any(.[]; .name == "comments:renamed file.sh" and .value == 1)' "$T/rename-metrics" >/dev/null \
@@ -241,6 +358,8 @@ git add substrate.json
 git -c core.hooksPath=/dev/null commit -qm 'chore: seed an invalid committed policy'
 git show HEAD^:substrate.json > substrate.json
 post_parity 0 'committed substrate.json is invalid'
+printf '0.4.7\n' > .substrate/VERSION
+post_parity 0 'committed substrate.json is invalid' Bash initialize
 
 fixture "$T/repair-langmap"
 cp .substrate/langmap.json "$T/good-langmap"
@@ -261,8 +380,10 @@ fixture "$T/adopt-debt"
 jq '.metrics["comments:source.sh"] = 0 | del(.metrics["prose:guide.md"], .direction["prose:guide.md"])' \
     substrate-baseline.json > "$T/adoption-baseline"
 mv "$T/adoption-baseline" substrate-baseline.json
-git add substrate-baseline.json
-git -c core.hooksPath=/dev/null commit -qm 'chore: preserve the reviewed comment ceiling'
+printf '%s\n' 'printf "seed\n"' > source.sh
+git add source.sh substrate-baseline.json
+git rm --cached substrate.json >/dev/null
+git -c core.hooksPath=/dev/null commit -qm 'chore: seed debt before installing policy'
 expect 0 'gate: all checks passed' substrate-engine gate --update-baseline
 jq -e '.metrics["comments:source.sh"] == 0 and .metrics["prose:guide.md"] == 1' substrate-baseline.json >/dev/null \
     || fail 'baseline adoption did not record unreviewed prose while preserving the existing comment ceiling'
@@ -319,6 +440,11 @@ expect 2 'prose/artifacts: chat-citation:' substrate-engine restructure --op des
 expect 2 'prose/artifacts: chat-citation:' substrate-engine restructure --op split --revision "$change" --allow-change "$change" \
     --message 'fix: split old fixture' --message2 "$msg" --path target.sh
 
+fixture "$T/lowered-version"
+printf '0.4.7\n' > .substrate/VERSION
+printf '%s\n' '# gate:allow-comment' 'printf "new\n"' > lowered.sh
+post_parity 0 'Warning: new gate:allow-comment at lowered.sh:1: # gate:allow-comment' Bash initialize
+
 fixture "$T/legacy" 0.4.7
 grep -Fxq 'exec substrate-engine hook changed-files-scan' .git/hooks/pre-commit || fail '0.x hook line changed'
 expect 0 '' substrate-engine gate --list-checks
@@ -326,5 +452,8 @@ expect 0 '' substrate-engine gate --list-checks
 swap_findings
 expect 0 '' post_scan
 expect 0 'gate: all checks passed' substrate-engine gate
+set_disabled_slop "$disabled_slop"
+printf '%s\n' 'printf "seed\n"' '# now we parse the header here.' 'printf "new\n"' > target.sh
+post_parity 2 'target.sh:2: narration:'
 
 printf 'slop-gate-hooks-test: staged input, post-tool findings and message cases passed\n'

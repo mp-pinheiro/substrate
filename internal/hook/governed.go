@@ -163,20 +163,37 @@ type scanApproval struct {
 	path  string
 }
 
+func (call *scanCall) isEditTool() bool {
+	switch call.tool {
+	case "write", "edit", "multiedit", "notebookedit", "apply_patch":
+		return true
+	}
+	return false
+}
+
+func (call *scanCall) editApproval(root string) scanApproval {
+	target := call.filePath
+	if !filepath.IsAbs(target) {
+		target = policy.OMPLocalOperand(target, true)
+	}
+	target = policy.ResolveOMPWritePath(call.cwd, target)
+	approval := scanApproval{path: relativeEditPath(root, target)}
+	for _, path := range call.paths {
+		if rel := relativeEditPath(root, path); rel != "" && rel != approval.path {
+			approval.paths = append(approval.paths, rel)
+		}
+	}
+	return approval
+}
+
 func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
 	if call.failed {
 		return scanApproval{}
 	}
+	if call.isEditTool() {
+		return call.editApproval(root)
+	}
 	switch call.tool {
-	case "write", "edit", "multiedit", "notebookedit":
-		target := call.filePath
-		if !filepath.IsAbs(target) && call.cwd != "" {
-			target = filepath.Join(call.cwd, target)
-		}
-		if rel, err := filepath.Rel(root, target); err == nil {
-			return scanApproval{path: rel, paths: relativeScanPaths(call.paths, root)}
-		}
-		return scanApproval{paths: relativeScanPaths(call.paths, root)}
 	case "substrate_checkpoint", "substrate_update", "substrate_restructure":
 		return scanApproval{kit: true, ask: true}
 	case "bash":
@@ -191,14 +208,12 @@ func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
 	return scanApproval{}
 }
 
-func relativeScanPaths(paths []string, root string) []string {
-	var relative []string
-	for _, path := range paths {
-		if rel, err := filepath.Rel(root, path); err == nil {
-			relative = append(relative, rel)
-		}
+func relativeEditPath(root, path string) string {
+	rel, err := filepath.Rel(root, policy.WriteTargetPath(root, path))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
 	}
-	return relative
+	return rel
 }
 
 func (a scanApproval) covers(path string, level policy.Level) bool {

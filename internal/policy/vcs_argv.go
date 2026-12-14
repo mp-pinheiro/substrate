@@ -129,13 +129,16 @@ func resolveVCSPath(value, cwd string) string {
 	if value == "" {
 		return ""
 	}
-	if filepath.IsAbs(value) {
-		return filepath.Clean(value)
+	if !filepath.IsAbs(value) {
+		if cwd == "" {
+			return ""
+		}
+		value = cwd + "/" + value
 	}
-	if cwd != "" {
-		return filepath.Join(cwd, value)
+	if path, err := filepath.EvalSymlinks(value); err == nil {
+		return path
 	}
-	return ""
+	return filepath.Clean(value)
 }
 
 func (v vcsInvocation) commitForm() bool {

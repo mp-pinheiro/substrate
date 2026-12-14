@@ -34,7 +34,7 @@ func cppcheckAt(span sourceComment, row int) bool {
 	if !span.block {
 		return strings.HasPrefix(span.lines[row].raw, "//")
 	}
-	if span.doc || strings.HasPrefix(span.lines[row].raw, "*") {
+	if span.starDocBlock() || strings.HasPrefix(span.lines[row].raw, "*") {
 		return false
 	}
 	for i, line := range span.lines[:row] {

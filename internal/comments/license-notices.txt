@@ -21,7 +21,7 @@ The above copyright notice and this permission notice {{including_the_next_parag
 portions of the {{software|materials}}.
 
 THE {{software_is|materials_are}} PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
-LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND {{NONINFRINGEMENT|NON-INFRINGEMENT}}. IN NO
 EVENT SHALL {{holder}} BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE {{software|materials}} OR THE
 USE OR OTHER DEALINGS IN THE {{software|materials}}.
@@ -65,7 +65,7 @@ THIS {{software|theme|}} IS PROVIDED {{provider}} "AS IS" AND ANY {{express|expr
 
 ===
 
-Use of this source code is governed by a BSD-style license that can be found in the LICENSE file.
+Use of this source code is governed by {{a|an}} {{BSD-style|MIT-style}} license that can be found in the LICENSE file.
 
 ===
 
@@ -152,7 +152,15 @@ My name, {{holder}}, may not be used to endorse or promote products derived from
 
 ===
 
-This source code is licensed under the MIT license found in the LICENSE file in the root directory of this source tree.
+This source code is licensed under the {{MIT|BSD|BSD-style}} license found in the LICENSE file in the root directory of this source tree.
+
+===
+
+This source code is licensed under the BSD-style license found in the LICENSE file in the root directory of this source tree. An additional grant of patent rights can be found in the PATENTS file in the same directory.
+
+===
+
+Licensed under the MIT License. See License.txt in the project root for license information.
 
 ===
 

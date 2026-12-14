@@ -15,6 +15,10 @@ type sourceToken struct {
 	bareString        bool
 	covered           bool
 	dynamicImport     bool
+	inStatement       bool
+	luaDoc            bool
+	closesNamespace   bool
+	namespace         string
 	decl              string
 	literal           sgOffsets
 }
@@ -25,6 +29,8 @@ type sourceComment struct {
 	block, doc        bool
 	bareString        bool
 	dynamicImport     bool
+	closesNamespace   bool
+	namespace         string
 	pythonDoc, joined bool
 	decl, literal     string
 	before, after     string
@@ -37,27 +43,49 @@ type commentLine struct {
 
 func (c sourceComment) end() int { return c.start + len(c.lines) - 1 }
 
-func orderSourceTokens(lines []string, tokens []sourceToken) {
-	sort.Slice(tokens, func(i, j int) bool { return tokens[i].first < tokens[j].first })
-	row, offset, coveredEnd := 0, 0, 0
-	for i := range tokens {
-		t := &tokens[i]
-		t.covered = t.first < coveredEnd
+func orderSourceTokens(lines []string, tokens []sourceToken) []sourceToken {
+	sort.Slice(tokens, func(i, j int) bool {
+		if tokens[i].first == tokens[j].first {
+			return tokens[i].last > tokens[j].last
+		}
+		return tokens[i].first < tokens[j].first
+	})
+	row, offset, literalEnd, commentEnd := 0, 0, 0, 0
+	ordered := tokens[:0]
+	for _, t := range tokens {
+		if !t.bareString && !t.pythonDoc {
+			if t.first < commentEnd {
+				previous := &ordered[len(ordered)-1]
+				if previous.first == t.first && previous.last == t.last {
+					previous.inStatement = previous.inStatement || t.inStatement
+					previous.luaDoc = previous.luaDoc || t.luaDoc
+					previous.dynamicImport = previous.dynamicImport || t.dynamicImport
+					if t.closesNamespace {
+						previous.closesNamespace, previous.namespace = true, t.namespace
+					}
+				}
+				continue
+			}
+			commentEnd = t.last
+		}
+		t.covered = t.first < literalEnd
 		if t.bareString {
-			coveredEnd = max(coveredEnd, t.last)
+			literalEnd = max(literalEnd, t.last)
 		}
 		for t.first > offset+len(lines[row]) {
 			offset += len(lines[row]) + 1
 			row++
 		}
 		t.row = row
+		ordered = append(ordered, t)
 	}
+	return ordered
 }
 
-func extractSourceComments(name, source string, lines []string, entry config.LangEntry, matches []sgMatch) ([]sourceComment, []string) {
+func extractSourceComments(name, source string, lines []string, entry config.LangEntry, matches []sgMatch, luaDocs bool) ([]sourceComment, []string) {
 	var tokens []sourceToken
 	if entry.Mode == "ast" {
-		tokens = astSourceTokens(lines, matches)
+		tokens = astSourceTokens(lines, entry.ASTLang, matches)
 	} else {
 		tokens = lexComments(name, source, lines, entry)
 	}
@@ -71,14 +99,14 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		raw := source[t.first:t.last]
 		column := t.first - strings.LastIndexByte(source[:t.first], '\n') - 1
 		var pair [2]string
-		doc := t.pythonDoc
-		if !doc && !t.bareString {
-			pair, doc = commentBlock(entry, raw)
+		if !t.pythonDoc && !t.bareString {
+			pair = commentBlock(entry, raw)
 		}
 		part := sourceComment{
-			start: t.row + 1, block: pair[0] != "" || t.bareString, doc: doc, bareString: t.bareString,
+			start: t.row + 1, block: pair[0] != "" || t.bareString, bareString: t.bareString,
+			doc: t.pythonDoc || pair[0] == "/*" && strings.HasPrefix(raw, "/**") && !t.inStatement,
 			pythonDoc: t.pythonDoc, joined: t.joined, decl: t.decl, before: code[t.row][:column],
-			dynamicImport: t.dynamicImport,
+			dynamicImport: t.dynamicImport, closesNamespace: t.closesNamespace, namespace: t.namespace,
 		}
 		if t.pythonDoc {
 			part.literal = raw
@@ -112,6 +140,9 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		}
 		parts[i] = part
 	}
+	if luaDocs && strings.EqualFold(entry.ASTLang, "lua") {
+		markLuaDocLines(parts, tokens, code)
+	}
 
 	spans := parts[:0]
 	for _, part := range parts {
@@ -120,7 +151,7 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		}
 		if len(spans) > 0 && len(part.lines) == 1 && part.fullLineToken() {
 			prev := &spans[len(spans)-1]
-			if prev.fullLineToken() && prev.end()+1 == part.start && prev.dynamicImport == part.dynamicImport {
+			if prev.fullLineToken() && prev.end()+1 == part.start && prev.dynamicImport == part.dynamicImport && prev.doc == part.doc {
 				prev.lines = append(prev.lines, part.lines[0])
 				continue
 			}
@@ -131,7 +162,7 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 }
 
 func (c sourceComment) fullLineToken() bool {
-	return !c.block && !c.doc && c.lines[0].full
+	return !c.block && !c.pythonDoc && c.lines[0].full
 }
 
 func omitComment(line string, lo, hi int) string {
@@ -145,24 +176,33 @@ func omitComment(line string, lo, hi int) string {
 	return prefix + " " + suffix
 }
 
-func commentBlock(entry config.LangEntry, raw string) ([2]string, bool) {
+func (c sourceComment) starDocBlock() bool {
+	return c.block && !c.bareString && strings.HasPrefix(c.lines[0].raw, "/**")
+}
+
+func commentBlock(entry config.LangEntry, raw string) [2]string {
 	for _, pair := range entry.Block {
 		if strings.HasPrefix(raw, pair[0]) {
-			return pair, pair == [2]string{"/*", "*/"} && strings.HasPrefix(raw, "/**")
+			return pair
 		}
 	}
 	if strings.HasPrefix(raw, "/*") {
-		return [2]string{"/*", "*/"}, false
+		return [2]string{"/*", "*/"}
 	}
 	if entry.ASTLang == "lua" {
-		if tail, ok := strings.CutPrefix(raw, "--["); ok {
-			n := len(tail) - len(strings.TrimLeft(tail, "="))
-			if n < len(tail) && tail[n] == '[' {
-				return [2]string{raw[:n+4], "]" + tail[:n] + "]"}, false
-			}
+		return luaCommentBlock(raw)
+	}
+	return [2]string{}
+}
+
+func luaCommentBlock(raw string) [2]string {
+	if tail, ok := strings.CutPrefix(raw, "--["); ok {
+		n := len(tail) - len(strings.TrimLeft(tail, "="))
+		if n < len(tail) && tail[n] == '[' {
+			return [2]string{raw[:n+4], "]" + tail[:n] + "]"}
 		}
 	}
-	return [2]string{}, false
+	return [2]string{}
 }
 
 func commentBody(raw string, markers []string, pair [2]string, first, last bool) string {

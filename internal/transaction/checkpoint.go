@@ -59,6 +59,15 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 	defer Unlock(lockPath)
+	major := kitver.Major(repoRoot)
+	if major >= 1 {
+		opts.before, err = snapshotCheckpoint(baselinePath)
+		if err != nil {
+			logx.Err().Line("checkpoint blocked: cannot save the pre-checkpoint state: %v", err)
+			return ExitPreflight
+		}
+		defer opts.before.abort(ctx)
+	}
 
 	var ownedPaths []string
 	if opts.session != "" {
@@ -81,7 +90,7 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 			return ExitPreflight
 		}
 		ownedPaths = verified.Paths
-		if kitver.Major(repoRoot) >= 1 {
+		if major >= 1 {
 			opts.red = checkpointRed{engine: le, id: le.BeginCheckpointRed(opts.session, verified.Fingerprint, ownedPaths)}
 		}
 		if len(ownedPaths) == 0 {
@@ -106,7 +115,6 @@ func RunCheckpoint(ctx context.Context, args []string) int {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
 	}
-	major := kitver.Major(repoRoot)
 	if major >= 1 {
 		if opts.publicationBookmark, err = workspace.PublicationBookmark(ctx, repo, metadataDir); err != nil {
 			return emitCheckpointFailure(opts, recovery.Report{Status: "blocked", Code: "checkpoint.workspace-bookmark", Owner: "agent", Retry: "after-change", Summary: "checkpoint needs a publication bookmark for this workspace", Details: []string{err.Error()}, Next: "run substrate workspace bookmark <name> in this checkout, then rerun checkpoint"}, ExitPreflight)
@@ -206,6 +214,7 @@ type checkpointOpts struct {
 	authorPolicy                     *authorpolicy.Policy
 	authorEmail, publicationBookmark string
 	comparisonTree                   string
+	before                           *checkpointSnapshot
 }
 
 type checkpointRed struct {
@@ -287,19 +296,8 @@ func usage() {
 	logx.Err().Line("usage: substrate-engine checkpoint --message \"type(scope): subject\" [--session <id> | --path <repo-relative-path> ...] [--accept-regression=<metric>[,<metric>] --reason <text>] [--json]")
 }
 
-func emitCommitFailure(opts checkpointOpts, err error, rollback func()) int {
-	if rollback != nil {
-		rollback()
-	}
-	return emitCheckpointFailure(opts, recovery.Report{
-		Status: "blocked", Code: "checkpoint.commit", Owner: "user", Retry: "terminal",
-		Summary: "checkpoint commit failed", Details: []string{err.Error()},
-		Next: "repair the reported commit failure, then rerun checkpoint",
-	}, 1)
-}
-
 func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir string, normalized []string, opts checkpointOpts, baselinePath string) int {
-	baselineBackup, err := os.ReadFile(baselinePath)
+	baselineBackup, err := legacyBaselineBackup(opts.before, baselinePath)
 	if err != nil {
 		logx.Err().Line("checkpoint blocked: cannot read baseline")
 		return 1
@@ -318,6 +316,9 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 	gateOut, err := runGate(ctx, repoRoot, dependencyEnv, gateArgs...)
 	if err != nil {
 		return emitGateFailure(ctx, opts, gateOut, err)
+	}
+	if opts.before != nil {
+		opts.before.baselineChanged = true
 	}
 	logx.Out().Line("%s", gateOut)
 
@@ -341,15 +342,9 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 
 	commit, commitOut, err := commitWithAuthorPolicy(ctx, repo, opts, baseRevision, commitPaths)
 	if err != nil {
-		var rollback func()
-		if baselineChanged {
-			rollback = func() { restoreBaseline(baselinePath, baselineBackup) }
-		}
-		if result, handled := handleCheckpointAuthorFailure(opts, err, rollback); handled {
-			return result
-		}
-		return emitCommitFailure(opts, err, rollback)
+		return emitCommitFailure(ctx, opts, err, baselinePath, baselineBackup, baselineChanged)
 	}
+	opts.before.keep()
 	if result := finalizeCheckpointBookmark(opts, publicationBookmark, commit, ctx, repo); result != 0 {
 		return result
 	}
@@ -436,17 +431,16 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 	}
 	logx.Out().Line("%s", gateOut)
 
-	var baselineBackup []byte
-	if opts.authorPolicy != nil {
-		baselineBackup, err = os.ReadFile(baselinePath)
-		if err != nil {
-			return emitCheckpointFailure(opts, checkpointAuthorReport(err), ExitPreflight)
-		}
+	if opts.before != nil {
+		opts.before.baselineChanged = true
 	}
 	baselineChanged, err := candidate.CopyBaseline(repoRoot)
 	if err != nil {
 		logx.Err().Line("checkpoint blocked: %v", err)
 		return ExitPreflight
+	}
+	if opts.before != nil {
+		opts.before.baselineChanged = baselineChanged
 	}
 
 	commitPaths := make([]string, len(normalized))
@@ -456,15 +450,9 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 	}
 	commit, commitOut, err := commitWithAuthorPolicy(ctx, repo, opts, base, commitPaths)
 	if err != nil {
-		var rollback func()
-		if baselineChanged {
-			rollback = func() { restoreBaseline(baselinePath, baselineBackup) }
-		}
-		if result, handled := handleCheckpointAuthorFailure(opts, err, rollback); handled {
-			return result
-		}
-		return emitCommitFailure(opts, err, nil)
+		return emitCommitFailure(ctx, opts, err, baselinePath, nil, baselineChanged)
 	}
+	opts.before.keep()
 	if result := finalizeCheckpointBookmark(opts, publicationBookmark, commit, ctx, repo); result != 0 {
 		return result
 	}
@@ -645,11 +633,11 @@ func finalizePublicationBookmark(ctx context.Context, repo *vcs.Repo, name, comm
 	}
 	return nil
 }
-func commitPathsFn(ctx context.Context, repo *vcs.Repo, repoRoot, message string, paths []string) (string, string, error) {
+func commitPathsFn(ctx context.Context, repo *vcs.Repo, message string, paths []string, before *checkpointSnapshot) (string, string, error) {
 	if repo.Kind == vcs.KindJJ {
 		return commitJJ(ctx, repo, message, paths)
 	}
-	return commitGit(ctx, repoRoot, message, paths)
+	return commitGit(ctx, repo.Root, message, paths, before)
 }
 
 func commitJJ(ctx context.Context, repo *vcs.Repo, message string, paths []string) (string, string, error) {
@@ -661,40 +649,39 @@ func commitJJ(ctx context.Context, repo *vcs.Repo, message string, paths []strin
 	}
 	revRes, revErr := xshell.RunIn(ctx, repo.Root, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 	if err := xshell.Check(revRes, revErr); err != nil {
-		return "", output, fmt.Errorf("cannot resolve commit id: %w", err)
+		return "", output, &checkpointCommitLookupError{cause: fmt.Errorf("cannot resolve commit id: %w", err)}
 	}
 	return strings.TrimSpace(string(revRes.Stdout)), output, nil
 }
 
-func commitGit(ctx context.Context, repoRoot, message string, paths []string) (string, string, error) {
-	addArgs := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
-	addRes, addErr := xshell.RunIn(ctx, repoRoot, "git", addArgs...)
-	if addErr != nil || addRes.Code != 0 {
-		return "", string(addRes.Stderr), fmt.Errorf("git could not stage the owned paths")
+func commitGit(ctx context.Context, repoRoot, message string, paths []string, before *checkpointSnapshot) (string, string, error) {
+	if before != nil {
+		undo, out, err := stageCheckpointIndex(ctx, repoRoot, paths)
+		if err != nil {
+			return "", out, err
+		}
+		before.index = undo
+	} else {
+		addArgs := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
+		addRes, addErr := xshell.RunIn(ctx, repoRoot, "git", addArgs...)
+		if addErr != nil || addRes.Code != 0 {
+			return "", string(addRes.Stderr), fmt.Errorf("git could not stage the owned paths")
+		}
 	}
 	commitArgs, merging := gitCheckpointCommitArgs(ctx, repoRoot, message, paths)
 	commitRes, commitErr := xshell.RunIn(ctx, repoRoot, "git", commitArgs...)
 	output := string(commitRes.Stdout)
 	if err := xshell.ExitErr(commitRes, commitErr); err != nil {
-		resetCheckpointIndex(ctx, repoRoot, paths, merging)
+		if before == nil && kitver.Major(repoRoot) < 1 {
+			resetCheckpointIndex(ctx, repoRoot, paths, merging)
+		}
 		return "", output + string(commitRes.Stderr), fmt.Errorf("git commit rejected the transaction: %w", err)
 	}
 	revRes, revErr := xshell.RunIn(ctx, repoRoot, "git", "rev-parse", "HEAD")
 	if err := xshell.Check(revRes, revErr); err != nil {
-		return "", output, fmt.Errorf("cannot resolve commit hash: %w", err)
+		return "", output, &checkpointCommitLookupError{cause: fmt.Errorf("cannot resolve commit hash: %w", err)}
 	}
 	return strings.TrimSpace(string(revRes.Stdout)), output, nil
-}
-
-func restoreBaseline(path string, backup []byte) {
-	staged, err := os.CreateTemp(filepath.Dir(path), "substrate-baseline.json.*")
-	if err != nil {
-		return
-	}
-	stagedPath := staged.Name()
-	_ = staged.Close()
-	_ = os.WriteFile(stagedPath, backup, 0644)
-	_ = os.Rename(stagedPath, path)
 }
 
 type verifyOutput struct {

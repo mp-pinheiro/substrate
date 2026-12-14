@@ -10,18 +10,24 @@ import (
 type goCommentKind uint8
 
 const (
-	goDocComment goCommentKind = iota + 1
+	goDocComment goCommentKind = 1 << iota
+	goTopLevelDoc
 	goCgoPreamble
+	goExampleOutput
+	goKubeSite
+	goKubeEnumSite
+	goKubeDeprecatedSite
 )
 
-func goCommentKinds(source string, lineCount int) []goCommentKind {
-	dep := strings.Contains(source, "Deprecated:")
+func goCommentKinds(name, source string, lineCount int, allowDocs, kube bool) []goCommentKind {
+	docs := allowDocs || strings.Contains(source, "Deprecated:")
 	cgo := strings.Contains(source, `"C"`)
-	if !dep && !cgo {
+	examples := strings.HasSuffix(name, "_test.go") && strings.Contains(source, "Example")
+	if !docs && !cgo && !examples && !kube {
 		return nil
 	}
 	mode := parser.ParseComments | parser.SkipObjectResolution
-	if !dep {
+	if !docs && !examples && !kube {
 		mode |= parser.ImportsOnly
 	}
 	positions := token.NewFileSet()
@@ -40,20 +46,23 @@ func goCommentKinds(source string, lineCount int) []goCommentKind {
 		first := positions.PositionFor(doc.Pos(), false).Line
 		last := positions.PositionFor(doc.End(), false).Line
 		for n := first; n <= last; n++ {
-			kinds[n-1] = kind
+			kinds[n-1] |= kind
 		}
 	}
-	if dep {
+	if kube {
+		goKubeMarkerGroups(file, mark)
+	}
+	if docs {
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.File:
-				mark(node.Doc, goDocComment)
+				mark(node.Doc, goDocComment|goTopLevelDoc)
 			case *ast.FuncDecl:
-				mark(node.Doc, goDocComment)
+				mark(node.Doc, goDocComment|goTopLevelDoc)
 				return false
 			case *ast.GenDecl:
 				if node.Tok != token.IMPORT {
-					mark(node.Doc, goDocComment)
+					mark(node.Doc, goDocComment|goTopLevelDoc)
 				}
 			case *ast.TypeSpec:
 				mark(node.Doc, goDocComment)
@@ -64,6 +73,13 @@ func goCommentKinds(source string, lineCount int) []goCommentKind {
 			}
 			return true
 		})
+	}
+	if examples {
+		for _, node := range file.Decls {
+			if f, ok := node.(*ast.FuncDecl); ok {
+				mark(goExampleOutputGroup(file, f), goExampleOutput)
+			}
+		}
 	}
 	if cgo {
 		for _, node := range file.Decls {

@@ -125,10 +125,17 @@ func (s *markdownScanner) emit(block markdownBlock) {
 			Line: line + sourceLines.lineAt(u.start), Identity: identity(source.text[u.start:u.end]),
 		})
 	}
+	rawLine, rest := 0, raw
 	for _, marker := range inline.markerLines {
 		start, end := sourceLines.bounds(source.text, marker)
 		within := intersectUnits(units, start, end)
-		s.addMarker(line+marker, identity(source.text[start:end]), firstUnit+within.start, firstUnit+within.end)
+		for rawLine < marker {
+			_, rest, _ = strings.Cut(rest, "\n")
+			rawLine++
+		}
+		text, _, _ := strings.Cut(rest, "\n")
+		key := identity(stripInline(text, true, nil, false).text)
+		s.addMarker(line+marker, key, firstUnit+within.start, firstUnit+within.end)
 	}
 	if len(units) == 0 {
 		return
@@ -170,17 +177,12 @@ func (s *markdownScanner) emit(block markdownBlock) {
 func (s *markdownScanner) addMarker(line int, key string, start, end int) {
 	s.result.Markers = append(s.result.Markers, line)
 	if key != "" && start != end {
-		var parts strings.Builder
-		parts.WriteString(key)
 		if s.result.marked == nil {
 			s.result.marked = make(map[int]bool)
 		}
 		for i := start; i < end; i++ {
 			s.result.marked[i] = true
-			parts.WriteByte(0)
-			parts.WriteString(s.result.Units[i].Identity)
 		}
-		key = parts.String()
 	}
 	s.result.markerKeys = append(s.result.markerKeys, key)
 }

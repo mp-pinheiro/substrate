@@ -69,8 +69,7 @@ type markdownScanner struct {
 	refRun     bool
 	code       fence
 	html       htmlBlock
-	quoteLazy  bool
-	quotedCode fence
+	quote      quotedBlock
 }
 
 var (
@@ -143,7 +142,7 @@ func (s *markdownScanner) scanLine(line int) int {
 	}
 	if body == "" {
 		s.flush(paragraph)
-		s.table, s.quoteLazy, s.quotedCode = 0, false, fence{}
+		s.table, s.quote = 0, quotedBlock{}
 		return line
 	}
 
@@ -156,21 +155,23 @@ func (s *markdownScanner) scanLine(line int) int {
 		base = s.containers[depth-1]
 	}
 	if depth < len(s.containers) {
-		if (len(s.pending) > 0 || s.quoteLazy) && (col-base >= 4 || !interruptsParagraph(body)) {
-			if !s.quoteLazy {
-				s.appendLine(body, line)
-			}
+		if s.quote.lazy(body, col-base) {
+			s.quote.paragraph = body
+			return line
+		}
+		if len(s.pending) > 0 && (col-base >= 4 || !interruptsParagraph(body)) {
+			s.appendLine(body, line)
 			return line
 		}
 		s.flush(paragraph)
 		s.containers, s.table = s.containers[:depth], 0
 	}
-	if col-base >= 4 && len(s.pending) == 0 && !s.quoteLazy && !s.refRun {
+	if s.quote.skip(body, col, base) {
+		s.flush(paragraph)
 		s.table = 0
 		return line
 	}
-	if s.skipQuote(body, col-base) {
-		s.flush(paragraph)
+	if col-base >= 4 && len(s.pending) == 0 && !s.refRun {
 		s.table = 0
 		return line
 	}
@@ -189,13 +190,8 @@ func (s *markdownScanner) scanLine(line int) int {
 		if !ok {
 			break
 		}
-		lead, nextCol := indentation(body[width:], col+width)
-		base = col + width + 1
-		if lead > 0 && nextCol-col-width <= 4 {
-			base = nextCol
-		}
+		body, col, base = listContent(body, col, width)
 		s.containers = append(s.containers, base)
-		body, col = body[width+lead:], max(base, nextCol)
 		item, listItem = true, true
 	}
 	if item {
@@ -204,10 +200,7 @@ func (s *markdownScanner) scanLine(line int) int {
 		if body == "" || col-base >= 4 {
 			return line
 		}
-		if listItem {
-			body = taskBody(body)
-		}
-		if s.skipQuote(body, col-base) {
+		if s.quote.skip(body, col, base) {
 			return line
 		}
 	}
@@ -264,10 +257,13 @@ func (s *markdownScanner) scanLine(line int) int {
 				}
 			}
 		}
-		if len(s.pending) == 1 {
-			if columns := tableColumns(body, s.pending[0]); columns != 0 {
+		if last := len(s.pending) - 1; last >= 0 {
+			header := s.pending[last]
+			if columns := tableColumns(body, header); columns != 0 {
+				s.pending = s.pending[:last]
+				s.flush(paragraph)
 				s.table = columns
-				s.flush(tableRow)
+				s.addBlock(tableRow, line-1, header)
 				return line
 			}
 		}
@@ -287,6 +283,7 @@ func (s *markdownScanner) flush(kind blockKind) {
 	if len(s.pending) > 0 {
 		if kind == paragraph && s.listLabel {
 			kind = listParagraph
+			s.pending[0] = taskBody(s.pending[0])
 		}
 		text := s.pending[0]
 		if len(s.pending) > 1 {
@@ -346,6 +343,15 @@ func listWidth(text string) (int, bool) {
 	return i, i == len(text) || text[i] == ' ' || text[i] == '\t'
 }
 
+func listContent(text string, col, width int) (string, int, int) {
+	lead, nextCol := indentation(text[width:], col+width)
+	base := col + width + 1
+	if lead > 0 && nextCol-col-width <= 4 {
+		base = nextCol
+	}
+	return text[width+lead:], max(base, nextCol), base
+}
+
 func taskBody(text string) string {
 	if len(text) >= 4 && text[0] == '[' && strings.IndexByte(" xX", text[1]) >= 0 && text[2] == ']' && (text[3] == ' ' || text[3] == '\t') {
 		return strings.TrimLeft(text[4:], " \t")
@@ -361,36 +367,6 @@ func interruptsParagraph(raw string) bool {
 	}
 	_, item := listWidth(body)
 	return item
-}
-
-func (s *markdownScanner) skipQuote(text string, indent int) bool {
-	if indent <= 3 && strings.HasPrefix(text, ">") {
-		body := strings.TrimLeft(text, "> \t")
-		for !isThematic(body) {
-			width, ok := listWidth(body)
-			if !ok {
-				break
-			}
-			body = strings.TrimLeft(body[width:], " \t")
-		}
-		if s.quotedCode.size != 0 {
-			if s.quotedCode.closes(body) {
-				s.quotedCode = fence{}
-			}
-			s.quoteLazy = false
-		} else if f := fenceAt(body); f.opens(body) {
-			s.quotedCode, s.quoteLazy = f, false
-		} else {
-			s.quoteLazy = !interruptsParagraph(body)
-		}
-		return true
-	}
-	if s.quoteLazy && (indent >= 4 || !interruptsParagraph(text)) {
-		return true
-	}
-	s.quoteLazy = false
-	s.quotedCode = fence{}
-	return false
 }
 
 func isSetext(text string) bool {
@@ -523,7 +499,7 @@ func tableCells(text string) []textRange {
 }
 
 func tableColumns(line, header string) int {
-	if !strings.ContainsRune(line, '|') && !strings.ContainsRune(header, '|') {
+	if line == "" || !strings.ContainsRune("|:-", rune(line[0])) || !strings.ContainsAny(line, "|:") {
 		return 0
 	}
 	cells := tableCells(line)

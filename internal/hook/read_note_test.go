@@ -71,25 +71,36 @@ func readNoteContext(t *testing.T, output []byte) string {
 }
 
 func TestReadNoteText(t *testing.T) {
-	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:src/debt.go":"2","prose:src/debt.go":3,"prose:src/second.go":1}}`)
+	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:src/debt.go":"2","prose:src/debt.go":3,"comments:src/guide.md":7,"prose:src/guide.md":1}}`)
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", `{"prose":{"include":["src/guide.md"]}}`)
+	writeReadNoteFixture(t, e.repoRoot, "src/guide.md", "The retry window is one minute.\n")
 	ctx := context.Background()
 	cwd := filepath.Join(e.repoRoot, "src")
 	intent := `Substrate: this file has 2 grandfathered comment finding(s) recorded as debt in substrate-baseline.json. They are not this repository's comment style, and new or edited comments that match a comment rule are refused. A comment here states a reason, invariant, unit or external constraint the code cannot show, such as "// The API drops the first request after a deploy, so retry once (#412)."`
-	prose := `Substrate: this document has 3 grandfathered prose finding(s) recorded as debt in substrate-baseline.json. They are not this repository's writing style, and new or edited sentences that match a blocking prose rule are refused.`
+	prose := `Substrate: this document has 1 grandfathered prose finding(s) recorded as debt in substrate-baseline.json. They are not this repository's writing style, and new or edited sentences that match a blocking prose rule are refused.`
 	p := readNotePayload("session", cwd, "path", "debt.go:raw:10-20,-3")
-	if got, want := readNoteContext(t, readNote(ctx, e, p)), intent+" "+prose; got != want {
-		t.Fatalf("intent and prose note = %q, want %q", got, want)
+	if got := readNoteContext(t, readNote(ctx, e, p)); got != intent {
+		t.Fatalf("intent note = %q, want %q", got, intent)
 	}
-	p = readNotePayload("session", cwd, "file_path", filepath.Join(cwd, "second.go"))
-	if got, want := readNoteContext(t, readNote(ctx, e, p)), strings.Replace(prose, "3 grandfathered", "1 grandfathered", 1); got != want {
-		t.Fatalf("prose-only note = %q", got)
+	p = readNotePayload("session", cwd, "file_path", filepath.Join(cwd, "guide.md"))
+	if got := readNoteContext(t, readNote(ctx, e, p)); got != prose {
+		t.Fatalf("prose note = %q, want %q", got, prose)
 	}
 
 	writeReadNoteFixture(t, e.repoRoot, "substrate.json", `{"comment":{"policy":"directives"}}`)
 	directives := `Substrate: this file has 2 grandfathered comment(s) recorded as debt in substrate-baseline.json. They are not this repository's comment style. This repository allows no authored comments except machine directives, so put the fact in names or structure; new or edited comments are refused.`
 	p = readNotePayload("session", cwd, "file_path", "debt.go")
-	if got, want := readNoteContext(t, readNote(ctx, e, p)), directives+" "+prose; got != want {
-		t.Fatalf("directives and prose note = %q, want %q", got, want)
+	if got := readNoteContext(t, readNote(ctx, e, p)); got != directives {
+		t.Fatalf("directives note = %q, want %q", got, directives)
+	}
+	p = readNotePayload("no-prose-claim", cwd, "file_path", "guide.md")
+	if got := readNoteContext(t, readNote(ctx, e, p)); got != "" {
+		t.Fatalf("unclaimed prose received a note: %q", got)
+	}
+	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json", `{".go":{"mode":"exempt"}}`)
+	p = readNotePayload("exempt-language", cwd, "file_path", "debt.go")
+	if got := readNoteContext(t, readNote(ctx, e, p)); got != "" {
+		t.Fatalf("an exempt language received a note: %q", got)
 	}
 }
 
@@ -103,7 +114,7 @@ func TestReadNoteSilent(t *testing.T) {
 		{"missing file", "1.0.0", "absent.go", `{"metrics":{"comments:src/absent.go":2}}`, ""},
 		{"directory", "1.0.0", ".", `{"metrics":{"comments:src":2}}`, ""},
 		{"invalid baseline JSON", "1.0.0", "debt.go", `{"metrics":`, ""},
-		{"invalid allowance", "1.0.0", "debt.go", `{"metrics":{"comments:src/debt.go":2,"prose:src/debt.go":1.5}}`, ""},
+		{"invalid allowance", "1.0.0", "debt.go", `{"metrics":{"comments:src/debt.go":1.5,"prose:src/debt.go":2}}`, ""},
 		{"invalid policy", "1.0.0", "debt.go", debt, `{"comment":{"policy":"unknown"}}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -116,6 +127,21 @@ func TestReadNoteSilent(t *testing.T) {
 				t.Fatalf("expected silence, got %q", got)
 			}
 		})
+	}
+}
+
+func TestReadNotePreservesCommittedScriptClaim(t *testing.T) {
+	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:tool":1}}`)
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", `{}`)
+	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json",
+		`{"__shebang__":[{"match":["bash"],"entry":{"mode":"line","markers":["#"]}}]}`)
+	writeReadNoteFixture(t, e.repoRoot, "tool", "#!/usr/bin/env bash\n"+"# Keep the previous payload until the next run.\n")
+	writeGit(t, e.repoRoot, "add", ".")
+	writeGit(t, e.repoRoot, "commit", "-qm", "chore: seed scanned tool")
+	writeReadNoteFixture(t, e.repoRoot, "tool", "#"+" Keep the previous payload until the next run.\n")
+	p := readNotePayload("session", e.repoRoot, "file_path", "tool")
+	if got := readNoteContext(t, readNote(context.Background(), e, p)); !strings.Contains(got, "1 grandfathered comment finding(s)") {
+		t.Fatalf("dropping the working shebang hid committed debt: %q", got)
 	}
 }
 
@@ -136,6 +162,8 @@ func TestReadNoteRejectsOutsideTarget(t *testing.T) {
 
 func TestReadNoteKeepsLiteralColonFilename(t *testing.T) {
 	e := readNoteFixture(t, "1.0.0", `{"metrics":{"comments:src/debt.go":2,"comments:src/debt.go:10-20":4}}`)
+	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json",
+		`{".go":{"mode":"line","markers":["//"]},".go:10-20":{"mode":"line","markers":["//"]}}`)
 	writeReadNoteFixture(t, e.repoRoot, "src/debt.go:10-20", "package literal\n")
 	p := readNotePayload("session", e.repoRoot, "path", "src/debt.go:10-20")
 	if got := readNoteContext(t, readNote(context.Background(), e, p)); !strings.Contains(got, "4 grandfathered comment finding(s)") {

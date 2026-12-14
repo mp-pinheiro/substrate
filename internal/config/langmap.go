@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -193,11 +194,56 @@ func (m *LangMap) EntryForSource(path, firstLine string) (LangEntry, bool) {
 }
 
 func (c *Config) ScopedEntryForSource(m *LangMap, rel, firstLine string) (LangEntry, bool) {
+	return c.scopedSourceEntry(m, rel, func() (string, bool) { return ScopedShebangInterpreter(firstLine) })
+}
+
+func (c *Config) ScopedEntryForFile(m *LangMap, rel, path string) (LangEntry, bool) {
+	return c.scopedSourceEntry(m, rel, func() (string, bool) {
+		line, err := readShebang(path)
+		if err != nil {
+			return "", false
+		}
+		return ScopedShebangInterpreter(line)
+	})
+}
+
+func (c *Config) ScopedEntryForChange(m *LangMap, rel string, current, before []byte) (LangEntry, bool) {
+	entry, ok := c.ScopedEntryForSource(m, rel, shebangLine(current))
+	if ok && IsSourceMode(entry.Mode, true) || m == nil || m.base == nil || c.comparison == nil || c.basePolicyErr != nil {
+		return entry, ok
+	}
+	first := shebangLine(before)
+	prior := c.comparison
+	if first != "" && !prior.Unscans(rel) {
+		if previous, found := prior.ScopedEntryForSource(m.base, rel, first); found && IsSourceMode(previous.Mode, true) {
+			return previous, true
+		}
+	}
+	return entry, ok
+}
+
+func shebangLine(content []byte) string {
+	if !bytes.HasPrefix(content, []byte("#!")) {
+		return ""
+	}
+	line, _, _ := bytes.Cut(content, []byte{'\n'})
+	return string(line)
+}
+
+func (c *Config) scopedSourceEntry(m *LangMap, rel string, parse func() (string, bool)) (LangEntry, bool) {
 	if m == nil {
 		return LangEntry{}, false
 	}
 	ext := extOf(rel)
-	interpreter := func() (string, bool) { return parseShebang(firstLine) }
+	var interp string
+	var parsed, found bool
+	interpreter := func() (string, bool) {
+		if !parsed {
+			interp, found = parse()
+			parsed = true
+		}
+		return interp, found
+	}
 	if m.base == nil || c.basePolicyErr != nil {
 		entry, ok := m.ownSourceEntry(ext, interpreter)
 		return entry, ok && c.ScopeAllows(rel, entry.Profile)
@@ -293,14 +339,22 @@ func extOf(path string) string {
 }
 
 func shebangInterp(path string) (string, bool) {
-	f, err := os.Open(path)
+	line, err := readShebang(path)
 	if err != nil {
 		return "", false
+	}
+	return parseShebang(line)
+}
+
+func readShebang(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	line, _ := bufio.NewReader(f).ReadString('\n')
-	return parseShebang(line)
+	return line, nil
 }
 
 func parseShebang(line string) (string, bool) {
@@ -321,6 +375,171 @@ func parseShebang(line string) (string, bool) {
 		interp = baseName(second)
 	}
 	return interp, true
+}
+
+const envSpace = " \t\n\v\f\r"
+
+func ScopedShebangInterpreter(line string) (string, bool) {
+	text, ok := strings.CutPrefix(line, "#!")
+	if !ok {
+		return "", false
+	}
+	program, options := firstEnvWord(strings.Trim(text, " \t\r\n"))
+	if program == "" {
+		return "", false
+	}
+	if interpreter := baseName(program); interpreter != "env" {
+		return interpreter, true
+	}
+	if payload, split := strings.CutPrefix(options, "--split-string="); split {
+		return envSplitInterpreter(payload)
+	}
+	if strings.HasPrefix(options, "-") && !strings.HasPrefix(options, "--") {
+		for i := 1; i < len(options); i++ {
+			switch options[i] {
+			case 'i', 'v':
+			case 'S':
+				return envSplitInterpreter(options[i+1:])
+			default:
+				return "", false
+			}
+		}
+		return "", false
+	}
+	if options == "" || strings.HasPrefix(options, "--") || strings.ContainsAny(options, envSpace+"=") {
+		return "", false
+	}
+	return baseName(options), true
+}
+
+func firstEnvWord(text string) (word, rest string) {
+	if i := strings.IndexAny(text, envSpace); i >= 0 {
+		return text[:i], strings.TrimLeft(text[i:], envSpace)
+	}
+	return text, ""
+}
+
+func envSplitInterpreter(text string) (string, bool) {
+	options, firstOperand := true, true
+	for {
+		word, rest, ok := nextSplitWord(text)
+		if !ok {
+			return "", false
+		}
+		text = rest
+		if options && word == "--" {
+			options = false
+			continue
+		}
+		if firstOperand && word == "-" {
+			firstOperand = false
+			options = false
+			continue
+		}
+		if options && strings.HasPrefix(word, "-") {
+			if strings.HasPrefix(word, "--") {
+				name, _, value := strings.Cut(word, "=")
+				switch name {
+				case "--unset", "--chdir", "--argv0":
+					if !value {
+						if _, text, ok = nextSplitWord(text); !ok {
+							return "", false
+						}
+					}
+				case "--block-signal", "--default-signal", "--ignore-signal":
+				case "--ignore-environment", "--list-signal-handling", "--debug":
+					if value {
+						return "", false
+					}
+				default:
+					return "", false
+				}
+				continue
+			}
+			for i := 1; i < len(word); i++ {
+				switch word[i] {
+				case 'i', 'v':
+				case 'a', 'C', 'u':
+					if i+1 == len(word) {
+						if _, text, ok = nextSplitWord(text); !ok {
+							return "", false
+						}
+					}
+					i = len(word)
+				default:
+					return "", false
+				}
+			}
+			continue
+		}
+		options, firstOperand = false, false
+		if name, _, assignment := strings.Cut(word, "="); assignment && name != "" {
+			continue
+		}
+		if word == "" {
+			return "", false
+		}
+		return baseName(word), true
+	}
+}
+
+func nextSplitWord(text string) (word, rest string, ok bool) {
+	text = strings.TrimLeft(text, envSpace)
+	for strings.HasPrefix(text, `\_`) {
+		text = strings.TrimLeft(text[2:], envSpace)
+	}
+	if text == "" || text[0] == '#' {
+		return "", "", false
+	}
+	if i := strings.IndexAny(text, envSpace+`"'\$`); i < 0 {
+		return text, "", true
+	} else if strings.IndexByte(envSpace, text[i]) >= 0 {
+		return text[:i], text[i:], true
+	}
+	var buf strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		switch {
+		case quote == 0 && strings.IndexByte(envSpace, b) >= 0:
+			return buf.String(), text[i:], true
+		case quote == 0 && (b == '\'' || b == '"'):
+			quote = b
+			continue
+		case quote == b:
+			quote = 0
+			continue
+		case b == '$' && quote != '\'':
+			variable, after, found := strings.Cut(text[i+1:], "}")
+			if !found || !strings.HasPrefix(variable, "{") || len(variable) < 2 || !strings.Contains(buf.String(), "=") {
+				return "", "", false
+			}
+			i = len(text) - len(after) - 1
+			continue
+		case b == '\\' && (quote != '\'' || i+1 < len(text) && strings.ContainsRune(`\'`, rune(text[i+1]))):
+			i++
+			if i == len(text) {
+				return "", "", false
+			}
+			b = text[i]
+			switch b {
+			case '_':
+				if quote == 0 {
+					return buf.String(), text[i+1:], true
+				}
+				b = ' '
+			case 'c':
+				return buf.String(), "", quote == 0
+			case 'f', 'n', 'r', 't', 'v':
+				b = "\f\n\r\t\v"[strings.IndexByte("fnrtv", b)]
+			case '"', '#', '$', '\'', '\\':
+			default:
+				return "", "", false
+			}
+		}
+		buf.WriteByte(b)
+	}
+	return buf.String(), "", quote == 0
 }
 
 func baseName(s string) string {

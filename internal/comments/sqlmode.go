@@ -41,7 +41,8 @@ func (a sqlAtom) nonSQLImplementation() bool {
 		name = strings.ToLower(name)
 	}
 	switch name {
-	case "c", "internal", "plpython3u", "plpython2u", "plpythonu", "plperl", "plperlu", "pltcl", "pltclu":
+	case "c", "internal", "plpython3u", "plpython2u", "plpythonu", "plperl", "plperlu", "pltcl", "pltclu",
+		"plv8", "pllua", "plluau", "plsh", "plr", "java", "javau", "pljava", "plrust", "plrustu":
 		return true
 	default:
 		return false
@@ -62,8 +63,7 @@ type sqlLexer struct {
 func lexSQLComments(source string, lines []string, entry config.LangEntry) []sourceToken {
 	var tokens []sourceToken
 	scanSQLComments(source, 0, entry, &tokens)
-	orderSourceTokens(lines, tokens)
-	return tokens
+	return orderSourceTokens(lines, tokens)
 }
 
 func scanSQLComments(source string, base int, entry config.LangEntry, out *[]sourceToken) {

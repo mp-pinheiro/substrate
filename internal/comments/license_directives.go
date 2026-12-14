@@ -108,7 +108,7 @@ func markLicenseDividers(exempt []bool, lines []commentLine) {
 		return
 	}
 	for i, line := range lines {
-		text := line.body
+		text := strings.TrimPrefix(line.body, "*")
 		if exempt[i] || !line.full || len(text) < 3 || !strings.ContainsRune("-=_", rune(text[0])) || strings.Trim(text, text[:1]) != "" {
 			continue
 		}
