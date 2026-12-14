@@ -37,8 +37,7 @@ if [ -z "$commit" ]; then
     exit 2
 fi
 if [ -z "$bookmark" ] && substrate_secondary_checkout; then
-    state_dir=$(substrate_checkout_state_dir) || state_dir=""
-    bookmark=$(jq -r '.bookmark // empty' "$state_dir/checkout.json" 2>/dev/null) || bookmark=""
+    bookmark=$("${SUBSTRATE_ENGINE_BIN:-substrate-engine}" workspace publication-bookmark) || exit 2
     if [ -z "$bookmark" ]; then
         printf 'push blocked: this checkout has no recorded publication bookmark; run: substrate workspace bookmark <bookmark>\n' >&2
         exit 2
