@@ -296,6 +296,76 @@ func checkpointIndexPaths(paths []string) string {
 	return strings.Join(quoted, ", ")
 }
 
+func readdsCheckpointIndexPath(change checkpointIndexChange) bool {
+	return len(change.after) == 0 && len(change.before) > 0
+}
+
+func (u *checkpointIndexUndo) stagedPaths(ctx context.Context, index string) ([]string, error) {
+	res, err := xshell.RunInEnv(ctx, u.root, checkpointIndexEnv(index), "git", "ls-files", "--stage", "-z")
+	if err := xshell.Check(res, err); err != nil {
+		return nil, fmt.Errorf("inspect staged Git paths: %w", err)
+	}
+	var paths []string
+	for rest := string(res.Stdout); rest != ""; {
+		record, next, terminated := strings.Cut(rest, "\x00")
+		_, path, ok := strings.Cut(record, "\t")
+		if !terminated || !ok || path == "" {
+			return nil, fmt.Errorf("cannot read staged Git path from %q", record)
+		}
+		if len(paths) == 0 || paths[len(paths)-1] != path {
+			paths = append(paths, path)
+		}
+		rest = next
+	}
+	return paths, nil
+}
+
+func checkpointIndexConflicts(path string, staged []string, removing map[string]bool) []string {
+	var conflicts []string
+	for ancestor := path; ; {
+		slash := strings.LastIndexByte(ancestor, '/')
+		if slash < 0 {
+			break
+		}
+		ancestor = ancestor[:slash]
+		if _, found := slices.BinarySearch(staged, ancestor); found && !removing[ancestor] {
+			conflicts = append(conflicts, ancestor)
+		}
+	}
+	prefix := path + "/"
+	first, _ := slices.BinarySearch(staged, prefix)
+	for _, child := range staged[first:] {
+		if !strings.HasPrefix(child, prefix) {
+			break
+		}
+		if !removing[child] {
+			conflicts = append(conflicts, child)
+		}
+	}
+	return conflicts
+}
+
+func filterCheckpointIndexConflicts(changes []checkpointIndexChange, staged []string, removing map[string]bool, listErr error, problems []error) ([]checkpointIndexChange, []error) {
+	if len(staged) == 0 && listErr == nil {
+		return changes, problems
+	}
+	kept := changes[:0]
+	for _, change := range changes {
+		if readdsCheckpointIndexPath(change) {
+			if listErr != nil {
+				problems = append(problems, fmt.Errorf("left staged path %q unchanged: %w", change.path, listErr))
+				continue
+			}
+			if conflicts := checkpointIndexConflicts(change.path, staged, removing); len(conflicts) > 0 {
+				problems = append(problems, fmt.Errorf("left staged path %q unchanged: conflicts with staged paths %s", change.path, checkpointIndexPaths(conflicts)))
+				continue
+			}
+		}
+		kept = append(kept, change)
+	}
+	return kept, problems
+}
+
 func (u *checkpointIndexUndo) restore(ctx context.Context, rewind func() error) error {
 	if u == nil || len(u.changes) == 0 {
 		if rewind != nil {
@@ -353,6 +423,23 @@ func (u *checkpointIndexUndo) restore(ctx context.Context, rewind func() error) 
 			plain = append(plain, change)
 		}
 	}
+	var staged []string
+	var removing map[string]bool
+	var listErr error
+	if slices.ContainsFunc(plain, readdsCheckpointIndexPath) || slices.ContainsFunc(flagged, readdsCheckpointIndexPath) {
+		staged, listErr = u.stagedPaths(ctx, lock.staged)
+		if len(staged) > 0 {
+			for _, change := range plain {
+				if len(change.before) == 0 {
+					if removing == nil {
+						removing = make(map[string]bool)
+					}
+					removing[change.path] = true
+				}
+			}
+		}
+	}
+	plain, problems = filterCheckpointIndexConflicts(plain, staged, removing, listErr, problems)
 	var restored []string
 	if len(plain) > 0 {
 		var names []string
@@ -361,10 +448,12 @@ func (u *checkpointIndexUndo) restore(ctx context.Context, rewind func() error) 
 		}
 		if err := u.restoreEntries(ctx, lock.staged, plain); err != nil {
 			problems = append(problems, fmt.Errorf("left staged paths %s unchanged: %w", checkpointIndexPaths(names), err))
+			removing = nil
 		} else {
 			restored = names
 		}
 	}
+	flagged, problems = filterCheckpointIndexConflicts(flagged, staged, removing, listErr, problems)
 	for _, change := range flagged {
 		if err := u.restoreFlaggedEntry(ctx, lock.staged, change); err != nil {
 			problems = append(problems, fmt.Errorf("left staged path %q unchanged: %w", change.path, err))
@@ -390,6 +479,8 @@ func (u *checkpointIndexUndo) restoreEntries(ctx context.Context, index string, 
 	zero := strings.Repeat("0", len(u.emptyTree))
 	for _, change := range changes {
 		fmt.Fprintf(&input, "0 %s\t%s\x00", zero, change.path)
+	}
+	for _, change := range changes {
 		for _, entry := range change.before {
 			if !entry.intentToAdd {
 				fmt.Fprintf(&input, "%s %s %s\t%s\x00", entry.mode, entry.oid, entry.stage, change.path)

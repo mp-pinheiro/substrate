@@ -104,11 +104,31 @@ refused_git_checkpoint_with_staging() (
     set -euo pipefail
     source "$LIB_DIR/slop-gate-fixture.sh"
     fail() { printf '%s\n' "$1" >&2; exit 1; }
-    local action="$1" output="$T/$1.hook-refusal" rc=0
+    local action="$1" output="$T/$1.hook-refusal" rc=0 owned=source.sh conflict=''
     fixture "$T/hook-$action"
     export CHECKPOINT_HOOK_ACTION="$action" CHECKPOINT_LIVE_INDEX
     CHECKPOINT_LIVE_INDEX=$(git rev-parse --path-format=absolute --git-path index)
-    printf 'printf "owned\\n"\n' > source.sh
+    case "$action" in
+        nested)
+            rm source.sh
+            conflict=source.sh/nested.sh
+            ;;
+        ancestor)
+            owned=dir/file.sh
+            conflict=dir
+            mkdir dir
+            printf 'printf "original\\n"\n' > "$owned"
+            git add -- "$owned"
+            git -c core.hooksPath=/dev/null commit -qm 'chore: seed directory fixture'
+            rm "$owned"
+            ;;
+        *) printf 'printf "owned\\n"\n' > source.sh ;;
+    esac
+    local -a paths=(--path "$owned")
+    if [ -n "$conflict" ]; then
+        printf 'printf "other owned change\\n"\n' > imported.sh
+        paths+=(--path imported.sh)
+    fi
     printf 'printf "unowned\\n"\n' > target.sh
     cp substrate-baseline.json "$T/$action.hook-baseline"
     install_git_hook "$(git rev-parse --git-path hooks)/commit-msg" '(
@@ -120,6 +140,16 @@ for attempt in {1..500}; do
             commit) git -c core.hooksPath=/dev/null commit -qm "chore: keep the concurrent edit" -- source.sh ;;
             flag) git update-index --assume-unchanged -- source.sh ;;
             lock) (set -o noclobber; printf "foreign lock\n" > "$CHECKPOINT_LIVE_INDEX.lock") ;;
+            nested)
+                mkdir source.sh
+                printf "%s\n" "printf \"concurrent value\\n\"" > source.sh/nested.sh
+                git add -- source.sh/nested.sh
+                ;;
+            ancestor)
+                rmdir dir
+                printf "%s\n" "printf \"concurrent value\\n\"" > dir
+                git add -- dir
+                ;;
         esac
         exit
     fi
@@ -127,7 +157,7 @@ for attempt in {1..500}; do
 done
 ) &
 exit 1' > "$T/$action.install" 2>&1
-    checkpoint --path source.sh > "$output" 2>&1 || rc=$?
+    checkpoint "${paths[@]}" > "$output" 2>&1 || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -Fq 'checkpoint commit failed' "$output"; then
         fail "unexpected checkpoint verdict: $(<"$output")"
     fi
@@ -155,7 +185,54 @@ exit 1' > "$T/$action.install" 2>&1
             [ "$(git show :source.sh)" = 'printf "owned\n"' ] || fail 'rollback changed the index while it was locked'
             grep -Fq 'left staged paths "source.sh"' "$output" || fail "missing locked-path report: $(<"$output")"
             ;;
+        nested|ancestor)
+            [ "$(git show ":$conflict" 2>/dev/null)" = 'printf "concurrent value\n"' ] ||
+                fail "rollback lost the user's staged $conflict"
+            if git cat-file -e ":$owned" 2>/dev/null; then
+                fail "rollback restored $owned over the user's $conflict"
+            fi
+            git diff --cached --quiet -- imported.sh substrate-baseline.json ||
+                fail 'the conflicting path prevented unrelated rollback'
+            grep -Fq "left staged path \"$owned\" unchanged: conflicts with staged paths \"$conflict\"" "$output" ||
+                fail "the report did not name both paths: $(<"$output")"
+            ;;
     esac
+)
+
+refused_git_checkpoint_own_switch() (
+    set -euo pipefail
+    source "$LIB_DIR/slop-gate-fixture.sh"
+    fail() { printf '%s\n' "$1" >&2; exit 1; }
+    local before output="$T/own-switch.refusal" bin="$T/own-switch-bin" rc=0
+    fixture "$T/own-switch"
+    printf 'printf "original\\n"\n' > a.sh
+    git add -- a.sh
+    git -c core.hooksPath=/dev/null commit -qm 'chore: seed file-to-directory fixture'
+    before=$(git ls-files -v --stage -- a.sh)
+    rm a.sh
+    mkdir a.sh
+    printf 'printf "nested\\n"\n' > a.sh/b.sh
+    mkdir "$bin"
+    export CHECKPOINT_SWITCH_GIT CHECKPOINT_SWITCH_STAGED="$T/own-switch.staged"
+    CHECKPOINT_SWITCH_GIT=$(command -v git)
+    cat > "$bin/git" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --literal-pathspecs ] && [ "${2:-}" = commit ]; then
+    "$CHECKPOINT_SWITCH_GIT" diff --cached --no-renames --name-status -- a.sh > "$CHECKPOINT_SWITCH_STAGED" || exit
+fi
+exec "$CHECKPOINT_SWITCH_GIT" "$@"
+SH
+    chmod +x "$bin/git"
+    install_git_hook "$(git rev-parse --git-path hooks)/commit-msg" 'exit 1' > "$T/own-switch.install" 2>&1
+    PATH="$bin:$PATH" checkpoint --path a.sh --path a.sh/b.sh > "$output" 2>&1 || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -Fq 'checkpoint commit failed' "$output"; then
+        fail "unexpected checkpoint verdict: $(<"$output")"
+    fi
+    grep -Fxq $'D\ta.sh' "$CHECKPOINT_SWITCH_STAGED" &&
+        grep -Fxq $'A\ta.sh/b.sh' "$CHECKPOINT_SWITCH_STAGED" ||
+        fail 'Git did not see the staged file-to-directory switch before refusing the commit'
+    [ "$(git ls-files -v --stage -- a.sh)" = "$before" ] ||
+        fail 'rollback did not restore a.sh and remove the staged a.sh/b.sh'
 )
 
 concurrent_git_checkpoint() (
@@ -314,7 +391,7 @@ for scope in full scoped; do
     fi
 done
 
-for action in unowned commit flag lock; do
+for action in unowned commit flag lock nested ancestor; do
     refused_git_checkpoint_with_staging "$action"
     if [ "$?" -eq 0 ]; then
         ok "checkpoint: a commit-msg refusal preserves $action index state"
@@ -322,6 +399,13 @@ for action in unowned commit flag lock; do
         bad "checkpoint: a commit-msg refusal damaged $action index state"
     fi
 done
+
+refused_git_checkpoint_own_switch
+if [ "$?" -eq 0 ]; then
+    ok "checkpoint: a refusal rolls back its own file-to-directory switch"
+else
+    bad "checkpoint: a refusal did not roll back its own file-to-directory switch"
+fi
 
 for action in stage commit; do
     concurrent_git_checkpoint "$action"
