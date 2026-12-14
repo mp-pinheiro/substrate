@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
@@ -42,7 +41,8 @@ func RunMaintenance(ctx context.Context, args []string) int {
 	c.MetadataDir = metaDir
 
 	c.StoreDir = filepath.Join(metaDir, "substrate")
-	if err := os.MkdirAll(filepath.Join(c.StoreDir, "maintenance"), 0755); err != nil {
+	txRoot := filepath.Join(c.StoreDir, "maintenance")
+	if err := os.MkdirAll(txRoot, 0755); err != nil {
 		logx.Err().Line("maintenance: mkdir store: %v", err)
 		return ExitPreflight
 	}
@@ -152,15 +152,21 @@ func RunMaintenance(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 
-	id := fmt.Sprintf("%s-%s-%d-%d", c.Operation, base, os.Getpid(), time.Now().UnixNano())
-	if len(id) > 24 {
-		id = id[:24]
+	c.TxDir, err = os.MkdirTemp(txRoot, c.Operation+"-")
+	if err != nil {
+		logx.Err().Line("maintenance: create transaction directory: %v", err)
+		return ExitPreflight
 	}
-	c.TxID = id
-	c.TxDir = filepath.Join(c.StoreDir, "maintenance", id)
+	retainCandidate := false
+	defer func() {
+		if !retainCandidate {
+			_ = os.RemoveAll(c.TxDir)
+		}
+	}()
+	id := filepath.Base(c.TxDir)
 	c.CandidateDir = filepath.Join(c.TxDir, "candidate")
 
-	if err := os.MkdirAll(filepath.Join(c.TxDir, "home"), 0755); err != nil {
+	if err := os.Mkdir(filepath.Join(c.TxDir, "home"), 0755); err != nil {
 		logx.Err().Line("maintenance: mkdir tx: %v", err)
 		return ExitPreflight
 	}
@@ -297,6 +303,7 @@ func RunMaintenance(ctx context.Context, args []string) int {
 		logx.Err().Line("maintenance: publish receipt: %v", err)
 		return ExitPreflight
 	}
+	retainCandidate = true
 
 	if err := ApplyUnits(ctx, c.CandidateDir, txReceiptPath, c.StablePath); err != nil {
 		_ = UpdateReceipt(txReceiptPath, c.StablePath, `.repository.status="incomplete"`)
@@ -381,9 +388,7 @@ func RunMaintenance(ctx context.Context, args []string) int {
 		externalRC = 1
 	}
 
-	if c.Checkpoint {
-		_ = os.RemoveAll(c.TxDir)
-	}
+	retainCandidate = !c.Checkpoint
 
 	_ = FinishOutput(ctx)
 	return externalRC

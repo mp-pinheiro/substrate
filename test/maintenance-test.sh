@@ -105,23 +105,48 @@ grep -q 'working copy changed while rendering maintenance candidate' "$T/concurr
 [ ! -e .substrate/checks.d/86-concurrent.sh ] || fail "concurrent drift applied the candidate"
 git restore app.sh
 
-printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/87-recovery.sh
-chmod +x checks.d/87-recovery.sh
-git add checks.d/87-recovery.sh
-git commit -q --no-verify -m 'chore: add recovery check'
-export SUBSTRATE_MAINTENANCE_TESTING=1
-export SUBSTRATE_MAINTENANCE_FAIL_AFTER=1
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/incomplete.out" 2>&1; then
-    fail "injected partial apply unexpectedly passed"
-fi
-unset SUBSTRATE_MAINTENANCE_FAIL_AFTER SUBSTRATE_MAINTENANCE_TESTING
-jq -e '.repository.status == "incomplete"' "$receipt" >/dev/null \
-    || fail "partial apply did not persist incomplete recovery state"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/recovery.out" 2>&1 \
-    || { cat "$T/recovery.out" >&2; fail "incomplete transaction did not recover"; }
-jq -e '.repository.status == "committed" and .repoRuntime.status == "passed"' "$receipt" >/dev/null \
-    || fail "recovered transaction did not finish"
-[ -z "$(git status --porcelain=v1 --untracked-files=all)" ] || fail "recovered transaction left pending work"
+for state in prepared applying applied incomplete; do
+    check="checks.d/87-$state-recovery.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$check"
+    chmod +x "$check"
+    git add "$check" && git commit -q --no-verify -m "chore: add $state recovery check" \
+        || fail "$state: could not commit the recovery fixture"
+    fail_at=SUBSTRATE_MAINTENANCE_FAIL_AFTER
+    if [ "$state" = applied ]; then
+        fail_at=SUBSTRATE_MAINTENANCE_FAIL_COMMIT
+    fi
+    if [ "$state" = prepared ]; then
+        cp -a .substrate "$T/prepared-substrate" || fail "could not save the prepared preimage"
+    fi
+    if env SUBSTRATE_MAINTENANCE_TESTING=1 "$fail_at=1" \
+        "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/incomplete.out" 2>&1; then
+        fail "$state: injected interruption unexpectedly passed"
+    fi
+    recovery_id=$(jq -er 'select(.repository.status == "incomplete") | .id' "$receipt") \
+        || fail "$state: interruption did not persist an incomplete receipt"
+    candidate=$(jq -er '.repository.candidatePath' "$receipt") \
+        || fail "$state: receipt did not name the retained candidate"
+    [ -d "$candidate/.git" ] || fail "$state: interruption lost the candidate"
+    if [ "$state" = prepared ]; then
+        mv .substrate "$T/partially-applied" && mv "$T/prepared-substrate" .substrate \
+            || fail "could not restore the prepared preimage"
+        [ -z "$(git status --porcelain=v1 --untracked-files=all)" ] || fail "prepared fixture still has applied changes"
+    fi
+    if [ "$state" != incomplete ]; then
+        jq --arg state "$state" '.repository.status = $state |
+            if $state == "prepared" then .repository.units |= map(del(.applied)) else . end' \
+            "$receipt" > "$T/resume.json" && mv "$T/resume.json" "$receipt" \
+            || fail "$state: could not stage the recovery receipt"
+    fi
+    "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/recovery.out" 2>&1 \
+        || { cat "$T/recovery.out" >&2; fail "$state: interrupted transaction did not resume"; }
+    jq -e --arg id "$recovery_id" '.id == $id and .repository.status == "committed" and
+        .repository.candidatePath == null and .repoRuntime.status == "passed"' "$receipt" >/dev/null \
+        || fail "$state: recovery did not finish the retained transaction"
+    git cat-file -e "HEAD:.substrate/$check" || fail "$state: recovery did not commit the managed check"
+    [ -z "$(git status --porcelain=v1 --untracked-files=all)" ] || fail "$state: recovery left pending work"
+    printf 'maintenance-test: resumed %s from its retained candidate\n' "$state"
+done
 head_before=$(git rev-parse HEAD)
 "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/idempotent.out" 2>&1 \
     || fail "idempotent maintenance rerun failed"

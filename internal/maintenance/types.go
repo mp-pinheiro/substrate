@@ -94,7 +94,6 @@ type Context struct {
 	StoreDir    string
 	LockPath    string
 	StablePath  string
-	TxID        string
 	TxDir       string
 	CandidateDir string
 }

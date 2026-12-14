@@ -57,6 +57,11 @@ mkdir -p "$T/registry-kit/build"
     -ldflags "-X main.version=$(cat VERSION)" \
     -o build/substrate-engine ./cmd/substrate-engine) \
     || fail "registry kit engine build failed"
+update_registry_kit() (
+    cd "$T/registry-kit" || exit 1
+    SUBSTRATE_ENGINE_BIN="$PWD/build/substrate-engine" ./bin/substrate update --apply > "$T/$1.out" 2>&1
+)
+
 cat > "$T/registry-kit/checks.d/89-registry-new.sh" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -64,8 +69,7 @@ source "$SUBSTRATE_DIR/gate-lib.sh"
 exit 0
 EOF
 chmod +x "$T/registry-kit/checks.d/89-registry-new.sh"
-if (cd "$T/registry-kit" && SUBSTRATE_ENGINE_BIN="$T/registry-kit/build/substrate-engine" \
-    ./bin/substrate update --apply > "$T/registry-missing.out" 2>&1); then
+if update_registry_kit registry-missing; then
     fail "update accepted an unregistered repository check"
 fi
 if ! grep -q '89-registry-new.sh not yet in registry' "$T/registry-missing.out"; then
@@ -74,6 +78,17 @@ if ! grep -q '89-registry-new.sh not yet in registry' "$T/registry-missing.out";
 fi
 [ ! -e "$T/registry-kit/.substrate/checks.d/89-registry-new.sh" ] \
     || fail "failed update installed the unregistered check"
+
+retry_base=$(git -C "$T/registry-kit" rev-parse HEAD)
+mv "$T/registry-kit/checks.d/89-registry-new.sh" "$T/registry-new.sh" || fail "could not remove uncommitted check"
+if ! update_registry_kit registry-retry; then
+    cat "$T/registry-retry.out" >&2
+    fail "update retry retained the removed repository check"
+fi
+[ "$retry_base" = "$(git -C "$T/registry-kit" rev-parse HEAD)" ] || fail "update retry advanced HEAD"
+[ ! -e "$T/registry-kit/.substrate/checks.d/89-registry-new.sh" ] || fail "update retry installed the removed check"
+printf 'vendor-source-test: retry after a red candidate uses the current worktree at the same revision\n'
+mv "$T/registry-new.sh" "$T/registry-kit/checks.d/89-registry-new.sh" || fail "could not restore check for registration"
 
 printf '\n' >> "$T/registry-kit/core/checks.d/20-duplication.sh"
 jq '.profiles += ["registry-overlay"]' "$T/registry-kit/substrate.json" \
@@ -115,8 +130,7 @@ cat > "$T/registry-kit/substrate-profiles/registry-overlay/profile.json" <<'EOF'
 EOF
 (cd "$T/registry-kit" && go run ./cmd/generate-registry > internal/gate/registry_gen.go) \
     || fail "registry regeneration with overlays failed"
-if ! (cd "$T/registry-kit" && SUBSTRATE_ENGINE_BIN="$T/registry-kit/build/substrate-engine" \
-    ./bin/substrate update --apply > "$T/registry-success.out" 2>&1); then
+if ! update_registry_kit registry-success; then
     cat "$T/registry-success.out"
     fail "update rejected canonical registry sources"
 fi
