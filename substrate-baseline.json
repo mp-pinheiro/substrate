@@ -346,6 +346,7 @@
   "comments:internal/transaction/candidate.go": 0,
   "comments:internal/transaction/checkpoint.go": 0,
   "comments:internal/transaction/checkpoint_author.go": 0,
+  "comments:internal/transaction/checkpoint_bookmark.go": 0,
   "comments:internal/transaction/checkpoint_candidate.go": 0,
   "comments:internal/transaction/checkpoint_index.go": 0,
   "comments:internal/transaction/checkpoint_restore.go": 0,
@@ -573,7 +574,7 @@
   "comments:test/workspace-test.sh": 0,
   "comments:test/write-refusal-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 0.8886547644950357,
+  "dup_pct": 0.8872323153790745,
   "oversized_files": 0
 },
   "direction": {
@@ -923,6 +924,7 @@
   "comments:internal/transaction/candidate.go": "lo",
   "comments:internal/transaction/checkpoint.go": "lo",
   "comments:internal/transaction/checkpoint_author.go": "lo",
+  "comments:internal/transaction/checkpoint_bookmark.go": "lo",
   "comments:internal/transaction/checkpoint_candidate.go": "lo",
   "comments:internal/transaction/checkpoint_index.go": "lo",
   "comments:internal/transaction/checkpoint_restore.go": "lo",
