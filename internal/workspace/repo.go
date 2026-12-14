@@ -20,9 +20,16 @@ import (
 
 const versionError = "workspace commands require a 1.x kit"
 
+var minimumWorkspaceJJ = [3]int{0, 47, 1}
+
 type repository struct {
 	*vcs.Repo
 	meta string
+}
+
+type jjWorkspaceLayout struct {
+	gitDir    string
+	colocated bool
 }
 
 func open(ctx context.Context, dir string) (repository, error) {
@@ -61,10 +68,22 @@ func (r repository) sameCheckout(ctx context.Context, root string) (repository, 
 	if err != nil {
 		return target, err
 	}
-	if target.meta != r.meta || target.Root != root {
+	sameRepository := target.meta == r.meta
+	if target.Root == root && target.Kind == vcs.KindJJ && r.Kind == vcs.KindJJ {
+		store, err := vcs.JJMetadataDir(r.Root)
+		if err != nil {
+			return target, fmt.Errorf("resolve the jj store of %s: %w", r.Root, err)
+		}
+		targetStore, err := vcs.JJMetadataDir(target.Root)
+		if err != nil {
+			return target, fmt.Errorf("resolve the jj store of %s: %w", target.Root, err)
+		}
+		sameRepository = store == targetStore || checkout.Canonical(store) == checkout.Canonical(targetStore)
+	}
+	if !sameRepository || target.Root != root {
 		return target, fmt.Errorf("%s is not a checkout of this repository", root)
 	}
-	return target, nil
+	return target, target.requireJJOnPath()
 }
 
 func (r repository) primary(ctx context.Context) (repository, error) {
@@ -214,6 +233,64 @@ func (r repository) validateVersion() error {
 	return nil
 }
 
+func (r repository) requireJJOnPath() error {
+	if r.Kind == vcs.KindJJ {
+		return nil
+	}
+	root := filepath.Dir(r.meta)
+	if (hasJJMarker(r.Root) || (root != r.Root && hasJJMarker(root))) && !xshell.Have("jj") {
+		v := minimumWorkspaceJJ
+		return fmt.Errorf("jj workspaces require jj %d.%d.%d or later on PATH", v[0], v[1], v[2])
+	}
+	return nil
+}
+
+func hasJJMarker(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".jj"))
+	return err == nil
+}
+
+func (r repository) prepareJJWorkspace(ctx context.Context) (jjWorkspaceLayout, error) {
+	var layout jjWorkspaceLayout
+	if err := r.requireJJOnPath(); err != nil {
+		return layout, err
+	}
+	if r.Kind != vcs.KindJJ {
+		return layout, nil
+	}
+	if err := requireWorkspaceVersion(ctx, "jj workspaces", "jj", "jj ", minimumWorkspaceJJ); err != nil {
+		return layout, err
+	}
+	gitDir, err := r.gitDir(ctx)
+	if err != nil {
+		return layout, err
+	}
+	layout.gitDir = checkout.Canonical(gitDir)
+	layout.colocated = layout.gitDir == r.meta ||
+		layout.gitDir == checkout.Canonical(filepath.Join(filepath.Dir(r.meta), ".git"))
+	if layout.colocated {
+		err = requireWorkspaceVersion(ctx, "colocated jj workspaces", "git", "git version ", [3]int{2, 42, 0})
+	}
+	return layout, err
+}
+
+func requireWorkspaceVersion(ctx context.Context, scope, tool, prefix string, minimum [3]int) error {
+	res, err := xshell.RunC(ctx, tool, "--version")
+	if err := xshell.Check(res, err); err != nil {
+		return fmt.Errorf("%s require %s %d.%d.%d or later: %w", scope, tool, minimum[0], minimum[1], minimum[2], err)
+	}
+	found := strings.TrimSpace(string(res.Stdout))
+	version, ok := strings.CutPrefix(found, prefix)
+	var major, minor, patch int
+	n, _ := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch)
+	older := major < minimum[0] || (major == minimum[0] &&
+		(minor < minimum[1] || (minor == minimum[1] && patch < minimum[2])))
+	if !ok || n != 3 || older {
+		return fmt.Errorf("%s require %s %d.%d.%d or later; found %q", scope, tool, minimum[0], minimum[1], minimum[2], found)
+	}
+	return nil
+}
+
 func workspaceRoot(main string) (string, error) {
 	var cfg struct {
 		Workspaces struct {
@@ -250,15 +327,14 @@ func workspaceRoot(main string) (string, error) {
 	return clean, nil
 }
 
-func (r repository) exclude(ctx context.Context, root string) error {
-	gitDir := r.meta
+func (r repository) gitDir(ctx context.Context) (string, error) {
 	if r.Kind == vcs.KindJJ {
-		var err error
-		gitDir, err = r.run(ctx, "--ignore-working-copy", "git", "root")
-		if err != nil {
-			return err
-		}
+		return r.run(ctx, "--ignore-working-copy", "git", "root")
 	}
+	return r.meta, nil
+}
+
+func exclude(gitDir, root string) error {
 	info := filepath.Join(gitDir, "info")
 	if err := os.MkdirAll(info, 0o755); err != nil {
 		return fmt.Errorf("create Git info directory: %w", err)

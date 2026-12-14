@@ -150,8 +150,9 @@ async function evaluateStop(
 			writeRuntimeState(root, { lastCheckpoint: receipt });
 			const handoff =
 				uncommittable.length > 0 ? ` Left for the user to review and commit: ${uncommittable.join(", ")}.` : "";
+			const publication = scoped && receipt.publicationWarning ? `\n${receipt.publicationWarning}` : "";
 			ctx.ui.notify(
-				`Substrate auto-checkpoint ${receipt.commit.slice(0, 12)} committed agent-owned work${scoped ? ` in ${root}` : ""}. No push performed.${handoff}`,
+				`Substrate auto-checkpoint ${receipt.commit.slice(0, 12)} committed agent-owned work${scoped ? ` in ${root}` : ""}. No push performed.${handoff}${publication}`,
 				"info",
 			);
 			return;

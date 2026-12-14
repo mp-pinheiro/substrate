@@ -70,13 +70,16 @@ func recoveryReport(s string) (recovery.Report, bool) {
 	return report, found
 }
 
-func receiptCommit(s string) string {
-	var commit string
+func stopCheckpointReceipt(s string) (commit, publicationWarning string) {
 	reverseScanObjects(s, func(obj *canonjson.Object) bool {
 		commit, _ = objStringOK(obj, "commit")
-		return commit != ""
+		if commit == "" {
+			return false
+		}
+		publicationWarning, _ = objStringOK(obj, "publicationWarning")
+		return true
 	})
-	return commit
+	return commit, publicationWarning
 }
 
 func reverseScanObjects(s string, visit func(*canonjson.Object) bool) bool {

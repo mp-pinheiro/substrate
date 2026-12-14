@@ -14,6 +14,7 @@ type CheckpointReceipt = {
 	at: string;
 	status: string;
 	publicationBookmark?: string | null;
+	publicationWarning?: string;
 	patchScope?: PatchScope;
 };
 
@@ -118,6 +119,7 @@ function checkpointReceipt(output: string): CheckpointReceipt | null {
 			typeof value.publicationBookmark === "string" || value.publicationBookmark === null
 				? value.publicationBookmark
 				: null,
+		...(typeof value.publicationWarning === "string" ? { publicationWarning: value.publicationWarning } : {}),
 		...(patchScope ? { patchScope } : {}),
 	};
 }

@@ -48,6 +48,13 @@ if [ -n "$bookmark" ]; then
     actual=$(jj log -r "$bookmark" --no-graph -T commit_id 2>/dev/null) || actual=""
     if [ "$actual" != "$commit" ]; then
         printf 'push blocked: receipt bookmark %s no longer points to %s\n' "$bookmark" "$commit" >&2
+        if substrate_kit_major_at_least_one; then
+            if [[ "$bookmark" == -* ]]; then
+                printf 'Run jj bookmark set -r %q --allow-backwards -- %q to publish this checkpoint.\n' "$commit" "$bookmark" >&2
+            else
+                printf 'Run jj bookmark set %q -r %q --allow-backwards to publish this checkpoint.\n' "$bookmark" "$commit" >&2
+            fi
+        fi
         exit 2
     fi
 else

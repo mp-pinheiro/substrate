@@ -51,6 +51,14 @@ expect() {
         || fail "expected exit $want and $text, got $rc: $(cat "$T/out" "$T/err")"
 }
 
+version_tool() {
+    local bin="$1" version="$2" dir="$T/$1-version"
+    mkdir -p "$dir"
+    printf '#!/usr/bin/bash\nif [ "$#" = 1 ] && [ "$1" = --version ]; then\n    printf "%%s\\n" %q\n    exit 0\nfi\nexec %q "$@"\n' \
+        "$version" "$(command -v "$bin")" > "$dir/$bin"
+    chmod +x "$dir/$bin"
+}
+
 checkpoint() {
     "$engine" checkpoint --message 'fix: checkpoint workspace edits' --json "$@" > "$T/receipt.log" 2>&1 \
         || fail "checkpoint: $(cat "$T/receipt.log")"
@@ -89,6 +97,14 @@ hook() {
     (cd "$T" && /usr/bin/bash -c "$command" <<< "$3")
 }
 
+without_jj="$T/without-jj"
+jj_needed='jj workspaces require jj 0.47.1 or later on PATH'
+mkdir -p "$without_jj"
+for tool in cat git grep jq; do
+    ln -s "$(command -v "$tool")" "$without_jj/$tool"
+done
+ln -s "$engine" "$without_jj/substrate-engine"
+
 for backend in jj git; do
     repo="$T/$backend-v1"
     root=.workspaces
@@ -104,12 +120,26 @@ for backend in jj git; do
         jj git fetch > "$T/jj.log" 2>&1
         jj bookmark track main@origin > "$T/jj.log" 2>&1
         main_wc=$(jj --ignore-working-copy log -r @ --no-graph -T commit_id)
+        version_tool jj 'jj 0.46.0'
+        version_tool git 'git version 2.41.0'
+        PATH="$T/jj-version:$PATH" expect 1 'jj workspaces require jj 0.47.1 or later; found "jj 0.46.0"' substrate workspace new old-jj
+        PATH="$T/git-version:$PATH" expect 1 'colocated jj workspaces require git 2.42.0 or later; found "git version 2.41.0"' substrate workspace new old-git
+        PATH="$without_jj" expect 1 "$jj_needed" "$engine" workspace new without-jj
+        no_jj_event=$(jq -nc --arg cwd "$repo/src" '{hook_event_name:"WorktreeCreate",cwd:$cwd,name:"without-jj-hook"}')
+        PATH="$without_jj" expect 1 "$jj_needed" hook WorktreeCreate "$repo/.claude/settings.json" "$no_jj_event"
+        git worktree add -q --detach "$T/git-only-child" main
+        (cd "$T/git-only-child" && PATH="$without_jj" expect 1 "$jj_needed" "$engine" workspace new without-jj-primary)
+        git worktree remove "$T/git-only-child"
+        [ ! -e .workspaces ] || fail 'version refusal created the workspace directory'
+        jj config set --repo git.colocate false
         plain=$(substrate workspace new plain --from main)
         [ "$plain" = "$repo/.workspaces/plain" ] || fail 'wrong default workspace root'
         (cd "$plain" && printf 'plain edit\n' > src/plain.txt && jj commit -m 'fix: plain workspace commit' > "$T/jj.log" 2>&1)
         [ "$(trunk jj)" = "$start" ] || fail 'plain jj commit advanced main'
         [ "$(jj --ignore-working-copy log -r @ --no-graph -T commit_id)" = "$main_wc" ] || fail 'plain jj commit moved primary @'
-        [ "$(git -C "$plain" rev-parse --git-common-dir)" = "$repo/.git" ] || fail 'jj workspace is not a colocated worktree'
+        [ "$(git -C "$plain" rev-parse --git-common-dir)" = "$repo/.git" ] || fail 'jj workspace is not a colocated worktree with git.colocate=false'
+        (cd "$plain" && PATH="$without_jj" expect 1 "$jj_needed" "$engine" workspace bookmark without-jj-bookmark)
+        ! git show-ref --verify --quiet refs/heads/without-jj-bookmark || fail 'missing jj created a Git publication branch'
         (cd "$plain" && jj bookmark set plain -r @- > "$T/jj.log" 2>&1 && push_lane jj plain)
         substrate workspace 'done' plain > /dev/null
     fi
@@ -179,11 +209,21 @@ for backend in jj git; do
 
     manual="$T/$backend-manual"
     if [ "$backend" = jj ]; then
-        jj workspace add --name handmade -r main "$manual" > "$T/jj.log" 2>&1
+        jj workspace add --no-colocate --name handmade -r main "$manual" > "$T/jj.log" 2>&1
     else
         git worktree add -b handmade "$manual" main > "$T/git.log" 2>&1
     fi
     cd "$manual"
+    if [ "$backend" = jj ]; then
+        PATH="$T/jj-version:$PATH" expect 1 'jj workspaces require jj 0.47.1 or later; found "jj 0.46.0"' substrate workspace bookmark stacked/lane
+        PATH="$T/git-version:$PATH" expect 1 'colocated jj workspaces require git 2.42.0 or later; found "git version 2.41.0"' substrate workspace list
+        [ ! -e .git ] || fail 'outside workspace fixture is colocated'
+        outside_child=$(substrate workspace new from-outside --from main)
+        [ "$outside_child" = "$repo/.workspaces/from-outside" ] && [ -f "$outside_child/.git" ] \
+            || fail 'outside jj workspace did not create a colocated workspace in the primary checkout'
+        (cd "$repo" && substrate workspace 'done' from-outside > /dev/null)
+        [ ! -e "$outside_child" ] || fail 'new workspace was not registered in the primary checkout'
+    fi
     printf 'pending manual edit\n' > src/manual.txt
     expect 2 'substrate workspace bookmark <name>' "$engine" checkpoint --message 'fix: manual checkout' --path src/manual.txt --json
     [ "$(trunk "$backend")" = "$new_trunk" ] || fail 'unregistered secondary checkout moved main'
@@ -206,6 +246,9 @@ for backend in jj git; do
     jq -e '.hooks|has("WorktreeCreate") or has("WorktreeRemove")|not' .claude/settings.json > /dev/null || fail '0.x project installed workspace hooks'
     expect 2 'workspace commands require a 1.x kit' substrate workspace new lane
     expect 2 'workspace commands require a 1.x kit' substrate workspace list
+    if [ "$backend" = jj ]; then
+        PATH="$without_jj" expect 2 'workspace commands require a 1.x kit' "$engine" workspace new lane
+    fi
     start=$(trunk "$backend")
     manual="$T/$backend-v0-manual"
     if [ "$backend" = jj ]; then
@@ -226,7 +269,26 @@ for backend in jj git; do
     fi
 done
 
+noncolocated="$T/jj-noncolocated-v1"
+mkdir -p "$noncolocated/.substrate"
+(
+    cd "$noncolocated"
+    jj git init --no-colocate > "$T/jj.log" 2>&1
+    printf '1.0.0\n' > .substrate/VERSION
+    jj describe -m 'test: seed non-colocated version gate' > "$T/jj.log" 2>&1
+    jj bookmark create main -r @ > "$T/jj.log" 2>&1
+    jj new > "$T/jj.log" 2>&1
+    version_tool jj 'jj 0.45.0'
+    PATH="$T/jj-version:$PATH" expect 1 'jj workspaces require jj 0.47.1 or later; found "jj 0.45.0"' substrate workspace new old-jj
+    [ ! -e .workspaces ] || fail 'non-colocated version refusal created the workspace directory'
+    path=$(PATH="$T/git-version:$PATH" substrate workspace new compatible-git)
+    [ "$path" = "$noncolocated/.workspaces/compatible-git" ] && [ -d "$path/.jj" ] && [ ! -e "$path/.git" ] \
+        || fail 'non-colocated workspace unexpectedly required Git 2.42'
+)
+
 cd "$T/jj-v1"
+version_tool jj 'jj 0.47.0'
+PATH="$T/jj-version:$PATH" expect 1 'jj workspaces require jj 0.47.1 or later; found "jj 0.47.0"' substrate workspace list
 settings="$PWD/.claude/settings.json"
 create=$(jq -nc --arg cwd "$PWD/src" '{session_id:"claude-lane",hook_event_name:"WorktreeCreate",cwd:$cwd,name:"claude-lane"}')
 created=$(hook WorktreeCreate "$settings" "$create")

@@ -109,7 +109,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := r.validateVersion(); err != nil {
 		return fail(2, err)
 	}
-	if err := r.runAction(ctx, opts, event, stdout); err != nil {
+	layout, err := r.prepareJJWorkspace(ctx)
+	if err != nil {
+		return fail(1, err)
+	}
+	if err := r.runAction(ctx, opts, event, layout, stdout); err != nil {
 		return fail(1, err)
 	}
 	return 0
@@ -136,10 +140,10 @@ func print(out io.Writer, format string, args ...any) error {
 	return nil
 }
 
-func (r repository) runAction(ctx context.Context, opts options, event payload, out io.Writer) error {
+func (r repository) runAction(ctx context.Context, opts options, event payload, layout jjWorkspaceLayout, out io.Writer) error {
 	switch opts.verb {
 	case "new", "hook-create":
-		rec, err := r.create(ctx, opts)
+		rec, err := r.create(ctx, opts, layout)
 		if err != nil {
 			return err
 		}

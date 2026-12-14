@@ -132,12 +132,23 @@ if (mode === "resume") {
 	const refusal = checkpointText(ambiguous);
 	assert(ambiguous.isError === true && [topic, bashOnly].every((checkout) => refusal.includes(`substrate_checkpoint(${JSON.stringify({ message, checkout })})`)),
 		`The restarted session did not offer both pending workspaces ${refusal}`);
+	const bookmarkBefore = jj ? run(topic, ["jj", "--ignore-working-copy", "log", "-r", "topic-publish", "--no-graph", "-T", "commit_id"]) : "";
+	const noticesBefore = probe.notifications.length;
 	const stopped = JSON.stringify(await stop());
 	const receipt = stopped.match(/red receipt ([a-f0-9]{32})/)?.[1];
 	assert(stopped.includes("completion blocked") && stopped.includes(bashOnly) && stopped.includes("70-checkout-probe.sh") && receipt,
 		`The restarted stop did not name the red workspace ${stopped}`);
 	assert(committed(topic, "second.txt").includes("multi-file edit") && committed(bashOnly, "second.txt") === "seed\n",
 		"Stop failed to commit the green workspace separately from the red one");
+	if (jj) {
+		const bookmarkAfter = run(topic, ["jj", "--ignore-working-copy", "log", "-r", "topic-publish", "--no-graph", "-T", "commit_id"]);
+		const commit = run(topic, ["jj", "--ignore-working-copy", "log", "-r", "@-", "--no-graph", "-T", "commit_id"]);
+		assert(bookmarkAfter === bookmarkBefore && commit !== bookmarkBefore, "omp Stop moved the sideways bookmark");
+		const warning = `checkpoint left publication bookmark "topic-publish" at ${bookmarkBefore}; run jj bookmark set topic-publish -r ${commit} --allow-backwards to publish this checkpoint`;
+		const notifications = probe.notifications.slice(noticesBefore);
+		assert(notifications.some(({ message }) => message.split("\n").includes(warning)),
+			`omp Stop omitted the bookmark warning ${JSON.stringify(notifications)}`);
+	}
 	assert(mainPosition() === before, "Stop advanced the main checkout");
 	await fileWrite(main, "work.txt", "main was written last");
 	assert((await prompt()).join("\n").includes(`currently commits in ${main}.`), "The red receipt case did not leave main as the default target");
@@ -234,6 +245,7 @@ assert(!third.isError && committed(topic, "work.txt").includes("known ledger Bas
 	`Bash missed a known checkout or a no-op displaced the last-written checkout ${checkpointText(third)}`);
 const explicit = await checkpoint("fix: checkpoint explicitly in the main checkout", ".");
 assert(!explicit.isError && committed(main, "work.txt").includes("main file tool work"), `Explicit checkout picked the wrong target ${checkpointText(explicit)}`);
+if (jj) run(topic, ["jj", "new", "parents(topic-publish)"]);
 
 const append = () => {
 	for (const root of [topic, bashOnly]) appendFileSync(join(root, "second.txt"), "multi-file edit\n");

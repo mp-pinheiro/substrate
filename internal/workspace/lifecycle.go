@@ -15,7 +15,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
-func (r repository) create(ctx context.Context, opts options) (Record, error) {
+func (r repository) create(ctx context.Context, opts options, layout jjWorkspaceLayout) (Record, error) {
 	var rec Record
 	if opts.name == "" || filepath.Base(opts.name) != opts.name || opts.name == "." || opts.name == ".." ||
 		strings.HasPrefix(opts.name, "-") || strings.TrimSpace(opts.name) != opts.name || strings.ContainsFunc(opts.name, unicode.IsControl) {
@@ -50,22 +50,39 @@ func (r repository) create(ctx context.Context, opts options) (Record, error) {
 	}
 	path := filepath.Join(primary.Root, relativeRoot, opts.name)
 	rec = Record{Path: path, Name: opts.name, Bookmark: bookmark, Base: base, Trunk: bookmark == trunk, CreatedAt: time.Now().UTC()}
-	if err := r.checkAvailable(rec, false); err != nil {
+	if err := primary.checkAvailable(rec, false); err != nil {
 		return rec, err
+	}
+	if r.meta != primary.meta {
+		if err := r.checkAvailable(rec, false); err != nil {
+			return rec, err
+		}
 	}
 	if _, err := os.Lstat(path); err == nil {
 		return rec, fmt.Errorf("workspace path %s already exists", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return rec, fmt.Errorf("inspect workspace path: %w", err)
 	}
+	gitDir := layout.gitDir
+	if r.Kind != vcs.KindJJ {
+		gitDir, err = primary.gitDir(ctx)
+		if err != nil {
+			return rec, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return rec, fmt.Errorf("create workspace parent: %w", err)
 	}
-	if err := primary.exclude(ctx, relativeRoot); err != nil {
+	if err := exclude(gitDir, relativeRoot); err != nil {
 		return rec, err
 	}
 	if r.Kind == vcs.KindJJ {
-		_, err = r.run(ctx, "workspace", "add", "--name", rec.Name, "-r", base, "--", path)
+		args := make([]string, 0, 9)
+		args = append(args, "workspace", "add")
+		if layout.colocated {
+			args = append(args, "--colocate")
+		}
+		_, err = r.run(ctx, append(args, "--name", rec.Name, "-r", base, "--", path)...)
 	} else {
 		_, err = r.run(ctx, "worktree", "add", "-b", bookmark, "--", path, base)
 	}
@@ -73,11 +90,11 @@ func (r repository) create(ctx context.Context, opts options) (Record, error) {
 		return rec, err
 	}
 	if r.Kind == vcs.KindJJ {
-		created := repository{&vcs.Repo{Root: path, Kind: vcs.KindJJ}, r.meta}
+		created := repository{&vcs.Repo{Root: path, Kind: vcs.KindJJ}, primary.meta}
 		err = created.configureJJ(ctx, rec.Trunk)
 	}
 	if err == nil {
-		err = Save(r.meta, rec)
+		err = Save(primary.meta, rec)
 	}
 	if err != nil {
 		return rec, errors.Join(err, r.rollbackCreation(ctx, rec))

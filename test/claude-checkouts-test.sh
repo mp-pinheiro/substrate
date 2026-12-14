@@ -201,6 +201,21 @@ for mode in user project; do
                 || fail 'Stop did not commit green independently of the red workspace and trunk'
             expect 0 'pendingOwned' lifecycle_at "$red" status "$session"
             jq -e '.pendingOwned == ["red.txt"]' <<< "$output" >/dev/null || fail 'failed Stop lost the red workspace ownership'
+            if [ "$kind" = jj ]; then
+                bookmark_before=$(cd "$green" && jj --ignore-working-copy log -r green --no-graph -T commit_id)
+                (cd "$green" && jj new 'parents(green)' > "$T/jj.log" 2>&1)
+                session=claude-bookmark-warning
+                expect 0 'Substrate lifecycle active' claude "$mode" SessionStart '*' agent-lifecycle "$main"
+                write_owned "$green" sideways.txt
+                expect 0 'auto-checkpoint' claude "$mode" Stop '*' agent-lifecycle "$main"
+                checkpoint_commit=$(cd "$green" && jj --ignore-working-copy log -r @- --no-graph -T commit_id)
+                [ "$(cd "$green" && jj --ignore-working-copy log -r green --no-graph -T commit_id)" = "$bookmark_before" ] ||
+                    fail 'Claude Stop moved the sideways bookmark'
+                publication="checkpoint left publication bookmark \"green\" at $bookmark_before; run jj bookmark set green -r $checkpoint_commit --allow-backwards to publish this checkpoint"
+                jq -e --arg warning "$publication" '.systemMessage | split("\n") | index($warning) != null' <<< "$output" > /dev/null ||
+                    fail "Claude Stop omitted the bookmark warning: $output"
+                [ "$(cd "$green" && jj file show -r @- -- sideways.txt)" = owned ] || fail 'Claude Stop lost sideways owned work'
+            fi
         done
     done
 done

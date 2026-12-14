@@ -145,7 +145,7 @@ grep -q 'c073471530e92b716641ea2b381fcd0ece53eea9a76a9c5415f93f89e870dd5f' .subs
     || fail "git installer does not verify its source hash"
 grep -q 'make -C "$git_source" install' .substrate/install-git.sh \
     || fail "git installer does not install its built Git"
-grep -q 'Git >= 2.41 is required by the pinned Jujutsu' .substrate/install-git.sh \
+grep -q 'Git >= 2.42 is required by the pinned Jujutsu' .substrate/install-git.sh \
     || fail "git installer does not enforce the Jujutsu Git requirement"
 grep -q 'install-git.sh' .substrate/install-jj.sh \
     || fail "Jujutsu installer does not ensure a compatible Git"

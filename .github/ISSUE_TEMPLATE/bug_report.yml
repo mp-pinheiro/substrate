@@ -22,7 +22,7 @@ body:
     attributes:
       label: Environment
       description: Include the operating system, shell, VCS, and harness.
-      placeholder: Ubuntu 24.04, Bash 5.2, jj 0.43.0, omp
+      placeholder: Ubuntu 24.04, Bash 5.2, jj 0.48.0, omp
     validations:
       required: true
   - type: textarea

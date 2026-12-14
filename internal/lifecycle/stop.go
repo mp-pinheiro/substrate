@@ -235,13 +235,16 @@ func (e *Engine) stopCheckout(ctx context.Context, session string, stopActive bo
 		}
 		report, valid := recoveryReport(out)
 		if code == 0 {
-			commit := receiptCommit(out)
+			commit, publicationWarning := stopCheckpointReceipt(out)
 			if commit == "" {
 				autoNote = " [substrate — hand to user] recovery.protocol-invalid: automatic checkpoint returned no valid receipt."
 			} else {
 				message := fmt.Sprintf("Substrate auto-checkpoint %s committed agent-owned work. No push performed.", commit)
 				if len(handoff) > 0 {
 					message += fmt.Sprintf(" Left for the user to review and commit: %s.", strings.Join(handoff, ", "))
+				}
+				if major >= 1 && publicationWarning != "" {
+					message += "\n" + publicationWarning
 				}
 				return stopOutcome{text: message}
 			}

@@ -37,7 +37,7 @@ jj config set --repo experimental-advance-branches.enabled-branches '["main"]'
 
 Set `"jj": { "auto_advance_trunk": false }` in `substrate.json` and rerun `substrate bootstrap` to turn trunk auto-advance off for the repo. Bootstrap then sets the repo-level list to `[]`, which also overrides a user-level `enabled-branches`.
 
-Checkpoint resolves and finalizes the local publication bookmark after verification.
+On 1.x kits, a checkpoint creates or fast-forwards the local publication bookmark and leaves it in place with the command to move it when a backward or sideways move or conflict resolution would be required.
 No generic bookmark-advance command is recovery for a blocked checkpoint.
 
 ## Model: trunk-based on `main`
@@ -125,7 +125,7 @@ If the rebase leaves `substrate-baseline.json` conflicted on a 1.x kit, run `sub
 
 ## Parallel work in workspaces
 
-On a 1.x kit, give each parallel task its own checkout of the repository. `substrate workspace new <name> --from main` creates the checkout `.workspaces/<name>`, which is a jj workspace in a jj repository (in a colocated repository it is also a git worktree) or a git worktree on a new branch in a git repository. Set `"workspaces": {"root": "<dir>"}` in `substrate.json` to use another directory inside the repository. The command adds the directory to `.git/info/exclude` and records the workspace's publication bookmark, which is its name unless `--bookmark` names another. In a jj workspace it also turns trunk auto-advance off and `snapshot.auto-update-stale` on, so a plain `jj commit` there leaves `main` where it is.
+On a 1.x kit, give each parallel task its own checkout of the repository. `substrate workspace new <name> --from main` creates the checkout `.workspaces/<name>`, which is a jj workspace in a jj repository (in a colocated repository it is also a git worktree) or a git worktree on a new branch in a git repository. Workspaces in a jj repository need jj 0.47.1 or later, and a colocated repository also needs Git 2.42 or later. Set `"workspaces": {"root": "<dir>"}` in `substrate.json` to use another directory inside the repository. The command adds the directory to `.git/info/exclude` and records the workspace's publication bookmark, which is its name unless `--bookmark` names another. In a jj workspace it also turns trunk auto-advance off and `snapshot.auto-update-stale` on, so a plain `jj commit` there leaves `main` where it is.
 
 Each checkout keeps its own state. Agent sessions track ownership in the checkout they edit, and `substrate checkpoint` commits there and advances that checkout's bookmark. Gate receipts are stored per checkout, so `jj push` in a workspace publishes only its own bookmark and never reuses another checkout's receipt. A secondary checkout without a recorded bookmark refuses to publish. `substrate workspace bookmark <bookmark>` records one for a workspace created by hand, and the same command starts the next PR of a stack without moving the previous bookmark. A checkpoint that starts while another checkout's checkpoint holds the repository lock waits for it to finish.
 

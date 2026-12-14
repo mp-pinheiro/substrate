@@ -9,7 +9,7 @@ prefix="${SUBSTRATE_GIT_PREFIX:-/opt/substrate-git}"
 
 git_recent() {
     "${1:-git}" version 2>/dev/null \
-        | grep -Eq 'git version 2\.(4[1-9]|[5-9][0-9])|git version [3-9]\.'
+        | grep -Eq 'git version 2\.(4[2-9]|[5-9][0-9])|git version [3-9]\.'
 }
 
 link_prefix() {
@@ -31,7 +31,7 @@ if link_prefix; then
 fi
 
 if [ "$(id -u)" -ne 0 ]; then
-    printf 'install-git: %s is older than 2.41 and this process is not root\n' \
+    printf 'install-git: %s is older than 2.42 and this process is not root\n' \
         "$(git version 2>/dev/null || echo 'no git')" >&2
     exit 1
 fi
@@ -51,6 +51,6 @@ make -C "$git_source" -j"${SUBSTRATE_GIT_JOBS:-2}"
 make -C "$git_source" install
 
 link_prefix || {
-    echo "::error::Git >= 2.41 is required by the pinned Jujutsu"
+    echo "::error::Git >= 2.42 is required by the pinned Jujutsu"
     exit 1
 }

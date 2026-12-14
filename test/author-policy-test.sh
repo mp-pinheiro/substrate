@@ -186,6 +186,7 @@ expect pass '' git push origin "$good:refs/heads/clean"
 jj config set --user user.name Tester
 jj config set --user user.email "$rejected"
 seed "$T/jj" jj
+jj config set --repo experimental-advance-branches.enabled-branches '[]'
 policy true
 mkdir -p .github
 printf '* %s\n' "$allowed" > .github/CODEOWNERS
@@ -204,19 +205,46 @@ jj config set --user user.email "$rejected"
 printf '{"value":2}\n' > owned.json
 expect pass '' checkpoint
 [ "$(jj log -r @- --no-graph -T 'author.email()')" = "$allowed" ] || fail 'checkpoint ignored approved stored Jujutsu author'
-jj bookmark set main -r @-
+[ "$(jj log -r main --no-graph -T commit_id)" = "$(jj log -r @- --no-graph -T commit_id)" ] ||
+    fail 'checkpoint did not fast-forward the Jujutsu main bookmark'
 expect pass '' bash .substrate/push-gate.sh
 expect pass 'exact-state receipt accepted' bash .substrate/push-gate.sh
 expect block "$rejected" jj push --bookmark main
 [ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/main)" = "$jj_base" ] || fail 'Jujutsu reached the remote with a cached receipt and a bad ancestor'
 expect block "managed 'jj push' alias" bash -c 'printf '\''{"tool_input":{"command":"jj git push --bookmark main"}}\n'\'' | substrate-engine hook gate-before-push'
 jj config set --user user.email "$allowed"
+jj_old_main=$(jj log -r main --no-graph -T commit_id)
 jj new "$jj_base"
 printf '{"value":3}\n' > owned.json
 expect pass '' checkpoint
+jj_checkpoint=$(jj log -r @- --no-graph -T commit_id)
+[ "$(jj log -r main --no-graph -T commit_id)" = "$jj_old_main" ] ||
+    fail 'checkpoint moved the Jujutsu main bookmark off its unpublished line'
+grep -Fq -- "checkpoint left publication bookmark \"main\" at $jj_old_main; run jj bookmark set main -r $jj_checkpoint --allow-backwards to publish this checkpoint" "$T/result" ||
+    fail "checkpoint omitted the publication command: $(<"$T/result")"
+expect block "receipt bookmark main no longer points to $jj_checkpoint" jj push
+grep -Fq -- "Run jj bookmark set main -r $jj_checkpoint --allow-backwards to publish this checkpoint." "$T/result" ||
+    fail "push refusal omitted the publication command: $(<"$T/result")"
 jj bookmark set main -r @- --allow-backwards
 expect pass '' jj push --bookmark main
 [ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/main)" = "$(jj log -r @- --no-graph -T commit_id)" ] || fail 'approved Jujutsu commit did not reach the remote'
+printf '{"value":4}\n' > owned.json
+expect pass '' checkpoint
+jj_abandoned=$(jj log -r main --no-graph -T commit_id)
+[ "$jj_abandoned" = "$(jj log -r @- --no-graph -T commit_id)" ] && [ "$jj_abandoned" != "$jj_checkpoint" ] ||
+    fail 'checkpoint did not leave an unpublished Jujutsu main bookmark to abandon'
+jj abandon main
+[ -z "$(jj log -r 'bookmarks(exact:"main")' --no-graph -T commit_id)" ] &&
+    [ "$(jj log -r main@origin --no-graph -T commit_id)" = "$jj_checkpoint" ] ||
+    fail 'abandon did not delete the local bookmark while keeping its tracked remote'
+printf '{"value":5}\n' > owned.json
+expect pass '' checkpoint
+[ "$(jj log -r main --no-graph -T commit_id)" = "$(jj log -r @- --no-graph -T commit_id)" ] ||
+    fail 'checkpoint did not recreate the deleted Jujutsu main bookmark'
+expect pass '' jj push
+[ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/main)" = "$(jj log -r main --no-graph -T commit_id)" ] ||
+    fail 'recreated Jujutsu main bookmark did not publish its checkpoint'
+
 jj bookmark set approved -r @-
 expect pass '' jj push --bookmark approved
 [ "$(git --git-dir="$T/jj-origin.git" rev-parse refs/heads/approved)" = "$(jj log -r @- --no-graph -T commit_id)" ] || fail 'approved Jujutsu new bookmark did not reach the remote'

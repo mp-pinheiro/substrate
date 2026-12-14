@@ -214,6 +214,7 @@ type checkpointOpts struct {
 	authorPolicy                     *authorpolicy.Policy
 	authorEmail, publicationBookmark string
 	comparisonTree                   string
+	publicationWarning               string
 	before                           *checkpointSnapshot
 }
 
@@ -345,7 +346,7 @@ func runCheckpointFull(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDi
 		return emitCommitFailure(ctx, opts, err, baselinePath, baselineBackup, baselineChanged)
 	}
 	opts.before.keep()
-	if result := finalizeCheckpointBookmark(opts, publicationBookmark, commit, ctx, repo); result != 0 {
+	if result := finalizeCheckpointBookmark(&opts, publicationBookmark, commit, ctx, repo); result != 0 {
 		return result
 	}
 	logx.Out().Line("%s", commitOut)
@@ -453,7 +454,7 @@ func runCheckpointScoped(ctx context.Context, repo *vcs.Repo, repoRoot, metadata
 		return emitCommitFailure(ctx, opts, err, baselinePath, nil, baselineChanged)
 	}
 	opts.before.keep()
-	if result := finalizeCheckpointBookmark(opts, publicationBookmark, commit, ctx, repo); result != 0 {
+	if result := finalizeCheckpointBookmark(&opts, publicationBookmark, commit, ctx, repo); result != 0 {
 		return result
 	}
 	logx.Out().Line("%s", commitOut)
@@ -534,19 +535,13 @@ func finishCheckpoint(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir
 
 	receiptJSON = reportCheckpointScope(ctx, repo, commit, receiptJSON, opts.json)
 	if opts.json {
-		logx.Out().Line("%s", receiptJSON)
+		logx.Out().Line("%s", checkpointReceiptWithPublicationWarning(receiptJSON, opts.publicationWarning))
 	} else {
 		logx.Out().Line("checkpoint complete: %s (%s)", commit[:12], opts.message)
 	}
 	return 0
 }
 
-func finalizeCheckpointBookmark(opts checkpointOpts, publicationBookmark, commit string, ctx context.Context, repo *vcs.Repo) int {
-	if err := finalizePublicationBookmark(ctx, repo, publicationBookmark, commit); err != nil {
-		return emitCheckpointFailure(opts, recovery.Report{Status: "incomplete", Code: "checkpoint.bookmark-finalize", Owner: "user", Retry: "terminal", Summary: "checkpoint committed but publication bookmark finalization failed", Details: []string{fmt.Sprintf("commit: %s", commit), err.Error()}, Next: fmt.Sprintf("run jj bookmark set %s -r %s; do not run jj undo/redo/op restore", publicationBookmark, commit)}, 1)
-	}
-	return 0
-}
 func runGate(ctx context.Context, repoRoot string, env []string, args ...string) (string, error) {
 	bin, err := xshell.EngineBin()
 	if err != nil {
@@ -624,15 +619,6 @@ func resolvePublicationBookmark(ctx context.Context, repo *vcs.Repo, base, recor
 	return "main", nil
 }
 
-func finalizePublicationBookmark(ctx context.Context, repo *vcs.Repo, name, commit string) error {
-	if repo.Kind != vcs.KindJJ || name == "" {
-		return nil
-	}
-	if err := xshell.ExitErr(xshell.RunIn(ctx, repo.Root, "jj", "bookmark", "set", name, "-r", commit)); err != nil {
-		return fmt.Errorf("jj bookmark set %s -r %s failed", name, commit)
-	}
-	return nil
-}
 func commitPathsFn(ctx context.Context, repo *vcs.Repo, message string, paths []string, before *checkpointSnapshot) (string, string, error) {
 	if repo.Kind == vcs.KindJJ {
 		return commitJJ(ctx, repo, message, paths)
