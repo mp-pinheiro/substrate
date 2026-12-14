@@ -27,6 +27,9 @@ seed() {
     jq -n --arg v "$engine_version" '{source:"worktree",version:$v}' > .substrate/vendor.json
     jq -n --arg v "$engine_version" --arg sha "$engine_sha" '{version:$v,binary_sha256:$sha}' > .substrate/engine.json
     printf '{}\n' > .substrate/langmap.json
+    if [ "$backend" = jj ] && [ "$kit" = 1.0.0 ]; then
+        cp "$KIT_ROOT"/core/{engine-shim,gated-push,push-gate,receipt-lib,status}.sh .substrate/
+    fi
     cp "$KIT_ROOT/profiles/base/profile.json" .substrate/profiles/base/
     printf '%s\n' 'printf "%s\n" '\''{"name":"probe","value":1,"dir":"lo"}'\'' > "$METRICS"' > .substrate/checks.d/80-workspace.sh
     jq -n --arg root "$root" '{profiles:["base"],unscanned:["*","**/*"]} + (if $root == "" then {} else {workspaces:{root:$root}} end)' > substrate.json
@@ -132,6 +135,16 @@ for backend in jj git; do
         git worktree remove "$T/git-only-child"
         [ ! -e .workspaces ] || fail 'version refusal created the workspace directory'
         jj config set --repo git.colocate false
+        git worktree add -q --detach "$T/git-child" main
+        (
+            cd "$T/git-child"
+            child=$(substrate workspace new from-git-child --from main)
+            [ "$child" = "$repo/.workspaces/from-git-child" ] && [ -f "$child/.jj/repo" ] && [ -f "$child/.git" ] \
+                || fail 'Git worktree did not use its primary jj repository for creation'
+            ! git show-ref --verify --quiet refs/heads/from-git-child || fail 'jj workspace creation made a Git branch'
+            substrate workspace 'done' from-git-child > /dev/null
+        )
+        git worktree remove "$T/git-child"
         plain=$(substrate workspace new plain --from main)
         [ "$plain" = "$repo/.workspaces/plain" ] || fail 'wrong default workspace root'
         (cd "$plain" && printf 'plain edit\n' > src/plain.txt && jj commit -m 'fix: plain workspace commit' > "$T/jj.log" 2>&1)
@@ -221,15 +234,40 @@ for backend in jj git; do
         outside_child=$(substrate workspace new from-outside --from main)
         [ "$outside_child" = "$repo/.workspaces/from-outside" ] && [ -f "$outside_child/.git" ] \
             || fail 'outside jj workspace did not create a colocated workspace in the primary checkout'
-        (cd "$repo" && substrate workspace 'done' from-outside > /dev/null)
+        substrate workspace list --json | jq -e --arg path "$outside_child" 'any(.[]; .path == $path)' > /dev/null \
+            || fail 'outside workspace did not see the primary registry'
+        substrate workspace 'done' from-outside > /dev/null
         [ ! -e "$outside_child" ] || fail 'new workspace was not registered in the primary checkout'
     fi
     printf 'pending manual edit\n' > src/manual.txt
     expect 2 'substrate workspace bookmark <name>' "$engine" checkpoint --message 'fix: manual checkout' --path src/manual.txt --json
     [ "$(trunk "$backend")" = "$new_trunk" ] || fail 'unregistered secondary checkout moved main'
-    (cd "$repo" && substrate workspace bookmark stacked/lane --checkout "$manual") > /dev/null
+    if [ "$backend" = jj ]; then
+        substrate workspace bookmark stacked/lane > /dev/null
+        [ "$(substrate workspace publication-bookmark)" = stacked/lane ] || fail 'outside workspace could not read its publication bookmark'
+        manual_key=$(printf '%s' "$manual" | sha256sum | cut -c1-16)
+        outside_state="$repo/.jj/substrate/checkouts/$manual_key"
+        mkdir -p "$outside_state"
+        mv "$repo/.git/substrate/checkouts/$manual_key/checkout.json" "$outside_state/checkout.json"
+        (
+            cd "$repo"
+            expect 1 "stacked/lane is already the publication bookmark for $manual" substrate workspace new duplicate --bookmark stacked/lane --from main
+            substrate workspace list --json | jq -e --arg path "$manual" 'any(.[]; .path == $path and .bookmark == "stacked/lane")' > /dev/null \
+                || fail 'primary did not list the adopted outside workspace'
+        )
+        [ ! -e "$outside_state/checkout.json" ] || fail 'legacy outside registry record was retained'
+    else
+        (cd "$repo" && substrate workspace bookmark stacked/lane --checkout "$manual") > /dev/null
+    fi
     checkpoint --path src/manual.txt
     assert_publication stacked/lane
+    if [ "$backend" = jj ]; then
+        jq 'del(.publicationBookmark)' "$outside_state/gate-receipt.json" > "$T/push-receipt"
+        mv "$T/push-receipt" "$outside_state/gate-receipt.json"
+        /usr/bin/bash .substrate/gated-push.sh > "$T/push.log" 2>&1 || fail "outside guarded push: $(cat "$T/push.log")"
+        [ "$(git --git-dir="$origin" rev-parse refs/heads/stacked/lane)" = "$(tip jj)" ] \
+            || fail 'guarded push did not publish the bookmark in the primary registry'
+    fi
     substrate workspace bookmark stacked/next > /dev/null
     printf 'next stack edit\n' > src/next.txt
     checkpoint --path src/next.txt
@@ -316,5 +354,47 @@ jq -e '[.hooks.WorktreeCreate[].hooks[].command]|sort==["other-workspace-hook","
 cp "$KIT_ROOT/core/claude-hooks-user.json" "$T/user-settings"
 merge_hook_groups "$T/user-settings" "$KIT_ROOT/core/claude-hooks-user.json" \
     | jq -e '.hooks|has("WorktreeCreate") or has("WorktreeRemove")|not' > /dev/null || fail 'worktree hooks leaked into user settings'
+
+bare_case() {
+    local src="$1" bare="$2" worktree="$3"
+    seed "$src" git 1.0.0 ''
+    git init -q --bare "$bare"
+    git push -q "$bare" main
+    git -C "$bare" config user.name substrate
+    git -C "$bare" config user.email substrate@localhost
+    git -C "$bare" config core.hooksPath /dev/null
+    git -C "$bare" worktree add -q "$worktree" main
+    cd "$worktree"
+    expect 0 'publishes to lane' substrate workspace bookmark lane
+    printf 'bare\n' > src/bare.txt
+    checkpoint --path src/bare.txt
+    assert_publication lane
+}
+(bare_case "$T/bare-src" "$T/bare.git" "$T/bare-wt")
+(
+    mkdir -p "$T/proj"
+    git -C "$T/proj" init -qb main
+    bare_case "$T/proj-src" "$T/proj/repo.git" "$T/proj-wt"
+)
+(
+    seed "$T/sub-src" git 1.0.0 ''
+    mkdir -p "$T/super"
+    cd "$T/super"
+    git init -qb main
+    git config user.name substrate
+    git config user.email substrate@localhost
+    git config core.hooksPath /dev/null
+    git -c protocol.file.allow=always submodule add -q "$T/sub-src" kit > "$T/submodule.log" 2>&1 \
+        || fail "submodule add: $(cat "$T/submodule.log")"
+    git commit -qm 'test: add kit submodule'
+    cd kit
+    git config user.name substrate
+    git config user.email substrate@localhost
+    git config core.hooksPath /dev/null
+    expect 0 'publishes to lane' substrate workspace bookmark lane
+    printf 'submodule\n' > src/submodule.txt
+    checkpoint --path src/submodule.txt
+    assert_publication lane
+)
 
 printf 'workspace-test PASS\n'

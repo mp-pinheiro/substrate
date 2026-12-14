@@ -39,7 +39,7 @@ func pendingSessions(root string, ledgers []lifecycle.SessionCheckout, changes [
 	return slices.Compact(sessions)
 }
 
-func (r repository) list(ctx context.Context) ([]status, error) {
+func (r repository) list(ctx context.Context, outsideMeta string) ([]status, error) {
 	registered, err := records(r.meta)
 	if err != nil {
 		return nil, err
@@ -51,6 +51,17 @@ func (r repository) list(ctx context.Context) ([]status, error) {
 	ledgers, err := lifecycle.SessionCheckouts(r.meta, "")
 	if err != nil {
 		return nil, fmt.Errorf("inspect workspace ledgers: %w", err)
+	}
+	if outsideMeta != "" {
+		outside, err := lifecycle.SessionCheckouts(outsideMeta, "")
+		if err != nil {
+			return nil, fmt.Errorf("inspect outside workspace ledgers: %w", err)
+		}
+		if len(ledgers) == 0 {
+			ledgers = outside
+		} else {
+			ledgers = append(ledgers, outside...)
+		}
 	}
 	trunk, err := r.trunk(ctx)
 	if err != nil {

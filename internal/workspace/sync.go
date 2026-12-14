@@ -19,12 +19,12 @@ type syncResult struct {
 	Output   string `json:"output,omitempty"`
 }
 
-func (r repository) sync(ctx context.Context, onto string) (syncResult, error) {
+func (r repository) sync(ctx context.Context, registryMeta, onto string) (syncResult, error) {
 	result := syncResult{Path: r.Root, Status: "blocked"}
 	if r.own() {
 		return result, errors.New("run workspace sync from a secondary checkout")
 	}
-	rec, err := r.recorded()
+	rec, err := r.recorded(registryMeta)
 	if err != nil {
 		return result, err
 	}

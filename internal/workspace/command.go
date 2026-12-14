@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/checkout"
+	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
 type options struct {
@@ -37,7 +38,7 @@ func parse(args []string) (options, error) {
 			return opts, fmt.Errorf("workspace %s requires a name", opts.verb)
 		}
 		opts.name, args = args[0], args[1:]
-	case "list", "sync", "hook-create", "hook-remove":
+	case "list", "sync", "hook-create", "hook-remove", "publication-bookmark":
 	default:
 		return opts, fmt.Errorf("unknown workspace command %q", opts.verb)
 	}
@@ -109,11 +110,26 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := r.validateVersion(); err != nil {
 		return fail(2, err)
 	}
-	layout, err := r.prepareJJWorkspace(ctx)
+	if err := r.requireJJOnPath(); err != nil {
+		return fail(1, err)
+	}
+	primary, err := r.primary(ctx)
 	if err != nil {
 		return fail(1, err)
 	}
-	if err := r.runAction(ctx, opts, event, layout, stdout); err != nil {
+	backend := primary
+	if primary.Kind != vcs.KindJJ && r.Kind == vcs.KindJJ {
+		backend = r
+	}
+	layout, err := backend.prepareJJWorkspace(ctx)
+	if err != nil {
+		return fail(1, err)
+	}
+	registry, err := openWorkspaceRegistry(primary)
+	if err != nil {
+		return fail(1, err)
+	}
+	if err := r.runAction(ctx, opts, event, layout, registry, stdout); err != nil {
 		return fail(1, err)
 	}
 	return 0
@@ -140,10 +156,11 @@ func print(out io.Writer, format string, args ...any) error {
 	return nil
 }
 
-func (r repository) runAction(ctx context.Context, opts options, event payload, layout jjWorkspaceLayout, out io.Writer) error {
+func (r repository) runAction(ctx context.Context, opts options, event payload, layout jjWorkspaceLayout, registry workspaceRegistry, out io.Writer) error {
+	primary := registry.primary
 	switch opts.verb {
 	case "new", "hook-create":
-		rec, err := r.create(ctx, opts, layout)
+		rec, err := r.create(ctx, primary, opts, layout)
 		if err != nil {
 			return err
 		}
@@ -152,13 +169,19 @@ func (r repository) runAction(ctx context.Context, opts options, event payload, 
 		}
 		return print(out, "%s\n", rec.Path)
 	case "bookmark":
-		rec, err := r.adopt(ctx, opts.name)
+		rec, err := r.adopt(ctx, primary, opts.name)
 		if err != nil {
 			return err
 		}
 		return print(out, "%s publishes to %s\n", rec.Path, rec.Bookmark)
+	case "publication-bookmark":
+		rec, exists, err := Load(primary.meta, r.Root)
+		if err != nil || !exists {
+			return err
+		}
+		return print(out, "%s\n", rec.Bookmark)
 	case "list":
-		items, err := r.list(ctx)
+		items, err := primary.list(ctx, registry.outsideMeta)
 		if err != nil {
 			return err
 		}
@@ -172,7 +195,7 @@ func (r repository) runAction(ctx context.Context, opts options, event payload, 
 		}
 		return nil
 	case "sync":
-		result, err := r.sync(ctx, opts.rev)
+		result, err := r.sync(ctx, primary.meta, opts.rev)
 		if opts.json {
 			return errors.Join(err, encode(out, result))
 		}
@@ -186,24 +209,24 @@ func (r repository) runAction(ctx context.Context, opts options, event payload, 
 		}
 		return err
 	case "done", "hook-remove":
-		return r.runDone(ctx, opts, event, out)
+		return r.runDone(ctx, primary, opts, event, out)
 	}
 	return nil
 }
 
-func (r repository) runDone(ctx context.Context, opts options, event payload, out io.Writer) error {
+func (r repository) runDone(ctx context.Context, primary repository, opts options, event payload, out io.Writer) error {
 	var rec Record
 	if opts.verb == "hook-remove" {
 		if r.Root != checkout.Canonical(event.WorktreePath) {
 			return errors.New("worktree_path must be the root of the checkout")
 		}
 		var err error
-		rec, err = r.recorded()
+		rec, err = r.recorded(primary.meta)
 		if err != nil {
 			return err
 		}
 	} else {
-		all, err := records(r.meta)
+		all, err := records(primary.meta)
 		if err != nil {
 			return err
 		}
@@ -217,7 +240,7 @@ func (r repository) runDone(ctx context.Context, opts options, event payload, ou
 			return fmt.Errorf("no registered workspace named %s", opts.name)
 		}
 	}
-	if err := r.done(ctx, rec); err != nil {
+	if err := primary.done(ctx, rec); err != nil {
 		return err
 	}
 	if opts.json {

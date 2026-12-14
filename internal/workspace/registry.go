@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/checkout"
+	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -20,6 +22,58 @@ type Record struct {
 	Base      string    `json:"base"`
 	Trunk     bool      `json:"trunk"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+type workspaceRegistry struct {
+	primary     repository
+	outsideMeta string
+}
+
+func openWorkspaceRegistry(primary repository) (workspaceRegistry, error) {
+	registry := workspaceRegistry{primary: primary}
+	if primary.Kind != vcs.KindJJ {
+		return registry, nil
+	}
+	meta, err := vcs.JJMetadataDir(primary.Root)
+	if err != nil {
+		return registry, fmt.Errorf("resolve jj workspace metadata: %w", err)
+	}
+	meta = checkout.Canonical(meta)
+	if meta == primary.meta {
+		return registry, nil
+	}
+	registry.outsideMeta = meta
+	return registry, registry.importOutsideRecords()
+}
+
+func (r workspaceRegistry) importOutsideRecords() error {
+	dir, err := os.Open(r.primary.meta)
+	if err != nil {
+		return fmt.Errorf("open workspace registry metadata: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock workspace registry: %w", err)
+	}
+	outside, err := records(r.outsideMeta)
+	if err != nil {
+		return err
+	}
+	for _, rec := range outside {
+		_, exists, err := Load(r.primary.meta, rec.Path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := Save(r.primary.meta, rec); err != nil {
+				return err
+			}
+		}
+		if err := Remove(r.outsideMeta, rec.Path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func Load(meta, root string) (Record, bool, error) {

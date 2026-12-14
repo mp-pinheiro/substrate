@@ -8,6 +8,7 @@ cd "$KIT_ROOT" || exit 2
 # suites vendor from the checkout under test, by definition
 export SUBSTRATE_VENDOR_FROM_WORKTREE=1
 export SUBSTRATE_NO_USER_HARNESS=1
+unset GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(

@@ -11,6 +11,8 @@ import (
 )
 
 func TestClaimModeIsolation(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "")
+	t.Setenv("GITHUB_EVENT_PATH", "")
 	for _, tc := range []struct {
 		version string
 		strict  bool

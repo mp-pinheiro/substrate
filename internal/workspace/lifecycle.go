@@ -15,7 +15,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
-func (r repository) create(ctx context.Context, opts options, layout jjWorkspaceLayout) (Record, error) {
+func (r repository) create(ctx context.Context, primary repository, opts options, layout jjWorkspaceLayout) (Record, error) {
 	var rec Record
 	if opts.name == "" || filepath.Base(opts.name) != opts.name || opts.name == "." || opts.name == ".." ||
 		strings.HasPrefix(opts.name, "-") || strings.TrimSpace(opts.name) != opts.name || strings.ContainsFunc(opts.name, unicode.IsControl) {
@@ -28,19 +28,19 @@ func (r repository) create(ctx context.Context, opts options, layout jjWorkspace
 	if err := r.validateBookmark(ctx, bookmark); err != nil {
 		return rec, err
 	}
-	primary, err := r.primary(ctx)
-	if err != nil {
-		return rec, err
+	source := r
+	if r.Kind != primary.Kind {
+		source = primary
 	}
-	trunk, err := r.trunk(ctx)
+	trunk, err := source.trunk(ctx)
 	if err != nil {
 		return rec, err
 	}
 	from := opts.rev
 	if from == "" {
-		from = r.trunkRef(trunk)
+		from = source.trunkRef(trunk)
 	}
-	base, err := r.revision(ctx, from)
+	base, err := source.revision(ctx, from)
 	if err != nil {
 		return rec, err
 	}
@@ -53,22 +53,14 @@ func (r repository) create(ctx context.Context, opts options, layout jjWorkspace
 	if err := primary.checkAvailable(rec, false); err != nil {
 		return rec, err
 	}
-	if r.meta != primary.meta {
-		if err := r.checkAvailable(rec, false); err != nil {
-			return rec, err
-		}
-	}
 	if _, err := os.Lstat(path); err == nil {
 		return rec, fmt.Errorf("workspace path %s already exists", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return rec, fmt.Errorf("inspect workspace path: %w", err)
 	}
 	gitDir := layout.gitDir
-	if r.Kind != vcs.KindJJ {
-		gitDir, err = primary.gitDir(ctx)
-		if err != nil {
-			return rec, err
-		}
+	if primary.Kind == vcs.KindGit {
+		gitDir = primary.meta
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return rec, fmt.Errorf("create workspace parent: %w", err)
@@ -76,20 +68,20 @@ func (r repository) create(ctx context.Context, opts options, layout jjWorkspace
 	if err := exclude(gitDir, relativeRoot); err != nil {
 		return rec, err
 	}
-	if r.Kind == vcs.KindJJ {
+	if primary.Kind == vcs.KindJJ {
 		args := make([]string, 0, 9)
 		args = append(args, "workspace", "add")
 		if layout.colocated {
 			args = append(args, "--colocate")
 		}
-		_, err = r.run(ctx, append(args, "--name", rec.Name, "-r", base, "--", path)...)
+		_, err = source.run(ctx, append(args, "--name", rec.Name, "-r", base, "--", path)...)
 	} else {
-		_, err = r.run(ctx, "worktree", "add", "-b", bookmark, "--", path, base)
+		_, err = source.run(ctx, "worktree", "add", "-b", bookmark, "--", path, base)
 	}
 	if err != nil {
 		return rec, err
 	}
-	if r.Kind == vcs.KindJJ {
+	if primary.Kind == vcs.KindJJ {
 		created := repository{&vcs.Repo{Root: path, Kind: vcs.KindJJ}, primary.meta}
 		err = created.configureJJ(ctx, rec.Trunk)
 	}
@@ -97,7 +89,7 @@ func (r repository) create(ctx context.Context, opts options, layout jjWorkspace
 		err = Save(primary.meta, rec)
 	}
 	if err != nil {
-		return rec, errors.Join(err, r.rollbackCreation(ctx, rec))
+		return rec, errors.Join(err, source.rollbackCreation(ctx, rec))
 	}
 	return rec, nil
 }
@@ -135,7 +127,7 @@ func (r repository) checkAvailable(rec Record, updating bool) error {
 	return nil
 }
 
-func (r repository) adopt(ctx context.Context, bookmark string) (Record, error) {
+func (r repository) adopt(ctx context.Context, primary repository, bookmark string) (Record, error) {
 	var rec Record
 	if r.own() {
 		return rec, errors.New("the primary checkout uses its existing publication rule")
@@ -147,7 +139,7 @@ func (r repository) adopt(ctx context.Context, bookmark string) (Record, error) 
 	if err != nil {
 		return rec, err
 	}
-	rec, exists, err := Load(r.meta, r.Root)
+	rec, exists, err := Load(primary.meta, r.Root)
 	if err != nil {
 		return rec, err
 	}
@@ -170,7 +162,7 @@ func (r repository) adopt(ctx context.Context, bookmark string) (Record, error) 
 	}
 	rec.Bookmark = bookmark
 	rec.Trunk = bookmark == trunk
-	if err := r.checkAvailable(rec, true); err != nil {
+	if err := primary.checkAvailable(rec, true); err != nil {
 		return rec, err
 	}
 	if r.Kind == vcs.KindJJ {
@@ -181,7 +173,7 @@ func (r repository) adopt(ctx context.Context, bookmark string) (Record, error) 
 	if err != nil {
 		return rec, err
 	}
-	return rec, Save(r.meta, rec)
+	return rec, Save(primary.meta, rec)
 }
 
 func (r repository) switchBranch(ctx context.Context, name string) error {
@@ -226,7 +218,7 @@ func (r repository) done(ctx context.Context, rec Record) error {
 	if err != nil {
 		return fmt.Errorf("inspect working-copy changes: %w", err)
 	}
-	ledgers, err := lifecycle.SessionCheckouts(r.meta, "")
+	ledgers, err := lifecycle.SessionCheckouts(target.meta, "")
 	if err != nil {
 		return fmt.Errorf("inspect workspace ledgers: %w", err)
 	}
@@ -252,15 +244,15 @@ func (r repository) done(ctx context.Context, rec Record) error {
 	if unpushed != 0 {
 		return fmt.Errorf("%s has unpushed commits (%d); publish them before removing the workspace", rec.Name, unpushed)
 	}
-	primary, err := r.primary(ctx)
-	if err != nil {
+	remover := repository{&vcs.Repo{Root: r.Root, Kind: target.Kind}, r.meta}
+	if err := remover.removeVCS(ctx, rec); err != nil {
 		return err
 	}
-	primary.Kind = target.Kind
-	if err := primary.removeVCS(ctx, rec); err != nil {
-		return err
+	var registryErr error
+	if target.meta != r.meta {
+		registryErr = Remove(r.meta, rec.Path)
 	}
-	return errors.Join(os.RemoveAll(checkout.Dir(r.meta, rec.Path)), os.RemoveAll(lifecycle.StateDir(r.meta, rec.Path)))
+	return errors.Join(registryErr, os.RemoveAll(checkout.Dir(target.meta, rec.Path)), os.RemoveAll(lifecycle.StateDir(target.meta, rec.Path)))
 }
 
 func (r repository) removeVCS(ctx context.Context, rec Record) error {

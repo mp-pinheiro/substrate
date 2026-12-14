@@ -118,6 +118,8 @@ func TestBuildStateRefusals(t *testing.T) {
 // R6/C18: the embedded .state must be the SAME rendering that gets hashed
 // (MarshalSorted), so sha256(compact .state + LF) == .fingerprint.
 func TestWriteEmbedsSelfAuditableState(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "")
+	t.Setenv("GITHUB_EVENT_PATH", "")
 	ctx := context.Background()
 	root := initGitFixture(t)
 	if err := os.MkdirAll(filepath.Join(root, ".substrate"), 0o755); err != nil {

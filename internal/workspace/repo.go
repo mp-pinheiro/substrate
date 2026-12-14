@@ -64,33 +64,61 @@ func (r repository) own() bool {
 }
 
 func (r repository) sameCheckout(ctx context.Context, root string) (repository, error) {
-	target, err := open(ctx, root)
+	target, same, err := r.openSame(ctx, root)
 	if err != nil {
 		return target, err
+	}
+	if !same {
+		return target, fmt.Errorf("%s is not a checkout of this repository", root)
+	}
+	return target, target.requireJJOnPath()
+}
+
+func (r repository) openSame(ctx context.Context, root string) (repository, bool, error) {
+	target, err := open(ctx, root)
+	if err != nil {
+		return target, false, err
 	}
 	sameRepository := target.meta == r.meta
 	if target.Root == root && target.Kind == vcs.KindJJ && r.Kind == vcs.KindJJ {
 		store, err := vcs.JJMetadataDir(r.Root)
 		if err != nil {
-			return target, fmt.Errorf("resolve the jj store of %s: %w", r.Root, err)
+			return target, false, fmt.Errorf("resolve the jj store of %s: %w", r.Root, err)
 		}
 		targetStore, err := vcs.JJMetadataDir(target.Root)
 		if err != nil {
-			return target, fmt.Errorf("resolve the jj store of %s: %w", target.Root, err)
+			return target, false, fmt.Errorf("resolve the jj store of %s: %w", target.Root, err)
 		}
 		sameRepository = store == targetStore || checkout.Canonical(store) == checkout.Canonical(targetStore)
 	}
-	if !sameRepository || target.Root != root {
-		return target, fmt.Errorf("%s is not a checkout of this repository", root)
-	}
-	return target, target.requireJJOnPath()
+	return target, sameRepository && target.Root == root, nil
 }
 
 func (r repository) primary(ctx context.Context) (repository, error) {
 	if r.own() {
 		return r, nil
 	}
-	return r.sameCheckout(ctx, filepath.Dir(r.meta))
+	parent := filepath.Dir(r.meta)
+	if !hasCheckoutMarker(parent) {
+		return r, nil
+	}
+	target, same, err := r.openSame(ctx, parent)
+	if err != nil {
+		return target, err
+	}
+	if !same {
+		return r, nil
+	}
+	return target, target.requireJJOnPath()
+}
+
+func hasCheckoutMarker(dir string) bool {
+	for _, marker := range [...]string{".jj", ".git"} {
+		if _, err := os.Lstat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (r repository) run(ctx context.Context, args ...string) (string, error) {
@@ -165,8 +193,8 @@ func (r repository) tip(ctx context.Context) (string, error) {
 	return r.revision(ctx, "HEAD")
 }
 
-func (r repository) recorded() (Record, error) {
-	rec, exists, err := Load(r.meta, r.Root)
+func (r repository) recorded(registryMeta string) (Record, error) {
+	rec, exists, err := Load(registryMeta, r.Root)
 	if err != nil {
 		return rec, err
 	}
@@ -191,7 +219,14 @@ func PublicationBookmark(ctx context.Context, repo *vcs.Repo, meta string) (stri
 	if r.own() {
 		return "", nil
 	}
-	rec, err := r.recorded()
+	primary, err := r.primary(ctx)
+	if err != nil {
+		return "", err
+	}
+	if _, err := openWorkspaceRegistry(primary); err != nil {
+		return "", err
+	}
+	rec, err := r.recorded(primary.meta)
 	if err != nil {
 		return "", err
 	}
@@ -252,9 +287,6 @@ func hasJJMarker(root string) bool {
 
 func (r repository) prepareJJWorkspace(ctx context.Context) (jjWorkspaceLayout, error) {
 	var layout jjWorkspaceLayout
-	if err := r.requireJJOnPath(); err != nil {
-		return layout, err
-	}
 	if r.Kind != vcs.KindJJ {
 		return layout, nil
 	}
@@ -266,8 +298,7 @@ func (r repository) prepareJJWorkspace(ctx context.Context) (jjWorkspaceLayout, 
 		return layout, err
 	}
 	layout.gitDir = checkout.Canonical(gitDir)
-	layout.colocated = layout.gitDir == r.meta ||
-		layout.gitDir == checkout.Canonical(filepath.Join(filepath.Dir(r.meta), ".git"))
+	layout.colocated = layout.gitDir == r.meta
 	if layout.colocated {
 		err = requireWorkspaceVersion(ctx, "colocated jj workspaces", "git", "git version ", [3]int{2, 42, 0})
 	}

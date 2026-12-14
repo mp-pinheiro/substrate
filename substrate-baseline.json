@@ -574,7 +574,7 @@
   "comments:test/workspace-test.sh": 0,
   "comments:test/write-refusal-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 0.8836356597091746,
+  "dup_pct": 0.8834143509295204,
   "oversized_files": 0
 },
   "direction": {
