@@ -1,52 +1,70 @@
-# Upgrading a repository to Substrate 1.0
+# Upgrading to Substrate 1.x
 
-Installing the 1.0 CLI or user harness leaves repositories vendored at 0.4.x on their existing rules. Keep the 0.4.7 CLI and its `substrate-engine` together in a separate directory until the upgrade is verified. A published 0.4.x kit needs its matching engine on `PATH` or in the engine cache; the first download needs access to the GitHub release.
+This page covers previewing and applying a 1.x kit in a consumer repository and returning to the previous release. Installing a new CLI or user-level runtime alone does not change the repository's rules. Check `.substrate/vendor.json` for the active kit.
 
-Run `substrate update` from the consumer root with the 1.0 CLI. The preview lists affected plan items, newly flagged comments and prose, skip and focus markers per file, and tracked verifier paths that will require approval. It uses the candidate's profiles, including the repository's `substrate-profiles/`, and does not run plan commands or change the repository.
+## Preview the upgrade
 
-- **Audit.** An oracle that exits 3 fails a checked item or a committed plan. For a forge query, put `remote: ` immediately after ` :: ` and return 69 only when remote evidence is unavailable. A reachable forge returning contrary evidence must still fail. A 69 on an unmarked item also fails. The preview finds literal `exit 3` or `return 3` in plan commands; review scripts called by an oracle for the same convention.
-- **Shell writes.** The hooks evaluate compound commands and check the resulting tree for governed edits or deletions. Restoring governed files with Git, editing them in place or writing through a pipeline can now block or ask. Use `substrate update` for `.substrate/`, the baseline transaction for ratchet changes, and the approved edit flow for policy. Reading these paths remains allowed. For generated files, edit the source and run the contract's exact `regen` command from the repository root. The post-tool scan reports changes and deletions outside that contract's declared outputs when they belong to another contract.
-- **Path rules.** An entry in `protected_paths` or `ask_paths` must be a string glob or an object with a `match` glob and optional `except` list. Replace legacy objects without `match` before applying. For example, `{"match":".env*","except":[".env.example"]}` leaves the root template editable; add the corresponding `**/` rule for nested templates. Each exception applies only to its own entry. Built-in blocks and contract outputs still take precedence.
-- **Comment exemptions.** A different rule's `gate:allow-*` marker no longer exempts prose on the same line from the comment classifier. A standalone marker still passes. Remove narration and keep `gate:allow-comment` only where removing it would introduce a finding. `substrate report` lists unused markers it can evaluate. The kit cannot decide whether a repo-local check used its own marker.
-- **Verifier edits.** Edits to `.github/workflows/`, `.forgejo/workflows/` and test-runner configuration declared by active profiles ask for permission in Claude Code and omp. An omp session without a UI blocks the edit, and so does Claude Code in `bypassPermissions` or `dontAsk` mode, which also blocks the other edits that ask, such as `CLAUDE.md`, `AGENTS.md` and `substrate.json`. Use an interactive session to review it or edit it yourself. A managed workflow has the same approval rule; edit its source when the installer generates it. Mixed manifests such as `package.json` and `pyproject.toml` do not ask merely because they can contain test configuration.
-- **Test selection.** Each additional skip, xfail or focus marker above a test file's baseline fails the gate with a line number. Remove accidental skips and focused tests. A deliberate, reviewed exception uses `gate:allow-skip` in a comment on the same line. Review the preview counts before adopting existing debt.
-- **Comments and prose.** A repository upgraded without `comment.policy` keeps `intent`. The six existing comment rules still block, and six new rules report as advisory in `substrate comments`, the report and the preview. A blocking finding in new or edited text now fails even when the file's count stays flat. That holds at the edit, in the post-tool scan, at the checkpoint, in the Git pre-commit hook and in CI for pushes and pull requests, and a merge that brings a side branch's finding into the default branch fails too. Deleting lines from grandfathered comments passes. When a code edit makes unchanged comment text match a rule, the next checkpoint records the new count, provided the comparison base was within its ceilings, while CI and the Git pre-commit hook fail until it is recorded. New markers in agent edits ask for approval, including markers for repo-local rules, and so does an agent edit that adds a recognized generated-file header; a new `gate:allow-skip` does not ask. The prose packs judge governed Markdown and commit messages, including the message of the commit that installs the 1.x kit. The first read of a file with grandfathered findings tells the agent that they are recorded debt. Commit `comment.policy: "directives"` to refuse authored comments other than machine directives in later changes; `substrate init` seeds that setting in new repositories. Run `substrate baseline` before committing that switch, so the baseline records the counts the new policy reports for unchanged comments. If the switch lands without its recorded counts, review the increase and run `substrate baseline --accept-regression --reason <text>`. The kit's `deslop` skill removes slop that a branch added. [Comment and prose policy](contracts.md#comment-and-prose-policy) lists the rules, packs and comparison bases.
-- **Dependency locks.** Commit the matching workspace lockfile when adding a direct Python or JavaScript dependency. The checks run offline.
-- **Commit authors.** Repositories that set `codeowners_authors: true` need literal email owners in CODEOWNERS. Check the author stored on your jj working copy or the identity reported by `git var GIT_AUTHOR_IDENT` before checkpointing. Without the setting, commit authors remain unrestricted.
-- **Workspaces and worktrees.** Agent sessions follow the checkout they edit, so a checkpoint commits in the jj workspace or git worktree that holds the work, and the stop check covers every checkout the session wrote. A secondary checkout publishes only to its recorded bookmark, so run `substrate workspace bookmark <bookmark>` inside a workspace or worktree created before the upgrade, and create new ones with `substrate workspace new <name>`. Workspaces in a jj repository need jj 0.47.1 or later, and a colocated repository also needs Git 2.42 or later. Gate receipts of secondary checkouts move to per-checkout files, so the first push from each one reruns the gate. A checkpoint that finds another checkout's checkpoint running waits for it. While a session holds work in one checkout, the guard refuses jj history edits aimed at another.
-- **Baseline merges.** When both the trunk and the branch changed `substrate-baseline.json`, the git merge driver the upgrade installs resolves the file to the trunk's version during `git rebase` and `git merge`, so a ceiling the branch raised fails until an approved `--accept-regression` with a reason. jj merges edits to different lines of the file itself and conflicts only on overlapping edits; run `substrate baseline resolve` after a rebase leaves the file conflicted, or use `substrate workspace sync`. A baseline change made only on the branch merges like any other file.
-- **Commit forms.** The commit guard now catches commits behind jj and git global options, jj's default aliases such as `jj ci` and `jj desc`, configured jj and git aliases, `jj split` and `jj metaedit`. An agent that committed through one of these forms now gets the checkpoint instruction instead.
-- **Multi-file edits in omp.** Every target of an omp multi-file edit or apply-patch edit goes through the path guard, so a governed file inside a multi-file edit asks or blocks exactly as a single-file edit of it would.
-- **Documentation.** To opt into `docs`, first classify the tracked Markdown and inspect the advisory coverage. Remove broad Markdown exclusions only after inventory is clean. The [profile contract](contracts.md#documentation-profile) describes the link dialect and explicit example verifiers.
-- **Review and recovery.** Governance-file asks show added HTML comments and invisible code points. Checkpoints summarize the committed patch and new files outside configured `source_roots`. A failing session checkpoint supplies a red receipt for `substrate blocked` or omp's `substrate_blocked` when a human decision is needed. Recording a block leaves edits uncommitted.
-- **Advisory evidence.** `substrate audit` compares newly checked local oracles against the parent revision. `substrate report` adds complexity changes and near-miss duplicates. These reports leave gate decisions unchanged.
+1. Keep the previous release's `substrate` and `substrate-engine` together in a separate directory. A published old kit needs a matching engine on `PATH` or in the engine cache. If it is not cached, download and verify the matching release while you still have access.
+2. Run `substrate update` at the consumer root with the candidate CLI. It compares plan commands, comment and prose findings, test selection markers and verifier files without running the plan commands or applying changes. It includes repo-local profiles.
+3. Review the preview and fix inputs that would fail the new gate. In particular, check the following before accepting any new baseline:
 
-Apply the upgrade with `substrate update --apply --repo-only --checkpoint`. A repository with existing test markers to grandfather can use `substrate update --apply --repo-only --checkpoint --accept-baseline` after reviewing the counts. A previously reviewed test-marker ceiling still applies, and the upgrade checkpoint records the comment and prose findings that the 1.x rules newly report on unchanged text. Then run `substrate bootstrap --repo-only --checkpoint`, which adds the 1.x scaffold that `update` leaves alone, such as the Claude `WorktreeCreate` and `WorktreeRemove` hooks behind `claude --worktree`. Both checkpoints are local. Run the gate and review the commits before pushing. Omit `--repo-only` when you also intend to install the user-level harness shared with other repositories.
+| Area | What to review |
+| --- | --- |
+| Plan checks | A checked item that exits `3` now fails. Mark a network-dependent check with `remote: ` after ` :: ` and return `69` only when remote evidence is unavailable. Contrary evidence must fail. Inspect scripts called by the plan as well as the literal commands. |
+| Protected paths and generated files | Replace path exception objects without `match`. An optional `except` list narrows only that entry. Edit the source for a contract output, then run the exact `regen` configured in `substrate.json` from the repository root. |
+| Tests and CI | Remove accidental skips or focus markers. A reviewed test exception uses a line-scoped `gate:allow-skip`. Edits to governed CI and test configuration require approval in an agent session; use the source for any generated workflow. |
+| Comments and prose | An upgraded repository without `comment.policy` keeps `intent`. New blocking findings fail even if the file's count is unchanged. Review new findings with `substrate comments`. A marker belonging to another rule does not exempt prose beside it. Set `comment.policy` to `directives` only with approval and run `substrate baseline` before committing that switch so unchanged comments are counted under the new policy. |
+| Docs profile | Classify tracked Markdown before removing broad `unscanned` entries. The [documentation profile contract](contracts.md#documentation-profile) covers link and example checks. |
+| Dependencies and authors | Commit the matching workspace lockfile when changing direct Python or JavaScript dependencies. If `codeowners_authors` is enabled, make sure CODEOWNERS lists the author's literal email. Use `git var GIT_AUTHOR_IDENT` for Git or inspect the jj working-copy author. |
+| Workspaces | Check the current jj and Git requirements in `internal/workspace/repo.go`. In each existing secondary checkout, run `substrate workspace bookmark <bookmark>` before publishing from it. Workspaces have separate receipts, so their first push after the upgrade reruns the gate. |
+
+An agent session without a UI or unable to prompt for permission refuses edits that require approval. Use an interactive session or make the approved edit yourself.
+
+If `directives` already landed without recording its counts, run `substrate gate` and review the affected metric keys. After approval, set `metrics` to the exact comma-separated keys and `reason` to the approved explanation, then run `substrate baseline --accept-regression="$metrics" --reason "$reason"`. Review the baseline diff before committing it.
+
+## Resolve baseline conflicts
+
+For a conflict after a jj rebase, run `substrate baseline resolve` or `substrate workspace sync`. In a Git rebase, the merge driver keeps the baseline from the side being rebased onto. In a Git merge, it keeps the side that matches trunk's baseline. If neither side matches, the conflict is left for review.
+
+Use `substrate baseline resolve --onto <rev>` during a Git merge when the approved baseline from that revision matches one of the sides. If neither side matches, review the two versions before continuing the merge. Do not merge in higher ceilings by hand; use the [baseline procedure](../guides/working-with-the-gate.md#change-a-baseline) for an approved increase.
+
+## Apply and verify
+
+1. Run `substrate update --apply --repo-only --checkpoint`. Add `--accept-baseline` only after reviewing existing test-marker debt that needs a first ceiling; this option cannot raise an existing reviewed limit.
+2. Run `substrate bootstrap --repo-only --checkpoint` to apply the scaffold changes that update leaves alone, including repository workspace hooks. Omit `--repo-only` only if you also want the shared user-level runtime changed.
+3. Run `substrate gate` and review the local commits before publishing. If a checkpoint rejects a new ceiling, review the specific metric and follow the [baseline procedure](../guides/working-with-the-gate.md#change-a-baseline). Do not edit the receipt, baseline or `.substrate/` by hand.
 
 ## Rollback to 0.4.7
 
-Start in the consumer root with a clean vendored kit. Set `old` to the directory containing the checksum-verified `substrate` and `substrate-engine` from the [0.4.7 release](https://github.com/mp-pinheiro/substrate/releases/tag/v0.4.7). Run:
+1. Start at the consumer root with no pending changes under `.substrate/`. Set `old` to the directory holding the checksum-verified CLI and engine from the [rollback release](https://github.com/mp-pinheiro/substrate/releases/tag/v0.4.7). Keep the previous CLI first on `PATH` for the rollback.
 
-```bash
-PATH="$old:$PATH" SUBSTRATE_NO_USER_HARNESS=1 "$old/substrate" update --apply --force --repo-only
-```
+   ```sh
+   PATH="$old:$PATH" SUBSTRATE_NO_USER_HARNESS=1 "$old/substrate" update --apply --force --repo-only
+   ```
 
-`--force` permits the downgrade. The environment variable keeps the released 0.4.7 wrapper from installing the user harness despite `--repo-only`. The command restores the 0.4.7 kit and leaves other working changes in place. Check `.substrate/VERSION`, run the 0.4.7 gate and review the rollback diff. If the upgrade checkpoint also changed `substrate-baseline.json`, review that change separately; downgrading the kit does not roll back later source edits or baseline decisions. A 1.0 harness can remain installed with the 0.4.7 kit.
+2. Remove the workspace and read-note hook registrations that the old installer leaves behind. This updates only the named hook commands in the consumer's `.claude/settings.json` and preserves other hooks. The legacy engine cannot run those commands.
 
-The 0.4.7 installer leaves three 1.x additions in place. `.claude/settings.json` keeps the `WorktreeCreate` and `WorktreeRemove` groups whose command starts with `substrate-engine workspace`, which would make `claude --worktree` call a command that 0.4.7 lacks, and the `PostToolUse` group that runs `substrate-engine hook read-note` after every `Read`, which would report an error on each file read. Local Git config keeps the `substrate-baseline` merge driver. Remove all three in the consumer root after the rollback:
+   ```sh
+   settings=.claude/settings.json
+   if [ -f "$settings" ] && tmp=$(mktemp "$settings.XXXXXX"); then
+       if jq '.hooks |= with_entries(.value as $before | .value |= map(. as $group | .hooks |= map(select((.command // "") as $c | ($c | startswith("substrate-engine workspace ")) or $c == "substrate-engine hook read-note" | not)) | select(.hooks != [] or $group.hooks == [])) | select(.value != [] or $before == []))' "$settings" > "$tmp"; then
+           mv "$tmp" "$settings"
+       else
+           rm -f "$tmp"
+       fi
+   fi
+   ```
 
-```bash
-settings=.claude/settings.json
-if tmp=$(mktemp "$settings.XXXXXX"); then
-    if jq '.hooks |= with_entries(.value as $before | .value |= map(. as $group | .hooks |= map(select((.command // "") as $c | ($c | startswith("substrate-engine workspace ")) or $c == "substrate-engine hook read-note" | not)) | select(.hooks != [] or $group.hooks == [])) | select(.value != [] or $before == []))' "$settings" > "$tmp"; then mv "$tmp" "$settings"; else rm -f "$tmp"; fi
-fi
-git config --local --unset-all merge.substrate-baseline.driver
-attributes="$(git rev-parse --git-common-dir)/info/attributes"
-if tmp=$(mktemp "$attributes.XXXXXX"); then
-    rc=0
-    grep -Fvx 'substrate-baseline.json merge=substrate-baseline' "$attributes" > "$tmp" || rc=$?
-    case $rc in 0|1) mv "$tmp" "$attributes" ;; *) rm -f "$tmp" ;; esac
-fi
-```
+3. Remove the newer baseline merge driver and its repository-local attribute entry. Leave the other attributes in place. The temporary file is only installed if the filter read succeeded.
 
-Each file is rewritten through a temporary file beside it and replaced only when its filter succeeds, so a read error leaves the original in place. Every other hook command and attribute rule is kept, and a hook group or event is dropped only when the cleanup emptied it.
+   ```sh
+   git config --local --unset-all merge.substrate-baseline.driver
+   attributes="$(git rev-parse --git-common-dir)/info/attributes"
+   if [ -f "$attributes" ] && tmp=$(mktemp "$attributes.XXXXXX"); then
+       rc=0
+       grep -Fvx 'substrate-baseline.json merge=substrate-baseline' "$attributes" > "$tmp" || rc=$?
+       case $rc in 0|1) mv "$tmp" "$attributes" ;; *) rm -f "$tmp" ;; esac
+   fi
+   ```
+
+4. Inspect `.substrate/VERSION`, run `PATH="$old:$PATH" "$old/substrate" gate` and review the rollback diff. The downgrade does not revert later source edits or baseline decisions. Review any baseline change separately. The 1.x user-level runtime can stay installed alongside a consumer pinned to the older kit.

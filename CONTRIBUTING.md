@@ -1,50 +1,39 @@
 # Contributing
 
-Contributions are welcome through GitHub issues and pull requests. Report vulnerabilities through the private process in [`SECURITY.md`](SECURITY.md), not a public issue.
-Participation in project spaces is governed by the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+This page covers working on the Substrate kit itself. Use GitHub issues and pull requests for contributions, and follow the [code of conduct](CODE_OF_CONDUCT.md). Send vulnerability reports through the [private process](SECURITY.md).
 
-## Set up the kit
+## Prepare a checkout
 
-Substrate currently targets Linux. Install the tools reported by `bin/substrate doctor`, then run:
+1. Install Go, `just` and `jq` before building the kit on Linux. Clone into a directory separate from any kit or engine you use in another repository. Use the Forgejo URL when you have access or `https://github.com/mp-pinheiro/substrate.git` as a clone source. The push mirror owns GitHub's `main`.
 
-```sh
-git clone https://github.com/mp-pinheiro/substrate.git
-cd substrate
-bin/substrate bootstrap
-just gate
-```
+   ```sh
+   git clone https://forgejo.yfrit.com/fairfruit/substrate.git
+   cd substrate
+   just engine
+   SUBSTRATE_ENGINE_BIN="$PWD/build/dev/substrate-engine" bin/substrate doctor
+   ```
 
-The canonical remote is `https://forgejo.yfrit.com/mpp/substrate`; this GitHub repository is a
-read-only mirror of `main`.
+2. Install the tools reported by `doctor`. The active profile list is in `substrate.json`, the Go requirement is in `go.mod` and CI's install commands are in `.github/workflows/substrate-gate.yml`.
+3. Change canonical files under `core/`, `profiles/`, `agents/` or `skills/` as appropriate. Do not hand-edit managed copies. Commit workflow edits before resynchronizing even if the workflow is repo-owned; checkpoint mode rejects dirty scaffold inputs.
+4. Rebuild and re-vendor after changing canonical kit assets. The worktree option tells Substrate to use this checkout instead of a published pin. Run the gate on the result. `test/vendor-drift-test.sh` checks the vendored copy against the kit, including the generated jj workflow document.
 
-## Make a change
+   ```sh
+   just engine
+   SUBSTRATE_ENGINE_BIN="$PWD/build/dev/substrate-engine" bin/substrate bootstrap --from-worktree --repo-only
+   just gate
+   ```
 
-- Keep each change focused on one problem.
-- Edit canonical files under `core/`, `profiles/`, `agents/`, or `skills/`. Do not hand-edit their managed copies under `.substrate/`, `.claude/`, or `.omp/`.
-- Run `bin/substrate bootstrap` after changing canonical managed assets. Without `--checkpoint`,
-  a dirty `.github/workflows/*.yml` edit that is not itself template-managed is silently dropped
-  from the working tree during that run — commit workflow edits first, or pass `--checkpoint`.
-- Add a profile only when it has a failing fixture and an oracle that proves the profile's own check rejects it. See [`guides/extending-the-framework.md`](guides/extending-the-framework.md).
-- Do not weaken a gate, exclusion, protected path, or baseline to hide a finding. Every accepted regression carries a mandatory reason committed to `substrate-baseline.json` and reviewed in the pull request diff.
+## Verify a change
 
-## Verify the change
+1. Run `just gate`. Run the test for the changed behavior, for example `just battery --only receipt-test,maintenance-test` for receipt or maintenance changes, or `test/matrix.sh go` for the Go profile. `just battery --list` prints the suite names. The runner uses a candidate engine and substitutes Gitleaks in suites that do not test secret scanning. Use `just cli` to build a candidate CLI beside the candidate engine.
+2. Give a new check a negative fixture that it must reject. See [extending the gate](guides/extending-the-framework.md). A gate rule, exclusion or protected path change needs review. Do not lower a rule to hide a finding.
+3. Report the checks you ran and their results in the pull request. CI runs the gate, Go tests and maintenance checks on `main` pushes and pull requests. The scheduled or manually dispatched gate also runs the profile matrix and plan audit.
 
-Always run the gate:
+## Cut a release
 
-```sh
-just gate
-```
+1. Use a clean checkout on canonical `main`. Keep candidate binaries out of the `PATH` other repositories use. Run `just rehearse` for the next major transition; the script gates a scratch release and exercises a consumer upgrade and rollback without publishing.
+2. Review `VERSION` and choose the bump. Run `just bump patch`, `just bump minor` or `just bump major`. The command changes `VERSION`, repins the engine, re-vendors the kit, creates a local release commit and attempts a guarded push to `main`. Add `--accept-baseline` to the initial major bump only after reviewing the new verifier baseline; it cannot raise an existing reviewed ceiling.
+3. If pushing fails after the commit, fix the failing guard or access problem and publish the existing release commit. Running another bump would create a different release.
+4. Check `.github/workflows/substrate-release.yml` for the release run. A `VERSION` push to `main` starts stable publication only for a green revision. The workflow uses the forge-provided `GITHUB_TOKEN` and the configured `GH_APP_ID` and `GH_APP_PRIVATE_KEY` Actions secrets to publish on Forgejo and to the GitHub mirror.
 
-Run the relevant end-to-end path as well:
-
-```sh
-just battery                  # every suite, concurrent (~85s)
-just battery --only <suite>   # just the suites covering your change
-bin/substrate selftest        # gate and escape-hatch changes
-test/matrix.sh <profile>      # one profile
-test/matrix.sh                # changes shared by every profile
-```
-
-Match the proof to the change: docs-only needs `just gate`; a single file needs the suites that cover it; the full battery belongs on the landing commit. `bin/substrate audit` takes ~32 minutes and is for landing a plan, not routine verification.
-
-Include the commands and results in the pull request. CI repeats the gate, every profile matrix, the hostile-home oracle, and the tracked plan audit.
+The release job also cuts nightlies on its configured schedule or on manual dispatch. The scheduled job skips a tree that has not changed since the last applicable nightly. `VERSION` and `core/release-identity.sh` define the tag naming. The archives and `SHA256SUMS` are published together.

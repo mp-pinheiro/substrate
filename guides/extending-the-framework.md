@@ -1,74 +1,25 @@
-# Extending the Framework
+# Extending the gate
 
-How to add checks and hooks without weakening the system, and how the kit lands in new repos. These design rules were each bought with a real failure — treat them as load-bearing. Canonical statement: [`docs/contracts.md`](../docs/contracts.md#design-rules-inherited-from-the-dotfiles-prototype-each-bought-with-a-failure).
+This guide explains where checks and policies belong and how to prove a new check can fail. See the [check contract](../docs/contracts.md#check-contract-checksdnn-namesh) for the script interface.
 
-## Design rules
+| Applies to | Source directory |
+| --- | --- |
+| Every repo | The kit's `core/checks.d` directory. |
+| Repositories using one profile | The profile's `checks.d` directory. |
+| One repo | Its root `checks.d` directory. Bootstrap vendors its checks. |
 
-1. **Fail closed.** A detector that breaks or is unavailable must fail the gate locally and in CI. Exit `1` = findings, `>=2` = infrastructure failure; the runner fails the gate with `cannot pass blind`. Never discard detector errors or condition enforcement on `CI`.
-2. **Block-and-report, never silently mutate.** Hooks reject with the offending lines and the fix; they do not rewrite the agent's output. The rejection message is a prompt — write it so the reader knows exactly what to do instead.
-3. **Ratchet, don't absolutize.** Brownfield debt gets grandfathered in `substrate-baseline.json`; only regressions fail. The writer refuses on a red gate; loosening requires `--accept-regression` and a recorded reason committed to the baseline diff. `ratchet.never_accept` forbids accepting specific metrics. File size follows the same rule: `budgets.max_file_lines` is a target whose breach count (`oversized_files`) is ratcheted, and regression lines show target headroom.
-4. **Escape hatches are line-scoped and visible in diffs** (`gate:allow-*` markers, the `unscanned` ledger). Never add a config-wide off switch.
-5. **Negative tests are mandatory.** A check ships with its oracle: `check_fixtures` pairs a bad file with the check that must reject it; `test/matrix.sh` proves the pairing in a scratch repo; `substrate selftest` proves slop injection, broken-tool, and corrupt-baseline all go red. A gate verified only on the green path is decoration.
-6. **Both harnesses, always.** Any write-time policy lands in `core/hooks/*.sh` (Claude Code, via `core/claude-hooks.json`) AND `core/omp/substrate-quality.ts` (omp). One without the other is a hole.
-7. **Determinism.** No user-global tool config may influence verdicts — pin configs explicitly. The gate engine is a single Go binary; external linters, `jj`/`git`, and user `checks.d` scripts stay subprocesses; no sed/awk in `checks.d`.
+## Add a check
 
-## Adding a check
+1. Use a check from the target directory as a starting point. Load `core/gate-lib.sh` through the installed `SUBSTRATE_DIR` and select files through the inventory rather than walking the tree. An excluded or unclaimed file must not become a scan target through a second file selection path.
+2. Require the detector and pass the configuration it needs. Use Bash, jq and coreutils for shell checks. A tool failure must fail the gate in CI and on a workstation. Do not drop its error or depend on user-global configuration.
+3. Print findings with the offending file, line when known and action to take. Exit `0` for a pass, `1` for findings and `2` or higher if the check could not run. Use `metric` for a measurement where lower is better and `metric_hi` when higher is better.
+4. Pair the check with a negative test. For a profile, add the case to `check_fixtures` and run its matrix cell. For a core check, add it to the relevant selftest or integration suite. A passing happy path does not show that a check rejects a bad input.
+5. Synchronize a consumer with `substrate bootstrap --checkpoint` and run `substrate gate`. Review existing debt before accepting a baseline. Never edit the installed copy in `.substrate/` to test the change.
 
-Where it lives decides who gets it:
+## Change a write policy
 
-- `core/checks.d/NN-name.sh` (05–59) — every repo.
-- `profiles/<name>/checks.d/NN-name.sh` (60–79) — repos with the profile ([adding-a-profile.md](adding-a-profile.md)).
-- `<repo>/checks.d/NN-name.sh` (80–99) — one repo; vendored by `substrate bootstrap`.
+Edit the common policy at its source under `internal/policy/` and update the kit's hook wiring for both supported agent runtimes. Reject a disallowed edit with a message that names the path and the next step. Protect symlink targets and governed paths instead of rewriting someone's work automatically. Keep exceptions narrow enough to review in a diff. Check the corresponding policy test and a consumer path before publishing the kit.
 
-Skeleton — copy an existing check's shape:
+## Script pitfalls
 
-```sh
-#!/usr/bin/env bash
-set -uo pipefail
-# shellcheck source=../gate-lib.sh
-source "$SUBSTRATE_DIR/gate-lib.sh"
-
-require_bin mytool "install: https://..."
-out=$(mytool --pinned-config "$SUBSTRATE_DIR/profiles/x/templates/cfg" ...) || die_infra "mytool failed — the gate cannot pass blind"
-[ -z "$findings" ] || { printf '%s\n' "$findings"; exit 1; }
-metric myratchet "$value"
-exit 0
-```
-
-Ratcheted measurements: `metric <name> <value>` (lower is better). The runner compares against the baseline — regression fails, improvement prints a lock-in hint. Per-file ratchets are namespaced metrics: `metric "comments:src/x.go" 2`.
-
-Then: pair a fixture (`check_fixtures` for profiles; a selftest/matrix assertion for core), run the negative battery, re-baseline on a green run.
-
-## Adding a write-time policy
-
-Path protection: a `case` arm in `core/hooks/protect-paths.sh` and its mirror entry in `core/omp/substrate-quality.ts`. Both match the resolved realpath; symlink writes are blocked outright — that rule exists because a write through a symlinked doc destroyed its target once. Smoke it by piping hook JSON manually:
-
-```sh
-echo '{"tool_input":{"file_path":"substrate-baseline.json"}}' | .substrate/hooks/protect-paths.sh; echo $?
-```
-
-Kit changes reach consumer repos through `substrate bootstrap`. Never edit `.substrate/` directly. In the kit repository, `test/vendor-drift-test.sh` reports a vendored file that differs from `core/`.
-
-## Bootstrapping a repo
-
-```sh
-substrate bootstrap --profile a,b
-```
-
-The first run vendors the engine, seeds `substrate.json`, copies absent templates, installs managed CI workflows, wires both harnesses, synchronizes kit-owned agents and skills, and installs the gate recipes. Later runs read the profile list from `substrate.json` and synchronize Substrate-owned files with `substrate bootstrap`; same-name repo-owned agents and skills remain untouched.
-
-1. `substrate doctor` — toolchain.
-2. `.substrate/gate.sh` — first run: findings + pending baseline.
-3. Get green on **mechanics** first, then `--update-baseline` once to grandfather real debt. Never initialize from a red-for-infrastructure run.
-4. Positive control: add a slop comment, rerun, MUST go red; revert.
-5. `substrate selftest`.
-
-Repo-specific design work: the contract check (schema/codegen drift), boundaries (import-linter / dependency-cruiser / depguard), and which debts to ratchet vs fix.
-
-## Gotchas ledger (paid for, do not rediscover)
-
-- jaq (`jq` on some machines): `jq -s` across two files can yield `null` for the second — merge with single-input `--argjson` instead.
-- Bash `${var:-{}}` appends a literal `}` when `var` is set. Never inline `{}` defaults for JSON; normalize in a separate statement.
-- `set -o pipefail` + `| head -N` sends SIGPIPE to the producer — cap inside jq (`.[0:10]`), not with a pipe.
-- zsh has no tree-sitter grammar: `line` mode is the only sanctioned AST fallback.
-- ast-grep via `bunx` prints deprecation noise on the `sg` alias; prefer the `ast-grep` binary (CI installs it globally).
+Use explicit inputs for jq. Where `jq` is a jaq substitute, a separate `--argjson` value avoids the missing input seen with `jq -s`. Normalize a JSON object default in a separate Bash assignment rather than putting literal `{}` inside parameter expansion. With `pipefail`, cap output in the producer rather than piping it into `head`. Use the profile's configured `line` mode for zsh sources.

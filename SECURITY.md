@@ -1,21 +1,7 @@
 # Security policy
 
-## Supported versions
+Security fixes are made on `main`. Include the affected release or commit in your report.
 
-Security fixes are made on the default branch. Until tagged releases exist, only the current `main` branch is supported.
-
-## Report a vulnerability
-
-Do not open a public issue or pull request. Use GitHub's [private vulnerability reporting form](https://github.com/mp-pinheiro/substrate/security/advisories/new).
-
-Include:
-
-- the affected commit or version;
-- the affected command, hook, workflow, or profile;
-- the impact and required attacker access;
-- minimal reproduction steps; and
-- any known mitigation.
-
-Remove credentials, personal data, and unrelated repository content from the report. If a real credential was exposed, revoke or rotate it before reporting it.
-
-The maintainer will coordinate validation, remediation, and disclosure through the advisory. Please allow time for a fix before publishing details.
+1. Use the [private vulnerability reporting form](https://github.com/mp-pinheiro/substrate/security/advisories/new). Do not open a public issue or pull request.
+2. Name the affected command, hook, workflow or profile. Describe the impact, the access required, how to reproduce the issue and any known mitigation. Remove credentials, personal data and unrelated repository content. Revoke or rotate any exposed credential before reporting it.
+3. Keep the details private while the maintainer verifies the report, prepares a fix and coordinates disclosure through the advisory.
