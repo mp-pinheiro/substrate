@@ -14,8 +14,15 @@ if [ ! -f "$REPO_ROOT/.golangci.yml" ]; then
     exit 0
 fi
 require_bin golangci-lint "profile toolchain — see profiles/go/profile.json"
+config_json=$(cfg_check_json)
+timeout=3m
+if [ -n "$config_json" ]; then
+    timeout=$(jq -r '.timeout // "3m"' <<< "$config_json")
+fi
+[[ "$timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]] \
+    || die_infra "76-golangci.sh timeout must be a positive duration in s, m or h such as 10m: $timeout"
 
-out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --timeout 3m --config "$REPO_ROOT/.golangci.yml" 2>&1)
+out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --timeout "$timeout" --config "$REPO_ROOT/.golangci.yml" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0
