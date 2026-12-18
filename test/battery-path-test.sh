@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+if [ -n "${BATTERY_PATH_FAIL:-}" ]; then
+    for i in $(seq 1 60); do printf 'battery-path-test line %d\n' "$i"; done
+    exit 1
+fi
 if [ -n "${BATTERY_PATH_PROBE:-}" ]; then
     [[ $(type -P substrate-engine) -ef ${SUBSTRATE_ENGINE_BIN:?} ]] || exit 1
     { command -v substrate-engine || echo; command -v battery-path-tool || echo; } > "$BATTERY_PATH_PROBE"
@@ -26,5 +30,14 @@ mapfile -t resolved < "$T/resolved"
     || fail "suites resolved the installed engine ahead of the test candidate"
 [ "${resolved[1]:-}" = "$T/ahead/battery-path-tool" ] \
     || fail "suites resolved a tool to '${resolved[1]:-}', behind the gitleaks directory that follows it on PATH"
+
+BATTERY_PATH_FAIL=1 bash test/run.sh --only battery-path-test > "$T/fail.out" 2>&1 \
+    && fail "a failing suite passed the battery: $(cat "$T/fail.out")"
+grep -Fxq 'failed suites: battery-path-test' "$T/fail.out" || fail "failing suite names missing: $(cat "$T/fail.out")"
+grep -Fxq 'battery-path-test line 25' "$T/fail.out" && grep -Fxq 'battery-path-test line 36' "$T/fail.out" \
+    && grep -Fxq '... 10 lines omitted ...' "$T/fail.out" || fail "failing suite head and tail missing: $(cat "$T/fail.out")"
+grep -Fxq 'battery-path-test line 26' "$T/fail.out" && fail "failing suite output was not bounded: $(cat "$T/fail.out")"
+[ "$(sed -n '/^failed suites:/=' "$T/fail.out")" -lt "$(sed -n '/^battery:/=' "$T/fail.out")" ] \
+    || fail "failing suite names followed the summary: $(cat "$T/fail.out")"
 
 printf 'battery-path-test: suites resolve the checkout engine and keep PATH order around a gitleaks directory\n'

@@ -133,13 +133,23 @@ for s in "${selected[@]}"; do
     fi
 done
 if [ "$failed" -gt 0 ]; then
+    failed_names=()
     printf '\n--- output of failing suites ---\n'
     for s in "${selected[@]}"; do
         read -r rc _ < "$run_dir/$s.rc" 2>/dev/null || rc=70
         [ "$rc" -eq 0 ] && continue
+        failed_names+=("$s")
         printf '\n===== %s\n' "$s"
-        tail -25 "$run_dir/$s.out"
+        lines=$(wc -l < "$run_dir/$s.out")
+        if [ "$lines" -le 50 ]; then
+            cat "$run_dir/$s.out"
+        else
+            head -25 "$run_dir/$s.out"
+            printf '... %d lines omitted ...\n' $((lines - 50))
+            tail -25 "$run_dir/$s.out"
+        fi
     done
+    printf '\nfailed suites: %s\n' "${failed_names[*]}"
 fi
 printf '\nbattery: %s suite(s), %s failed, %d ms wall\n' "${#selected[@]}" "$failed" "$elapsed"
 [ "$failed" -eq 0 ]

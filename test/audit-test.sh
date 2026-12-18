@@ -81,6 +81,36 @@ out=$("$T/.substrate/audit.sh" 2>&1) || fail "shared oracle failed the audit: $o
 [ "$(grep -c '\[ok\] shared claim' <<< "$out")" -eq 2 ] || fail "shared oracle not reported for both plans: $out"
 [ "$(wc -l < "$AUDIT_RUNS")" -eq 1 ] || fail "an oracle listed by two plans must run once per audit"
 
+mkdir -p "$T/test"
+cat > "$T/test/run.sh" <<'EOF'
+echo run >> "$AUDIT_RUNS"
+printf '[ok]   passing-test       10 ms\n[FAIL] first-test         20 ms  (rc=1)\n[FAIL] second-test        30 ms  (rc=1)\n'
+printf '\n--- output of failing suites ---\n\n===== first-test\nfirst-test FAIL: named assertion\n'
+for i in $(seq 1 30); do printf 'first-test stack %d\n' "$i"; done
+printf '\n===== second-test\nsecond-test FAIL: other assertion\n\nfailed suites: first-test second-test\n'
+printf '\nbattery: 3 suite(s), 2 failed, 60 ms wall\n'
+exit 1
+EOF
+for name in shared-a shared-b; do
+    printf '%s\n' 'state: committed' '## Acceptance' '- [x] battery green :: bash test/run.sh' > "$T/.pi/plans/$name.md"
+done
+: > "$AUDIT_RUNS"
+default_out=$("$T/.substrate/audit.sh" 2>&1) && fail "a failing battery passed the audit: $default_out"
+grep -q 'suite diagnostics\|^       | ' <<< "$default_out" && fail "default audit printed suite diagnostics: $default_out"
+[ "$(grep -c '^       > ' <<< "$default_out")" -eq 10 ] || fail "default audit changed its five-line excerpt: $default_out"
+: > "$AUDIT_RUNS"
+out=$(SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS=1 "$T/.substrate/audit.sh" 2>&1) && fail "diagnostics masked a failing battery: $out"
+[ "$(wc -l < "$AUDIT_RUNS")" -eq 1 ] || fail "a diagnosed battery ran more than once: $out"
+[ "$(grep -c '\[XX\] battery green — REGRESSION' <<< "$out")" -eq 2 ] || fail "diagnostics changed the regressions: $out"
+[ "$(grep -c '^  suite diagnostics: bash test/run.sh (rc=1)$' <<< "$out")" -eq 1 ] || fail "diagnostics not printed once per slot: $out"
+grep -Fxq '       | failed suites: first-test second-test' <<< "$out" || fail "diagnostics omitted the failing suite names: $out"
+grep -Fxq '       | first-test FAIL: named assertion' <<< "$out" || fail "diagnostics omitted the first named assertion: $out"
+grep -Fxq '       | second-test FAIL: other assertion' <<< "$out" || fail "diagnostics omitted the second suite: $out"
+grep -Fq 'passing-test' <<< "$out" && fail "diagnostics reported a passing suite: $out"
+grep -Fq 'battery: 3 suite(s)' <<< "$(grep '^       | ' <<< "$out")" && fail "diagnostics repeated the battery summary: $out"
+[ "$(sed -n '/suite diagnostics/=' <<< "$out")" -lt "$(sed -n '/\[XX\] battery green/{=;q}' <<< "$out")" ] || fail "diagnostics followed claim reporting: $out"
+rm -r "$T/test"
+
 printf 'audit-test: 6 cases green\n'
 rm "$T/.pi/plans/shared-a.md" "$T/.pi/plans/shared-b.md"
 
