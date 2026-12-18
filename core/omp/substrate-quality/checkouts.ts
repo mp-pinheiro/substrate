@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findGateRoot, firstVcsInvocation, leadingCommand, toolPath } from "./policy";
+import { findGateRoot, firstVcsInvocation, leadingCommand, physicalPath, toolPath } from "./policy";
 import type { VcsInvocation } from "./policy";
 import { engineStatus, gitDir, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, withRootLock } from "./runtime";
 import type { OwnershipStatus, SessionContext, SlopKitMemo } from "./runtime";
@@ -32,7 +32,7 @@ const writeTargets = new WeakMap<object, Promise<FileTarget[]>>();
 
 function canonical(path: string, preserve = false): string {
 	try {
-		return preserve ? realpathSync.native(path) : realpathSync(path);
+		return preserve ? physicalPath(path) : realpathSync(path);
 	} catch {
 		return preserve ? path : resolve(path);
 	}

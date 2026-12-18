@@ -1,8 +1,7 @@
-import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { ompOperand, slopCheckoutRoot } from "./checkouts";
-import { runCommand, toolPath } from "./policy";
+import { physicalPath, runCommand, toolPath } from "./policy";
 import { engineBaseCmd, engineHookEnv, handlerBudgetMs } from "./runtime";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -36,7 +35,10 @@ export function registerReadNote(pi: ExtensionAPI): void {
 		const normalized = path ?? ompOperand(operand, false);
 		if (!normalized) return;
 		const absolute = isAbsolute(normalized) ? normalized : resolve(ctx.cwd, normalized);
-		const actual = await realpath(absolute).catch(() => absolute);
+		let actual = absolute;
+		try {
+			actual = physicalPath(absolute);
+		} catch {}
 		const root = await slopCheckoutRoot(dirname(actual));
 		if (!root) return;
 

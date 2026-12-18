@@ -370,13 +370,22 @@ function* shellSections(command: string) {
 	yield { text: command.slice(start), next: command.length, separator: "" };
 }
 
+export function physicalPath(path: string): string {
+	let current = "/";
+	for (const part of (isAbsolute(path) ? path : `${process.cwd()}/${path}`).split("/")) {
+		if (part === "" || part === ".") continue;
+		current = part === ".." ? dirname(current) : realpathSync.native(current === "/" ? `/${part}` : `${current}/${part}`);
+	}
+	return current;
+}
+
 function shellDirectory(path: string, cwd: string | null, mode: "logical" | "physical" = "logical"): string | null {
 	const literal = literalShellPath(path);
 	if (literal === null) return null;
 	const absolute = isAbsolute(literal) ? literal : cwd === null ? null : `${cwd}/${literal}`;
 	if (absolute === null) return null;
 	try {
-		const target = mode === "logical" ? resolve(absolute) : realpathSync.native(absolute);
+		const target = mode === "logical" ? resolve(absolute) : physicalPath(absolute);
 		if (statSync(target).isDirectory()) return target;
 	} catch {}
 	return null;
