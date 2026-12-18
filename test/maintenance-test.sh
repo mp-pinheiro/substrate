@@ -178,27 +178,91 @@ jq -e '.repository.status == "committed"' "$receipt" >/dev/null \
 [ -z "$(git status --porcelain=v1 --untracked-files=all)" ] \
     || fail "exact-commit recovery left managed paths pending"
 
+assert_applied_retired() {
+    local id
+    id=$(jq -er --arg check ".substrate/$2" 'select(.repository.status == "applied" and
+        .repository.checkpointRequested == false and .repository.candidatePath == null and
+        any(.repository.units[]; .path == ".substrate" and .applied == true) and
+        any(.repository.changedPaths[]; . == $check or . == ".substrate")) | .id' "$receipt") \
+        || fail "$1: applied receipt kept its candidate or lost units: $(cat "$receipt")"
+    [ ! -e ".git/substrate/maintenance/$id" ] || fail "$1: completed transaction $id left its directory"
+    printf '%s\n' "$id"
+}
 printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/89-applied.sh
 chmod +x checks.d/89-applied.sh
 git add checks.d/89-applied.sh
 git commit -q --no-verify -m 'chore: add applied-state check'
+printf 'pending user draft\n' > pending-user.txt
+pending_hash=$(sha256sum pending-user.txt)
 head_before=$(git rev-parse HEAD)
 "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/applied-first.out" 2>&1 \
     || fail "non-checkpoint maintenance failed"
-jq -e '.repository.status == "applied" and .repository.checkpointRequested == false' "$receipt" >/dev/null \
-    || fail "non-checkpoint maintenance did not retain applied authorization"
+first_id=$(assert_applied_retired "first non-checkpoint run" checks.d/89-applied.sh) || exit 1
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "non-checkpoint maintenance advanced the repository"
 "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/applied-second.out" 2>&1 \
     || fail "repeated non-checkpoint maintenance failed"
-jq -e '.repository.status == "applied"' "$receipt" >/dev/null \
-    || fail "repeated non-checkpoint maintenance lost applied authorization"
+second_id=$(assert_applied_retired "second non-checkpoint run" checks.d/89-applied.sh) || exit 1
+[ "$first_id" != "$second_id" ] || fail "repeated non-checkpoint maintenance reused transaction $first_id"
+[ ! -e ".git/substrate/maintenance/$first_id" ] || fail "repeated maintenance restored $first_id"
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "repeated non-checkpoint maintenance advanced the repository"
 "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/applied-checkpoint.out" 2>&1 \
     || fail "applied maintenance did not checkpoint on request"
-jq -e '.repository.status == "committed"' "$receipt" >/dev/null \
+jq -e '.repository.status == "committed" and any(.repository.changedPaths[]; . == ".substrate/checks.d/89-applied.sh")' "$receipt" >/dev/null \
     || fail "applied maintenance checkpoint was not recorded"
-[ -z "$(git status --porcelain=v1 --untracked-files=all)" ] \
-    || fail "applied maintenance checkpoint left managed paths pending"
+[ "$(git rev-list --count "$head_before..HEAD")" -eq 1 ] || fail "applied maintenance did not commit exactly once"
+assert_exact_commit "$receipt" || fail "applied maintenance commit differs from its authorized units"
+[ ! -e ".git/substrate/maintenance/$(jq -r .id "$receipt")" ] || fail "checkpoint left its completed transaction"
+[ "$(git status --porcelain=v1 --untracked-files=all)" = '?? pending-user.txt' ] \
+    || fail "applied maintenance checkpoint left managed paths pending or absorbed user work"
+[ "$pending_hash" = "$(sha256sum pending-user.txt)" ] || fail "applied maintenance changed unrelated pending work"
+
+printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/90-resume.sh
+chmod +x checks.d/90-resume.sh
+git add checks.d/90-resume.sh
+git commit -q --no-verify -m 'chore: add non-checkpoint recovery check'
+head_before=$(git rev-parse HEAD)
+if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_AFTER=1 \
+    "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-fail.out" 2>&1; then
+    fail "injected non-checkpoint interruption unexpectedly passed"
+fi
+resume_id=$(jq -er 'select(.repository.status == "incomplete" and .repository.checkpointRequested == false) | .id' "$receipt") \
+    || fail "non-checkpoint interruption did not persist an incomplete receipt"
+resume_candidate=$(jq -er '.repository.candidatePath' "$receipt") || fail "interrupted receipt lost its candidate"
+[ "$resume_candidate" = "$PWD/.git/substrate/maintenance/$resume_id/candidate" ] && [ -d "$resume_candidate/.git" ] \
+    || fail "non-checkpoint interruption did not retain its own candidate"
+printf 'drift\n' > .substrate/drift.txt
+if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-drift.out" 2>&1; then
+    fail "recovery accepted drift in a managed unit"
+fi
+grep -q 'maintenance recovery blocked by drift at .substrate$' "$T/apply-drift.out" \
+    || fail "drifted recovery refusal was not actionable: $(cat "$T/apply-drift.out")"
+[ -d "$resume_candidate/.git" ] || fail "drift refusal discarded the retained candidate"
+rm .substrate/drift.txt
+sibling=".git/substrate/maintenance/$resume_id-sibling"
+mkdir -p "$sibling/candidate/.git"
+jq --arg path "$PWD/$sibling/candidate" '.repository.candidatePath = $path' "$receipt" > "$T/misdirected.json" \
+    && cp "$receipt" "$T/resume-receipt.json" && mv "$T/misdirected.json" "$receipt" || fail "could not misdirect the receipt"
+if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-misdirected.out" 2>&1; then
+    fail "recovery accepted a candidate outside its transaction"
+fi
+grep -q 'resume: incomplete transaction candidate path is invalid' "$T/apply-misdirected.out" \
+    || fail "misdirected candidate refusal was not actionable: $(cat "$T/apply-misdirected.out")"
+[ -d "$sibling/candidate/.git" ] && [ -d "$resume_candidate/.git" ] || fail "misdirected recovery removed a transaction"
+rm -r "$sibling"
+mv "$T/resume-receipt.json" "$receipt"
+if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-resume.out" 2>&1; then
+    fail "0.x non-checkpoint recovery changed its exit status"
+fi
+jq -e --arg id "$resume_id" '.id == $id and .repository.status == "applied" and .repository.candidatePath == null' "$receipt" >/dev/null \
+    || fail "non-checkpoint recovery did not publish its terminal receipt"
+[ ! -e ".git/substrate/maintenance/$resume_id" ] || fail "non-checkpoint recovery kept its completed transaction"
+[ -x .substrate/checks.d/90-resume.sh ] || fail "non-checkpoint recovery did not apply the managed check"
+[ "$head_before" = "$(git rev-parse HEAD)" ] || fail "non-checkpoint recovery advanced the repository"
+"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/apply-resume-checkpoint.out" 2>&1 \
+    || fail "recovered maintenance did not checkpoint"
+[ "$(git status --porcelain=v1 --untracked-files=all)" = '?? pending-user.txt' ] \
+    || fail "recovered maintenance checkpoint left managed paths pending"
+rm pending-user.txt
 
 for n in 1 2 3 4 5 6; do printf '# regression %s\n' "$n" >> app.sh; done
 git add app.sh
@@ -292,5 +356,59 @@ grep -qxF 'src/routes/[...rest]/+page.sh' < <(jj diff --name-only) \
 assert_exact_commit "$jj_receipt" || fail "Jujutsu maintenance commit differs from its receipt"
 substrate-engine maintenance receipt-matches \
     || fail "Jujutsu exact receipt rejected preserved dirty work"
+
+v1_maintenance() {
+    local kit="$T/kit-v1" head receipt=.git/substrate/maintenance-receipt.json id
+    mkdir -p "$kit/build" "$T/v1-home" "$T/v1-repo"
+    cp -R "$KIT_ROOT"/{bin,core,profiles,skills,agents} "$kit/" || fail "copy 1.x kit fixture"
+    printf '1.0.0\n' > "$kit/VERSION"
+    (cd "$KIT_ROOT" && go build -trimpath -buildvcs=false -ldflags '-X main.version=1.0.0' \
+        -o "$kit/build/substrate-engine" ./cmd/substrate-engine) || fail "build 1.x engine fixture"
+    export HOME="$T/v1-home" SUBSTRATE_ENGINE_BIN="$kit/build/substrate-engine" PATH="$kit/build:$PATH"
+    substrate-engine pin emit > "$kit/engine.json" || fail "pin 1.x engine fixture"
+    cd "$T/v1-repo" || exit 9
+    git init -q --initial-branch=main
+    configure_git
+    printf '#!/usr/bin/env bash\nprintf "v1\\n"\n' > app.sh
+    chmod +x app.sh
+    git add app.sh
+    git commit -qm 'chore: seed 1.x fixture'
+    "$kit/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/v1-init.out" 2>&1 \
+        || { cat "$T/v1-init.out" >&2; fail "1.x kickstart failed"; }
+
+    mkdir -p checks.d
+    printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/91-v1-resume.sh
+    chmod +x checks.d/91-v1-resume.sh
+    git add checks.d/91-v1-resume.sh
+    git commit -q --no-verify -m 'chore: add 1.x recovery check'
+    head=$(git rev-parse HEAD)
+    if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_AFTER=1 \
+        "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-fail.out" 2>&1; then
+        fail "1.x injected interruption unexpectedly passed"
+    fi
+    id=$(jq -er 'select(.repository.status == "incomplete") | .id' "$receipt") || fail "1.x interruption left no recovery receipt"
+    [ -d ".git/substrate/maintenance/$id/candidate/.git" ] || fail "1.x interruption lost its candidate"
+    "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-resume.out" 2>&1 \
+        || { cat "$T/v1-resume.out" >&2; fail "1.x non-checkpoint recovery failed"; }
+    jq -e --arg id "$id" '.id == $id and .repository.status == "applied" and .repository.candidatePath == null and
+        .repoRuntime.status == "passed"' "$receipt" >/dev/null || fail "1.x recovery did not finish: $(cat "$receipt")"
+    [ ! -e ".git/substrate/maintenance/$id" ] || fail "1.x recovery kept its completed transaction"
+    [ "$head" = "$(git rev-parse HEAD)" ] || fail "1.x non-checkpoint recovery advanced the repository"
+
+    printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/92-v1-runtime.sh
+    chmod +x checks.d/92-v1-runtime.sh
+    git add checks.d/92-v1-runtime.sh
+    git commit -q --no-verify -m 'chore: add 1.x runtime check'
+    head=$(git rev-parse HEAD)
+    if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_PHASE=runtime \
+        "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-runtime.out" 2>&1; then
+        fail "1.x injected runtime failure unexpectedly passed"
+    fi
+    id=$(jq -er 'select(.repository.status == "applied" and .repository.candidatePath == null and
+        .repoRuntime.status == "failed") | .id' "$receipt") || fail "1.x runtime failure receipt: $(cat "$receipt")"
+    [ ! -e ".git/substrate/maintenance/$id" ] || fail "1.x runtime failure kept its applied candidate"
+    [ "$head" = "$(git rev-parse HEAD)" ] || fail "1.x runtime failure advanced the repository"
+}
+(v1_maintenance) || exit 1
 
 printf 'maintenance-test: Git/Jujutsu transactions, recovery, baseline, external phases, no-push green\n'

@@ -3,9 +3,14 @@ package maintenance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 func ResumeIncomplete(ctx context.Context, stablePath string, c *Context) (bool, error) {
@@ -32,7 +37,14 @@ func ResumeIncomplete(ctx context.Context, stablePath string, c *Context) (bool,
 	if receipt.Repository.CandidatePath != nil {
 		candidatePath = *receipt.Repository.CandidatePath
 	}
-	if candidatePath == "" || !dirExists(filepath.Join(candidatePath, ".git")) {
+	if candidatePath == "" {
+		return false, fmt.Errorf("resume: incomplete transaction candidate is missing")
+	}
+	txDir, err := transactionDir(c.StoreDir, receipt.ID, candidatePath)
+	if err != nil {
+		return false, err
+	}
+	if !dirExists(filepath.Join(candidatePath, ".git")) {
 		return false, fmt.Errorf("resume: incomplete transaction candidate is missing")
 	}
 
@@ -66,7 +78,6 @@ func ResumeIncomplete(ctx context.Context, stablePath string, c *Context) (bool,
 
 	checkpoint := receipt.Repository.CheckpointRequested
 
-	txDir := filepath.Dir(candidatePath)
 	gateLog := filepath.Join(txDir, "gate-resume.log")
 	_ = os.Remove(gateLog)
 
@@ -82,12 +93,13 @@ func ResumeIncomplete(ctx context.Context, stablePath string, c *Context) (bool,
 		return false, fmt.Errorf("resume: apply units: %w", err)
 	}
 
-	if err := UpdateReceipt(stablePath, stablePath, `.repository.status="applied"`); err != nil {
+	if err := publishApplied(stablePath, stablePath, checkpoint); err != nil {
 		return false, fmt.Errorf("resume: update receipt: %w", err)
 	}
 
 	if !checkpoint {
-		return false, nil
+		_ = os.RemoveAll(txDir)
+		return kitver.ParseMajor(receipt.EngineVersion) >= 1, nil
 	}
 
 	unitsFile := filepath.Join(txDir, "units.paths")
@@ -119,6 +131,27 @@ func ResumeIncomplete(ctx context.Context, stablePath string, c *Context) (bool,
 
 	_ = os.RemoveAll(txDir)
 	return true, nil
+}
+
+func transactionDir(storeDir, id, candidatePath string) (string, error) {
+	invalid := fmt.Errorf("resume: incomplete transaction candidate path is invalid")
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
+		return "", invalid
+	}
+	txDir := filepath.Join(storeDir, "maintenance", id)
+	if candidatePath != filepath.Join(txDir, "candidate") {
+		return "", invalid
+	}
+	for _, path := range []string{txDir, candidatePath} {
+		fi, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("resume: incomplete transaction candidate is missing")
+		}
+		if err != nil || !fi.IsDir() {
+			return "", invalid
+		}
+	}
+	return txDir, nil
 }
 
 func dirExists(path string) bool {

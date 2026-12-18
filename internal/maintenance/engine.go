@@ -311,9 +311,12 @@ func RunMaintenance(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 
-	if err := UpdateReceipt(txReceiptPath, c.StablePath, `.repository.status="applied"`); err != nil {
+	if err := publishApplied(txReceiptPath, c.StablePath, c.Checkpoint); err != nil {
 		logx.Err().Line("maintenance: update receipt: %v", err)
 		return ExitPreflight
+	}
+	if !c.Checkpoint {
+		retainCandidate = false
 	}
 
 	if c.Checkpoint {
@@ -381,14 +384,13 @@ func RunMaintenance(ctx context.Context, args []string) int {
 		if err := writeCandidateGateReceipt(ctx, c, commit); err != nil {
 			logx.Err().Line("maintenance: commit succeeded but the gate receipt write failed — push will rerun the gate: %v", err)
 		}
+		retainCandidate = false
 	}
 
 	externalRC := 0
 	if err := SyncExternalUnits(ctx, txReceiptPath, c.StablePath, c.RepoOnly); err != nil {
 		externalRC = 1
 	}
-
-	retainCandidate = !c.Checkpoint
 
 	_ = FinishOutput(ctx)
 	return externalRC

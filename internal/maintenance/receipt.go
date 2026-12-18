@@ -81,13 +81,23 @@ func UpdateReceipt(txReceiptPath, stablePath, filter string) error {
 		return fmt.Errorf("update receipt: jq: %w", err)
 	}
 	next := strings.TrimSpace(string(result.Stdout))
-	if err := WriteJSON(txReceiptPath, next); err != nil {
-		return fmt.Errorf("update receipt: write tx: %w", err)
+	if txReceiptPath != stablePath {
+		if err := WriteJSON(txReceiptPath, next); err != nil {
+			return fmt.Errorf("update receipt: write tx: %w", err)
+		}
 	}
 	if err := WriteJSON(stablePath, next); err != nil {
 		return fmt.Errorf("update receipt: write stable: %w", err)
 	}
 	return nil
+}
+
+func publishApplied(txPath, stablePath string, checkpoint bool) error {
+	filter := `.repository.status="applied"`
+	if !checkpoint {
+		filter += ` | .repository.candidatePath=null`
+	}
+	return UpdateReceipt(txPath, stablePath, filter)
 }
 
 func VerifyTransition(from, to, fingerprint string) error {
