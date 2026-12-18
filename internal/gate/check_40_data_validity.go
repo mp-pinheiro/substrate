@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,13 +31,85 @@ func check40DataValidity(ctx context.Context, inv []string, claims []byte, env m
 		if err != nil {
 			continue
 		}
-		if !json.Valid(data) {
+		if isJSONC(f) {
+			data = stripJSONC(data)
+		}
+		if data == nil || !json.Valid(data) {
 			findings = append(findings, fmt.Sprintf("invalid JSON: %s", f))
 			rc = 1
 		}
 	}
 
 	return rc, nil, strings.Join(findings, "\n"), nil
+}
+
+func isJSONC(path string) bool {
+	base := filepath.Base(path)
+	if strings.HasPrefix(base, "tsconfig") || strings.HasPrefix(base, "jsconfig") {
+		return true
+	}
+	dir := filepath.Base(filepath.Dir(path))
+	return dir == ".vscode" || base == "devcontainer.json" || base == ".devcontainer.json"
+}
+
+func stripJSONC(data []byte) []byte {
+	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
+	out := make([]byte, 0, len(data))
+	pendingComma := -1
+	var prev byte
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		switch {
+		case c == '"':
+			start := i
+			for i++; i < len(data) && data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+			if i >= len(data) {
+				return nil
+			}
+			pendingComma = -1
+			prev = '"'
+			out = append(out, data[start:i+1]...)
+		case c == '/' && i+1 < len(data) && data[i+1] == '/':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			if i < len(data) {
+				out = append(out, '\n')
+			}
+		case c == '/' && i+1 < len(data) && data[i+1] == '*':
+			end := bytes.Index(data[i+2:], []byte("*/"))
+			if end < 0 {
+				return nil
+			}
+			i += end + 3
+			out = append(out, ' ')
+		case c == ',':
+			pendingComma = -1
+			if prev != 0 && prev != ',' && prev != '{' && prev != '[' && prev != ':' {
+				pendingComma = len(out)
+			}
+			prev = c
+			out = append(out, c)
+		case c == '}' || c == ']':
+			if pendingComma >= 0 {
+				out[pendingComma] = ' '
+			}
+			pendingComma = -1
+			prev = c
+			out = append(out, c)
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			out = append(out, c)
+		default:
+			pendingComma = -1
+			prev = c
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func loadUnscanned2(configPath string) []string {

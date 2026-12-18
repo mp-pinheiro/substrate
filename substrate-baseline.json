@@ -184,6 +184,7 @@
   "comments:internal/gate/check_15_tracking.go": 0,
   "comments:internal/gate/check_30_budgets.go": 0,
   "comments:internal/gate/check_40_data_validity.go": 0,
+  "comments:internal/gate/check_40_data_validity_test.go": 0,
   "comments:internal/gate/claim_modes_test.go": 0,
   "comments:internal/gate/claims.go": 0,
   "comments:internal/gate/duration.go": 0,
@@ -577,7 +578,7 @@
   "comments:test/workspace-test.sh": 0,
   "comments:test/write-refusal-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 0.8802599183820305,
+  "dup_pct": 0.8790542588663232,
   "oversized_files": 0
 },
   "direction": {
@@ -765,6 +766,7 @@
   "comments:internal/gate/check_15_tracking.go": "lo",
   "comments:internal/gate/check_30_budgets.go": "lo",
   "comments:internal/gate/check_40_data_validity.go": "lo",
+  "comments:internal/gate/check_40_data_validity_test.go": "lo",
   "comments:internal/gate/claim_modes_test.go": "lo",
   "comments:internal/gate/claims.go": "lo",
   "comments:internal/gate/duration.go": "lo",
