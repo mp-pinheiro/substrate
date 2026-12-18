@@ -58,6 +58,31 @@ func TestTransactionDirAcceptsOnlyTheReceiptCandidate(t *testing.T) {
 			t.Errorf("validation changed %s: %v", dir, err)
 		}
 	}
+
+	linkedStore := t.TempDir()
+	if err := os.Symlink(filepath.Join(store, "maintenance"), filepath.Join(linkedStore, "maintenance")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transactionDir(linkedStore, "update-a1", filepath.Join(linkedStore, "maintenance", "update-a1", "candidate")); err == nil || err.Error() != "resume: incomplete transaction candidate path is invalid" {
+		t.Errorf("symlinked maintenance root: got %v", err)
+	}
+}
+
+func TestUpdateReceiptRefusesFailedTransition(t *testing.T) {
+	dir := t.TempDir()
+	tx, stable := filepath.Join(dir, "tx.json"), filepath.Join(dir, "stable.json")
+	want := appliedFixture(t, tx)
+	for _, filter := range []string{`error("boom")`, `empty`} {
+		if err := UpdateReceipt(tx, stable, filter); err == nil {
+			t.Errorf("%s: failed transition was published", filter)
+		}
+		if _, err := os.Stat(stable); !os.IsNotExist(err) {
+			t.Errorf("%s: stable receipt written: %v", filter, err)
+		}
+		if got := readReceipt(t, tx); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: transaction receipt changed: %+v", filter, got)
+		}
+	}
 }
 
 func appliedFixture(t *testing.T, path string) Receipt {

@@ -142,7 +142,7 @@ func transactionDir(storeDir, id, candidatePath string) (string, error) {
 	if candidatePath != filepath.Join(txDir, "candidate") {
 		return "", invalid
 	}
-	for _, path := range []string{txDir, candidatePath} {
+	for _, path := range []string{filepath.Dir(txDir), txDir, candidatePath} {
 		fi, err := os.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("resume: incomplete transaction candidate is missing")
@@ -150,6 +150,14 @@ func transactionDir(storeDir, id, candidatePath string) (string, error) {
 		if err != nil || !fi.IsDir() {
 			return "", invalid
 		}
+	}
+	store, err := filepath.EvalSymlinks(storeDir)
+	if err != nil {
+		return "", invalid
+	}
+	resolved, err := filepath.EvalSymlinks(candidatePath)
+	if err != nil || resolved != filepath.Join(store, "maintenance", id, "candidate") {
+		return "", invalid
 	}
 	return txDir, nil
 }

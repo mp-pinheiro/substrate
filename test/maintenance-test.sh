@@ -373,7 +373,7 @@ v1_maintenance() {
     chmod +x app.sh
     git add app.sh
     git commit -qm 'chore: seed 1.x fixture'
-    "$kit/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/v1-init.out" 2>&1 \
+    "$kit/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only --from-worktree > "$T/v1-init.out" 2>&1 \
         || { cat "$T/v1-init.out" >&2; fail "1.x kickstart failed"; }
 
     mkdir -p checks.d
@@ -383,12 +383,12 @@ v1_maintenance() {
     git commit -q --no-verify -m 'chore: add 1.x recovery check'
     head=$(git rev-parse HEAD)
     if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_AFTER=1 \
-        "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-fail.out" 2>&1; then
+        "$kit/bin/substrate" bootstrap --repo-only --from-worktree > "$T/v1-fail.out" 2>&1; then
         fail "1.x injected interruption unexpectedly passed"
     fi
     id=$(jq -er 'select(.repository.status == "incomplete") | .id' "$receipt") || fail "1.x interruption left no recovery receipt"
     [ -d ".git/substrate/maintenance/$id/candidate/.git" ] || fail "1.x interruption lost its candidate"
-    "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-resume.out" 2>&1 \
+    "$kit/bin/substrate" bootstrap --repo-only --from-worktree > "$T/v1-resume.out" 2>&1 \
         || { cat "$T/v1-resume.out" >&2; fail "1.x non-checkpoint recovery failed"; }
     jq -e --arg id "$id" '.id == $id and .repository.status == "applied" and .repository.candidatePath == null and
         .repoRuntime.status == "passed"' "$receipt" >/dev/null || fail "1.x recovery did not finish: $(cat "$receipt")"
@@ -401,7 +401,7 @@ v1_maintenance() {
     git commit -q --no-verify -m 'chore: add 1.x runtime check'
     head=$(git rev-parse HEAD)
     if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_PHASE=runtime \
-        "$kit/bin/substrate" bootstrap --repo-only > "$T/v1-runtime.out" 2>&1; then
+        "$kit/bin/substrate" bootstrap --repo-only --from-worktree > "$T/v1-runtime.out" 2>&1; then
         fail "1.x injected runtime failure unexpectedly passed"
     fi
     id=$(jq -er 'select(.repository.status == "applied" and .repository.candidatePath == null and

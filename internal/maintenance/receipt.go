@@ -81,6 +81,9 @@ func UpdateReceipt(txReceiptPath, stablePath, filter string) error {
 		return fmt.Errorf("update receipt: jq: %w", err)
 	}
 	next := strings.TrimSpace(string(result.Stdout))
+	if result.Code != 0 || !json.Valid([]byte(next)) || !strings.HasPrefix(next, "{") {
+		return fmt.Errorf("update receipt: jq exited %d without a receipt", result.Code)
+	}
 	if txReceiptPath != stablePath {
 		if err := WriteJSON(txReceiptPath, next); err != nil {
 			return fmt.Errorf("update receipt: write tx: %w", err)
