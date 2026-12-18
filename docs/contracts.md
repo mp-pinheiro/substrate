@@ -120,7 +120,7 @@ Ratcheted measurements: `metric <name> <value>` (lower is better) and `metric_hi
 
 Per-path profile scoping: `substrate.json`'s `scopes` map restricts which profiles are active per path prefix. A file under `app/` is only claimed if its profile is in `scopes["app/"].profiles`. Files outside all scopes are unaffected. Scope-excluded files are not flagged by `05-unclaimed-source.sh`.
 
-Ordering: core checks 05–59, profile checks 60–79, repo-local checks 80–99. `checks.disabled` in substrate.json removes every check whose filename an entry contains, so a path-form entry such as `checks.d/15-tracking.sh` works; `checks.config` tunes execution per check; `scopes` restricts profile claims per path. All are diff-visible.
+Ordering: core checks 05–59, profile checks 60–79, repo-local checks 80–99. `checks.disabled` in substrate.json removes every check whose filename an entry contains, so a path-form entry such as `checks.d/15-tracking.sh` works; `checks.config` tunes execution per check, for example `{"76-golangci.sh": {"directory": "backend", "timeout": "10m"}}` runs golangci-lint from `backend` with a 10-minute timeout instead of the default `3m`; `scopes` restricts profile claims per path. All are diff-visible.
 
 ## Baseline (`substrate-baseline.json`, repo root, tracked)
 

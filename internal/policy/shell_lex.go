@@ -216,6 +216,20 @@ func (w shWord) plain() (string, bool) {
 	return w.parts[0].text, true
 }
 
+func (w shWord) literal() (string, bool) {
+	if len(w.parts) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	for _, p := range w.parts {
+		if p.kind != partLiteral {
+			return "", false
+		}
+		b.WriteString(p.text)
+	}
+	return b.String(), true
+}
+
 func (w shWord) soleExpansion() *wordPart {
 	var sole *wordPart
 	for i, p := range w.parts {

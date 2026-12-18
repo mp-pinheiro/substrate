@@ -16,7 +16,7 @@ var RegistryDigests = map[string]string{
 	"65-python-dependency-lock.sh": "71bf402c9679a092f343c60be4e45f211669ddfd9de9c51707cba26ee7e9273e",
 	"71-kit-tsc.sh":                "4a3546962ea4b88bb9a72c26c86702d13f0badf0e6668a4be8fcb83bf51d9bb4",
 	"75-go-build.sh":               "b1270dae0bd3edd89ead3231e3083906734d6a55ac9546ea9657d8e578ebcba9",
-	"76-golangci.sh":               "416f020d003e5af2ec60142f01726b01b7c9d18cc4503211a86a459f33f50d96",
+	"76-golangci.sh":               "e019301eb8e525a8414c207606ef7c5e147cdedc02b4a8708c82e837e8032a10",
 	"81-engine-ts-parity.sh":       "c9031c40d9c238748979173b3eaaca48a4734ff5e2c29ebf66d97ec17e6ee38a",
 	"82-check-registry.sh":         "82fa6275f2053a8aa3ad7b9a91c9cad97d44ab6e8ee7f39f1ba8481a022a3004",
 }

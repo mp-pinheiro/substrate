@@ -65,14 +65,14 @@ func mayBe(a shArg, name string, base bool) bool {
 }
 
 func helpSafeProgram(argv []shArg, gitHere func() bool) bool {
-	program, plain := argv[0].word.plain()
-	if !plain {
+	program, static := argv[0].word.literal()
+	if !static {
 		return false
 	}
 	flat := make([]string, len(argv)-1)
 	for i, a := range argv[1:] {
-		value, plain := a.word.plain()
-		if !plain {
+		value, static := a.word.literal()
+		if !static {
 			return false
 		}
 		flat[i] = value

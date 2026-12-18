@@ -36,6 +36,21 @@ grep -q "^$repo/backend run" "$T/golangci.log" \
     || fail "golangci-lint did not run from the configured module"
 grep -q -- "--config $repo/.golangci.yml" "$T/golangci.log" \
     || fail "golangci-lint did not resolve config from repository root"
+grep -q -- "--timeout 3m " "$T/golangci.log" || fail "golangci-lint default timeout is not 3m"
+jq '.checks.config["76-golangci.sh"].timeout = "12m"' "$repo/substrate.json" > "$repo/substrate.json.tmp" \
+    && mv "$repo/substrate.json.tmp" "$repo/substrate.json"
+run_check 76-golangci.sh || fail "golangci-lint failed with a configured timeout"
+grep -q -- "--timeout 12m " "$T/golangci.log" || fail "golangci-lint ignored the configured timeout"
+for bad in '0m' '10' '5 m' '1d' '$(true)'; do
+    jq --arg t "$bad" '.checks.config["76-golangci.sh"].timeout = $t' "$repo/substrate.json" > "$repo/substrate.json.tmp" \
+        && mv "$repo/substrate.json.tmp" "$repo/substrate.json"
+    if run_check 76-golangci.sh > "$T/failure.out" 2>&1; then
+        fail "76-golangci.sh accepted invalid timeout $bad"
+    fi
+    grep -q 'timeout must be' "$T/failure.out" || fail "76-golangci.sh did not name invalid timeout $bad"
+done
+jq 'del(.checks.config["76-golangci.sh"].timeout)' "$repo/substrate.json" > "$repo/substrate.json.tmp" \
+    && mv "$repo/substrate.json.tmp" "$repo/substrate.json"
 
 for bad in '/backend' '../backend' 'missing' 'empty'; do
     if [ "$bad" = empty ]; then

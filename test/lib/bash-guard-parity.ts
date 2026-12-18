@@ -170,6 +170,11 @@ for (const command of [
 	"substrate check* --message 'fix: x' --path a.txt",
 	"$\"foo\" checkpoint --message 'fix: x' --path a.txt",
 	"ls() { cd /tmp; }; ls; git status && substrate checkpoint --help",
+	"cd '/tmp' && git status && substrate checkpoint --help",
+	"git status && 'substrate' checkpoint --message 'fix: quoted' --path a.txt",
+	"if true; then 'fi'; ./bin/substrate checkpoint --message 'fix: x' --path a.txt; fi",
+	"for f in a; do \"done\"; ./bin/substrate checkpoint --message 'fix: x' --path a.txt; done",
+	"[[ -n x ']]' ]] && ./bin/substrate checkpoint --message 'fix: x' --path a.txt",
 ]) await bash(git, command, unboundCheckpoint);
 for (const command of [
 	"cat bin/substrate core/checkpoint.sh",
@@ -179,13 +184,16 @@ for (const command of [
 ]) await bash(git, command);
 await bash(git, "git status && ./bin/substrate checkpoint --help > usage.txt");
 await bash(git, "git --no-pager status --short && substrate checkpoint --help");
+await bash(git, `cd -- ${shell(git)} && git status && ./bin/substrate checkpoint --help > usage.txt`);
+await bash(git, `cd ${shell(git)} && git status && "./bin/substrate" 'checkpoint' "--help"`);
 await boundBash(git, (id) => `git status && ./bin/substrate checkpoint --help > usage.txt; echo --session ${id} >/dev/null`);
 await boundBash(git, (id) => `echo --session ${id}; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
 await boundBash(git, (id) => `substrate checkpoint --session ${id} --help; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
 await boundBash(git, (id) => `./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt > /dev/null 2>&1 --session ${id}`);
 await boundBash(git, (id) => `substrate checkpoint --help && ./bin/substrate checkpoint --session ${id} --message 'fix: real checkpoint' --path a.txt && bash -c 'substrate checkpoint --session ${id} --message "fix: nested" --path b.txt'`);
 await boundBash(git, (id) => `substrate checkpoint --session ${id} --session wrong --message 'fix: last session wins' --path a.txt`, unboundCheckpoint);
-await boundBash(git, (id) => `substrate checkpoint '--session' ${id} --message 'fix: quoted flag' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `substrate checkpoint '--session' ${id} --message 'fix: quoted flag' --path a.txt`);
+await boundBash(git, (id) => `substrate checkpoint '--session' '${id}x' --message 'fix: quoted flag' --path a.txt`, unboundCheckpoint);
 await bash(zeroGit, "./bin/substrate checkpoint --help");
 await bash(zeroGit, "./bin/substrate checkpoint --message 'fix: legacy' --path a.txt");
 const legacyOmpSession = "BLOCKED: Claude checkpoint command has no valid lifecycle session";

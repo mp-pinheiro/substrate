@@ -15,9 +15,9 @@
   },
   "toolchain": [
     { "bin": "bun", "hint": "https://bun.sh" },
-    { "bin": "depcruise", "hint": "bun install -g dependency-cruiser@18.1.0" }
+    { "bin": "depcruise", "hint": "bun install -g dependency-cruiser@18.1.0 typescript@6.0.3" }
   ],
-  "ci": ["bun install -g dependency-cruiser@18.1.0"],
+  "ci": ["bun install -g dependency-cruiser@18.1.0 typescript@6.0.3"],
   "templates": [
     { "src": "tsconfig.json", "dest": "tsconfig.json" },
     { "src": "dependency-cruiser.cjs", "dest": ".dependency-cruiser.cjs" }
