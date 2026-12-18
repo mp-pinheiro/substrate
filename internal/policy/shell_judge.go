@@ -30,6 +30,12 @@ type judge struct {
 	baselineUpdate bool
 	vcsDecision    Decision
 	bash           *bashJudgment
+
+	checkpointSessions   []string
+	checkpointCalls      int
+	checkpointUnresolved bool
+	appended             int
+	unsafe               int
 }
 
 func newJudge(cfg *config.Config, repoRoot string) *judge {
@@ -124,6 +130,9 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		return nil, ""
 	}
 	if len(c.words) == 0 {
+		if len(c.assigns) > 0 {
+			j.unsafe++
+		}
 		for _, a := range c.assigns {
 			j.assign(a, env)
 		}
@@ -139,11 +148,16 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		text.WriteString(argv[i].val.text)
 		text.WriteByte(' ')
 	}
-	argv, scope := unwrapCommand(argv, env)
-	if len(argv) == 0 {
+	unwrapped, scope := unwrapCommand(argv, env)
+	if len(c.assigns) > 0 || len(unwrapped) != len(argv) {
+		j.unsafe++
+	} else if !helpSafeProgram(argv) {
+		j.unsafe++
+	}
+	if len(unwrapped) == 0 {
 		return nil, text.String()
 	}
-	return j.program(c, argv, scope, upstream, upstreamText), text.String()
+	return j.program(c, unwrapped, scope, upstream, upstreamText), text.String()
 }
 
 func (j *judge) assign(a shAssign, env *shEnv) {
@@ -288,7 +302,9 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case name == "xargs" || name == "parallel":
 		if rest, scope := wrappedCommand(args, env); len(rest) > 0 && !readOnlyCommand(rest) {
 			j.add(upstream)
+			j.appended++
 			j.program(c, rest, scope, nil, "")
+			j.appended--
 		}
 	case name == "find" || name == "fd":
 		return j.find(args, flat, env)
@@ -305,6 +321,13 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case name == "dd":
 		j.operands(args, env, false)
 	case name == "substrate" || name == "substrate-engine":
+		switch {
+		case name != "substrate" || len(args) == 0:
+		case !shellExact(args[0]):
+			j.checkpointUnresolved = j.checkpointUnresolved || mayNameCheckpoint(args[0])
+		case flat[0] == "checkpoint":
+			j.checkpoint(argv)
+		}
 		if name == "substrate" && len(flat) > 0 && flat[0] == "baseline" && (len(flat) == 1 || containsString(flat[1:], "--update")) {
 			j.baselineUpdate = true
 		}

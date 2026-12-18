@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bootProbe } from "./pi-probe";
@@ -86,18 +86,81 @@ async function omp(cwd: string, toolName: string, input: object, hasUI = false) 
 }
 
 async function bash(cwd: string, command: string, expected?: string | { claude: string; omp: string[] }, env = process.env) {
+	await bashPair(cwd, command, command, expected, env);
+}
+
+async function bashPair(cwd: string, claudeCommand: string, ompCommand: string, expected?: string | { claude: string; omp: string[] }, env = process.env) {
 	const reason = typeof expected === "string" ? expected : expected?.claude;
-	const payload = JSON.stringify({ ...session, tool_name: "Bash", cwd, permission_mode: "dontAsk", tool_input: { command } });
+	const payload = JSON.stringify({ ...session, tool_name: "Bash", cwd, permission_mode: "dontAsk", tool_input: { command: claudeCommand } });
 	for (const [name, invoke] of [["Claude project", project], ["Claude user", user]] as const) {
 		const outcomes = hooks.flatMap((hook) => {
 			const { rc, stdout, stderr } = invoke(cwd, hook, payload, env);
 			return rc || stdout || stderr ? [{ rc, stdout, stderr }] : [];
 		});
-		assertSame(`${name}: ${command}`, outcomes, reason ? [{ rc: 2, stdout: "", stderr: `${reason}\n` }] : []);
+		assertSame(`${name}: ${claudeCommand}`, outcomes, reason ? [{ rc: 2, stdout: "", stderr: `${reason}\n` }] : []);
 	}
 	const ompReasons = typeof expected === "string" ? [expected] : expected?.omp ?? [];
-	assertSame(`omp: ${command}`, await omp(cwd, "bash", { command }), ompReasons.map((reason) => ({ block: true, reason })));
+	assertSame(`omp: ${ompCommand}`, await omp(cwd, "bash", { command: ompCommand }), ompReasons.map((reason) => ({ block: true, reason })));
 }
+
+const unboundCheckpoint = "BLOCKED: Claude checkpoint command must carry its current lifecycle session id";
+const boundBash = (cwd: string, command: (id: string) => string, expected?: string | { claude: string; omp: string[] }) =>
+	bashPair(cwd, command(session.session_id), command(`substrate-omp-probe-session-${createHash("sha256").update(realpathSync(cwd)).digest("hex").slice(0, 16)}`), expected);
+
+for (const command of [
+	"substrate checkpoint --help",
+	"./bin/substrate checkpoint --help",
+	"pwd && ./bin/substrate checkpoint --help > usage.txt",
+	"ls -la bin/substrate 2>&1; command -v substrate; (./bin/substrate checkpoint --help 2>&1 || substrate checkpoint --help 2>&1) | head -n 40",
+	"substrate \\\ncheckpoint --help",
+	"substrate checkpoint >/dev/null --help",
+	"substrate checkpoint>/dev/null --json >/dev/null --help",
+	"verb=version; substrate $verb",
+	"printf '%s\\n' 'substrate checkpointing'",
+]) await bash(git, command);
+await bash(git, "substrate checkpoint --help > git-owned.txt", "BLOCKED: shell redirection targets governed path git-owned.txt (protected_paths)");
+for (const command of [
+	"substrate checkpoint --message --help",
+	"./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt",
+	"substrate checkpoint --help && substrate checkpoint --message 'fix: real checkpoint' --path a.txt",
+	"git status; bash -c \"./bin/substrate checkpoint --message 'fix: nested' --path a.txt\"",
+	"substrate checkpoint --session wrong --message 'fix: real checkpoint' --path a.txt",
+	"substrate checkpoint --help; find . -name a.txt -exec ./bin/substrate checkpoint --message 'fix: found' --path {} \\;",
+	"W=' '; substrate checkpoint --message $W --help --message 'fix: split' --path a.txt",
+	"substrate 'checkpoint' --help; echo \"substrate checkpoint --message 'fix: piped' --path a.txt\" | bash",
+	"./bin/substrate checkpoint --help; printf '%s\\n' './bin/substrate checkpoint --message fix:x --path a.txt' | sh",
+	"S=checkpoint; substrate $S --message 'fix: split' --path a.txt",
+	"substrate checkpoint --session --help --help; echo \"substrate checkpoint --session --help --message 'fix: x' --path a.txt\" | bash",
+	"S=\"substrate 'checkpoint' --message 'fix: x' --path a.txt\"; if false; then S='substrate checkpoint --help'; fi; bash -c \"$S\"",
+	"S=\"substrate 'check'point --message 'fix: x' --path a.txt\"; if false; then S='substrate checkpoint --help'; fi; bash -c \"$S\"",
+	"bash -c 'substrate checkpoint --json --help'",
+	"git -c core.fsmonitor='substrate checkpoint --message fix:x --path a.txt' status; substrate checkpoint --help",
+	"GIT_CONFIG_COUNT=1 git status; substrate checkpoint --help",
+	"jj log --config ui.pager=cat; substrate checkpoint --help",
+	"git log -1 && substrate checkpoint --help",
+	"sed -n '1e substrate checkpoint --message fix:x --path a.txt' a.txt; substrate checkpoint --help",
+	"x=${y:-$(substrate checkpoint --message fix:x --path a.txt)}; substrate checkpoint --help",
+	"/tmp/ls; substrate checkpoint --help",
+	"cat <<EO\\\nF\nsubstrate checkpoint --message fix:x --path a.txt\nEOF\nsubstrate checkpoint --help",
+	"git status && ./bin/substrate checkpoint --help > usage.txt",
+	"git --no-pager status --short && substrate checkpoint --help",
+	"PATH=/tmp/evil; ls; substrate checkpoint --help",
+	"printf -v PATH /tmp/evil; ls; substrate checkpoint --help",
+	"ls() { ./bin/substrate checkpoint --message fix:x --path a.txt; }; ls; substrate checkpoint --help",
+	"function ls { ./bin/substrate checkpoint --message fix:x --path a.txt; }; ls; substrate checkpoint --help",
+]) await bash(git, command, unboundCheckpoint);
+await boundBash(git, (id) => `git status && ./bin/substrate checkpoint --help > usage.txt; echo --session ${id} >/dev/null`);
+await boundBash(git, (id) => `echo --session ${id}; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `substrate checkpoint --session ${id} --help; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt > /dev/null 2>&1 --session ${id}`);
+await boundBash(git, (id) => `substrate checkpoint --help && ./bin/substrate checkpoint --session ${id} --message 'fix: real checkpoint' --path a.txt && bash -c 'substrate checkpoint --session ${id} --message "fix: nested" --path b.txt'`);
+await boundBash(git, (id) => `substrate checkpoint --session ${id} --session wrong --message 'fix: last session wins' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `substrate checkpoint '--session' ${id} --message 'fix: quoted flag' --path a.txt`, unboundCheckpoint);
+await bash(zeroGit, "./bin/substrate checkpoint --help");
+await bash(zeroGit, "./bin/substrate checkpoint --message 'fix: legacy' --path a.txt");
+const legacyOmpSession = "BLOCKED: Claude checkpoint command has no valid lifecycle session";
+await bash(zeroGit, "substrate checkpoint --help", { claude: unboundCheckpoint, omp: [legacyOmpSession] });
+await boundBash(zeroGit, (id) => `echo --session ${id} && substrate checkpoint --message 'fix: legacy' --path a.txt`, { claude: "", omp: [legacyOmpSession] });
 
 for (const command of ["git add .", "git -c x=y add .", "git stash", "git -C . reset --hard"]) await bash(jj, command, mutation);
 await bash(jj, "git push", rawPush);

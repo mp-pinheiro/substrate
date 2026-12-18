@@ -35,7 +35,16 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 		return allow()
 	}
 
-	if decision := commandPreflight(in, kitMajor < 1); decision.Level == LevelBlock {
+	legacy := kitMajor < 1
+	var analysis *judge
+	shellCfg := cfg
+	if !legacy {
+		if !configPresent || configCorrupt || (cfg != nil && !cfg.PathRulesValid(kitMajor)) {
+			shellCfg = nil
+		}
+		analysis = judgeShell(in, shellCfg)
+	}
+	if decision := commandPreflight(in, legacy, analysis); decision.Level == LevelBlock {
 		return decision
 	}
 
@@ -45,11 +54,8 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 	if configPresent && cfg != nil && !cfg.PathRulesValid(kitMajor) {
 		return block("blocked: %s: fix the config before running Bash commands\n", config.PathRulesHint)
 	}
-	if kitMajor >= 1 {
-		if !configPresent {
-			cfg = nil
-		}
-		return guardWholeCommand(in, cfg)
+	if !legacy {
+		return wholeCommandDecision(in, shellCfg, analysis)
 	}
 
 	mutator := commandHasMutator(cmd)
@@ -109,7 +115,7 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 	return allow()
 }
 
-func commandPreflight(in Input, legacy bool) Decision {
+func commandPreflight(in Input, legacy bool, analysis *judge) Decision {
 	cmd := in.Command
 	if matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
 		return block("BLOCKED: run substrate verify directly and unmodified; pipes, redirects, and chained commands can hide a failing verdict\n")
@@ -120,10 +126,8 @@ func commandPreflight(in Input, legacy bool) Decision {
 	if matchAnyLine(reCheckpointSh, cmd) {
 		return block("BLOCKED: invoke checkpoints through the harness lifecycle, not the vendored script directly\n")
 	}
-	if matchAnyLine(reCheckpointCmd, cmd) {
-		if d, blocked := checkSessionBinding(in.SessionID, cmd, "checkpoint"); blocked {
-			return d
-		}
+	if d, blocked := checkpointBinding(in, analysis); blocked {
+		return d
 	}
 	if matchAnyLine(reRestructureCmd, cmd) {
 		if d, blocked := checkSessionBinding(in.SessionID, cmd, "restructure"); blocked {
@@ -161,10 +165,14 @@ func sanctionedBaselineCommand(cmd string) bool {
 }
 
 func checkSessionBinding(session, cmd, kind string) (Decision, bool) {
+	return sessionBinding(session, kind, validSession(session) && matchAnyLine(sessionPattern(session), cmd))
+}
+
+func sessionBinding(session, kind string, bound bool) (Decision, bool) {
 	if !validSession(session) {
 		return block("BLOCKED: Claude %s command has no valid lifecycle session\n", kind), true
 	}
-	if !matchAnyLine(sessionPattern(session), cmd) {
+	if !bound {
 		return block("BLOCKED: Claude %s command must carry its current lifecycle session id\n", kind), true
 	}
 	return allow(), false

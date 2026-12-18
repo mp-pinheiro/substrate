@@ -150,7 +150,9 @@ func (j *judge) execCommand(args []shArg, flat []string, start int, env *shEnv) 
 	if len(command) == 0 || readOnlyCommand(command) {
 		return end, true
 	}
+	j.appended++
 	j.program(&shCommand{}, command, scope, nil, "")
+	j.appended--
 	return end, false
 }
 

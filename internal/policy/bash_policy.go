@@ -92,15 +92,14 @@ func JudgeBash(ctx context.Context, in Input, opts BashOptions) (BashVerdict, bo
 	if opts.OmpSession {
 		in.SessionID += checkout.Key(r.target.path)
 	}
-	guard := commandPreflight(in, false)
+	if !ok {
+		j = nil
+	}
+	guard := commandPreflight(in, false, j)
 	if guard.Level != LevelBlock {
 		guard = r.invalid
 		if guard.Level != LevelBlock {
-			fallback := r.target.cfg
-			if !ok {
-				j = nil
-			}
-			guard = wholeCommandDecision(in, fallback, j)
+			guard = wholeCommandDecision(in, r.target.cfg, j)
 		}
 	}
 	r.verdict.Guard = foldMessageDecision(guard, r.message)

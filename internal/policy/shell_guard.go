@@ -44,10 +44,6 @@ func askListedPath(path string) Decision {
 	return ask("Bash command can change %s (substrate.json ask_paths). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", path)
 }
 
-func guardWholeCommand(in Input, cfg *config.Config) Decision {
-	return wholeCommandDecision(in, cfg, judgeShell(in, cfg))
-}
-
 func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decision {
 	var findings []*finding
 	if analysis != nil {

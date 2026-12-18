@@ -242,4 +242,23 @@ substrate-engine checkpoint --message 'feat(routes): add route scripts' "${ROUTE
 [ "$(jj diff --name-only)" = "$SIBLING_ROUTE" ] \
     || fail "Jujutsu route checkpoint did not leave exactly the unowned sibling route pending"
 
+checkout_state() {
+    git rev-parse HEAD
+    jj log -r @- --no-graph -T commit_id
+    git ls-files -s | sha256sum
+    git status --porcelain=v1 --untracked-files=all
+    sha256sum .git/substrate/gate-receipt.json
+}
+state_before=$(checkout_state)
+usage='usage: substrate-engine checkpoint --message "type(scope): subject" [--session <id> | --path <repo-relative-path> ...] [--accept-regression=<metric>[,<metric>] --reason <text>] [--json]'
+help_case() {
+    local rc=0
+    "$@" > "$T/help.out" 2> "$T/help.err" || rc=$?
+    [ "$rc" -eq 2 ] && [ ! -s "$T/help.out" ] && [ "$(cat "$T/help.err")" = "$usage" ] \
+        || fail "$* did not return usage with its preflight exit (rc=$rc): $(cat "$T/help.out" "$T/help.err")"
+}
+help_case "$KIT_ROOT/bin/substrate" checkpoint --help
+help_case substrate-engine checkpoint --help
+[ "$(checkout_state)" = "$state_before" ] || fail "checkpoint help changed the checkout"
+
 printf 'checkpoint-test: lifecycle, ownership, governed paths, Git, Jujutsu green\n'
