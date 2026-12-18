@@ -1,7 +1,8 @@
 export SUBSTRATE_VENDOR_FROM_WORKTREE := "1"
 
 gate *ARGS: engine
-    PATH="{{justfile_directory()}}/build/dev:$PATH" SUBSTRATE_ENGINE_BIN="{{justfile_directory()}}/build/dev/substrate-engine" "{{justfile_directory()}}/build/dev/substrate-engine" gate {{ARGS}}
+    test -x "{{justfile_directory()}}/build/dev/substrate-engine"
+    PATH="{{justfile_directory()}}/build/dev:$PATH" SUBSTRATE_ENGINE_BIN="{{justfile_directory()}}/build/dev/substrate-engine" substrate-engine gate {{ARGS}}
 
 battery *ARGS:
     bash test/run.sh {{ARGS}}
