@@ -142,13 +142,16 @@ for (const command of [
 	"x=${y:-$(substrate checkpoint --message fix:x --path a.txt)}; substrate checkpoint --help",
 	"/tmp/ls; substrate checkpoint --help",
 	"cat <<EO\\\nF\nsubstrate checkpoint --message fix:x --path a.txt\nEOF\nsubstrate checkpoint --help",
-	"git status && ./bin/substrate checkpoint --help > usage.txt",
-	"git --no-pager status --short && substrate checkpoint --help",
 	"PATH=/tmp/evil; ls; substrate checkpoint --help",
 	"printf -v PATH /tmp/evil; ls; substrate checkpoint --help",
 	"ls() { ./bin/substrate checkpoint --message fix:x --path a.txt; }; ls; substrate checkpoint --help",
 	"function ls { ./bin/substrate checkpoint --message fix:x --path a.txt; }; ls; substrate checkpoint --help",
+	"git status --short; git -C . status && substrate checkpoint --help",
+	"/tmp/git status && substrate checkpoint --help",
+	"git status && substrate checkpoint --message 'fix: real checkpoint' --path a.txt",
 ]) await bash(git, command, unboundCheckpoint);
+await bash(git, "git status && ./bin/substrate checkpoint --help > usage.txt");
+await bash(git, "git --no-pager status --short && substrate checkpoint --help");
 await boundBash(git, (id) => `git status && ./bin/substrate checkpoint --help > usage.txt; echo --session ${id} >/dev/null`);
 await boundBash(git, (id) => `echo --session ${id}; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
 await boundBash(git, (id) => `substrate checkpoint --session ${id} --help; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);

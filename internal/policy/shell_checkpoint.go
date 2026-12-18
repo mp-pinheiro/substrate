@@ -26,6 +26,11 @@ func helpSafeProgram(argv []shArg) bool {
 		return len(flat) > 0 && flat[0] == "checkpoint"
 	case name != program:
 		return false
+	case name == "git":
+		if len(flat) > 0 && flat[0] == "--no-pager" {
+			flat = flat[1:]
+		}
+		return len(flat) > 0 && flat[0] == "status"
 	case name == "command":
 		return len(flat) > 0 && (flat[0] == "-v" || flat[0] == "-V")
 	case name == "printf":
