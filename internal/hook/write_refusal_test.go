@@ -232,18 +232,22 @@ func TestWriteRefusalUnavailableCommittedConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		committed *string
-		remove    bool
+		remove    string
 		want      policy.Level
+		warning   bool
 	}{
-		{"unborn branch", nil, false, policy.LevelBlock},
-		{"no config at HEAD", writeString(""), false, policy.LevelBlock},
-		{"unparseable config at HEAD", writeString("{"), false, policy.LevelBlock},
-		{"unreadable config at HEAD", writeString(writeDirectives), true, policy.LevelAllow},
+		{"unborn branch", nil, "", policy.LevelBlock, false},
+		{"no config at HEAD", writeString(""), "", policy.LevelBlock, false},
+		{"unparseable config at HEAD", writeString("{"), "", policy.LevelBlock, true},
+		{"unreadable config at HEAD", writeString(writeDirectives), "substrate.json", policy.LevelAllow, false},
+		{"unreadable langmap with no config", writeString(""), ".substrate/langmap.json", policy.LevelBlock, false},
+		{"unreadable langmap with invalid config", writeString("{"), ".substrate/langmap.json", policy.LevelBlock, true},
+		{"unreadable langmap with valid config", writeString("{}"), ".substrate/langmap.json", policy.LevelAllow, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := writeFixture(t, tc.committed)
-			if tc.remove {
-				hash := writeGit(t, e.repoRoot, "rev-parse", "HEAD:substrate.json")
+			if tc.remove != "" {
+				hash := writeGit(t, e.repoRoot, "rev-parse", "HEAD:"+tc.remove)
 				if err := os.Remove(filepath.Join(e.repoRoot, ".git", "objects", hash[:2], hash[2:])); err != nil {
 					t.Fatal(err)
 				}
@@ -253,8 +257,8 @@ func TestWriteRefusalUnavailableCommittedConfig(t *testing.T) {
 			if d.Level != tc.want {
 				t.Fatalf("got level %v, want level %v: %v", d.Level, tc.want, d.Message)
 			}
-			if tc.name == "unparseable config at HEAD" && !strings.Contains(d.Message, "committed substrate.json is invalid") {
-				t.Fatalf("an invalid base was not diagnosed: %v", d)
+			if strings.Contains(d.Message, "committed substrate.json is invalid") != tc.warning {
+				t.Fatalf("got decision %v, want committed config warning %t", d, tc.warning)
 			}
 		})
 	}
@@ -339,6 +343,27 @@ func TestWriteRefusalUncertainAllows(t *testing.T) {
 	writeReadNoteFixture(t, e.repoRoot, "job.py", "values = [1,\n")
 	if d := writeFixtureDecision(t, e, "job.py", python); d.Level != policy.LevelAllow {
 		t.Fatalf("a malformed AST base blocked a write: %v", d)
+	}
+}
+
+func TestWriteRefusalPairsTSXRevisions(t *testing.T) {
+	if _, err := exec.LookPath("ast-grep"); err != nil {
+		t.Skip("ast-grep unavailable")
+	}
+	e := writeFixture(t, nil)
+	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json", `{".tsx":{"mode":"ast","ast_lang":"tsx","markers":["//"]}}`)
+	writeReadNoteFixture(t, e.repoRoot, "substrate.json", writeDirectives)
+	const name = "component.tsx"
+	const base = "export const node = <span>á</span>;\n" + "//" + " The previous label stays.\n"
+	const added = "//" + " The new label is visible.\n"
+	writeReadNoteFixture(t, e.repoRoot, name, base)
+	if d := writeFixtureDecision(t, e, name, "\n"+base); d.Level != policy.LevelAllow {
+		t.Fatalf("moving an authored comment was not grandfathered: %v", d)
+	}
+	d := writeFixtureDecision(t, e, name, "\n"+base+added)
+	if d.Level != policy.LevelBlock || !strings.Contains(d.Message, name+":4: authored-comment: "+added) ||
+		strings.Contains(d.Message, "The previous label stays.") {
+		t.Fatalf("expected only the newly authored TSX comment at its logical path: %v", d)
 	}
 }
 

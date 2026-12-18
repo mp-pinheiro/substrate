@@ -134,17 +134,75 @@ func (s *Scanner) ScanWithBase(ctx context.Context, lm *config.LangMap, name str
 	}
 	var matches []sgMatch
 	if entry.Mode == "ast" {
-		checkSyntax := s.Scoped
-		matches, err = s.extractSourceAST(ctx, name, content, entry, checkSyntax)
+		matches, err = s.extractSourceAST(ctx, name, content, entry, s.Scoped)
 		if err != nil {
 			return result, err
 		}
-		if checkSyntax {
-			matches, result.Malformed = splitSyntaxMatches(matches)
+	}
+	return s.scanSourceMatches(name, entry, content, matches, bundle)
+}
+
+func (s *Scanner) ScanPair(ctx context.Context, lm *config.LangMap, name string, before, after, claimBase []byte) (FileScan, FileScan, error) {
+	if s.Scoped {
+		if err := s.checkPolicy(); err != nil {
+			return FileScan{Name: name}, FileScan{Name: name}, err
+		}
+		oldEntry, oldOK := s.cfg.ScopedEntryForChange(lm, name, before, claimBase)
+		newEntry, newOK := s.cfg.ScopedEntryForChange(lm, name, after, claimBase)
+		if oldOK && newOK && oldEntry.Mode == "ast" && newEntry.Mode == "ast" && oldEntry.ASTLang == newEntry.ASTLang {
+			base, current, err := s.scanASTPair(ctx, name, [2][]byte{before, after}, [2]config.LangEntry{oldEntry, newEntry})
+			if err == nil {
+				return base, current, nil
+			}
 		}
 	}
+	base, err := s.ScanWithBase(ctx, lm, name, before, claimBase)
+	if err != nil || base.Malformed {
+		return base, FileScan{Name: name}, err
+	}
+	current, err := s.ScanWithBase(ctx, lm, name, after, claimBase)
+	return base, current, err
+}
+
+func (s *Scanner) scanASTPair(ctx context.Context, name string, contents [2][]byte, entries [2]config.LangEntry) (FileScan, FileScan, error) {
+	var jobs [2]scanJob
+	for i, content := range contents {
+		path, err := stageSourceAST(name, content)
+		if err != nil {
+			return FileScan{}, FileScan{}, err
+		}
+		defer func() { _ = os.Remove(path) }()
+		jobs[i] = scanJob{path: path, entry: entries[i]}
+	}
+	astSet, err := s.extractAST(ctx, jobs[:], true)
+	if err != nil {
+		return FileScan{}, FileScan{}, err
+	}
+	bundles := map[string]*regexBundle{}
+	scans := [2]FileScan{{Name: name}, {Name: name}}
+	for i, job := range jobs {
+		bundle, err := bundleFor(bundles, job.entry.Markers)
+		if err != nil {
+			return FileScan{}, FileScan{}, err
+		}
+		scans[i], err = s.scanSourceMatches(name, job.entry, contents[i], astSet[job.path], bundle)
+		if err != nil {
+			return FileScan{}, FileScan{}, err
+		}
+		if scans[i].Malformed {
+			break
+		}
+	}
+	return scans[0], scans[1], nil
+}
+
+func (s *Scanner) scanSourceMatches(name string, entry config.LangEntry, content []byte, matches []sgMatch, bundle *regexBundle) (FileScan, error) {
+	var malformed bool
+	if s.Scoped && entry.Mode == "ast" {
+		matches, malformed = splitSyntaxMatches(matches)
+	}
 	scanned, err := s.scanContent(name, entry, content, matches, bundle, true)
-	scanned.Malformed = result.Malformed
+	scanned.Malformed = malformed
 	return scanned, err
 }
 
@@ -156,31 +214,34 @@ func (s *Scanner) checkPolicy() error {
 }
 
 func (s *Scanner) extractSourceAST(ctx context.Context, name string, content []byte, entry config.LangEntry, checkSyntax bool) ([]sgMatch, error) {
-	ext := ""
-	if strings.Contains(filepath.Base(name), ".") {
-		if idx := strings.LastIndexByte(name, '.'); idx >= 0 {
-			ext = name[idx:]
-		}
-	}
-	tmp, err := os.CreateTemp("", "substrate-comments-stdin-*"+ext)
-	if err != nil {
-		return nil, fmt.Errorf("comments: create stdin tmp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return nil, fmt.Errorf("comments: write stdin tmp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, fmt.Errorf("comments: close stdin tmp file: %w", err)
-	}
-
-	astSet, err := s.extractAST(ctx, []scanJob{{path: tmpPath, entry: entry}}, checkSyntax)
+	path, err := stageSourceAST(name, content)
 	if err != nil {
 		return nil, err
 	}
-	return astSet[tmpPath], nil
+	defer func() { _ = os.Remove(path) }()
+	astSet, err := s.extractAST(ctx, []scanJob{{path: path, entry: entry}}, checkSyntax)
+	if err != nil {
+		return nil, err
+	}
+	return astSet[path], nil
+}
+
+func stageSourceAST(name string, content []byte) (string, error) {
+	tmp, err := os.CreateTemp("", "substrate-comments-stdin-*"+filepath.Ext(name))
+	if err != nil {
+		return "", fmt.Errorf("comments: create stdin tmp file: %w", err)
+	}
+	path := tmp.Name()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("comments: write stdin tmp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("comments: close stdin tmp file: %w", err)
+	}
+	return path, nil
 }
 
 func bundleFor(cache map[string]*regexBundle, markers []string) (*regexBundle, error) {

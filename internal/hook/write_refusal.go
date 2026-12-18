@@ -1,12 +1,17 @@
 package hook
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
@@ -77,9 +82,7 @@ func writeRefusal(ctx context.Context, e env, in policy.Input, cfg *config.Confi
 	if err != nil {
 		return uncertain()
 	}
-	settings, err := gate.LoadSlopPolicy(func(path string) ([]byte, bool, error) {
-		return committedWriteConfig(ctx, repo, rev, path)
-	}, candidate, lm, 1)
+	settings, err := loadWriteSlopPolicy(ctx, repo, rev, candidate, lm)
 	if err != nil {
 		return uncertain()
 	}
@@ -153,18 +156,19 @@ func writeRefusal(ctx context.Context, e env, in policy.Input, cfg *config.Confi
 	if kind == slop.KindSource || beforeKind == slop.KindSource {
 		scanner = slop.NewScanner(cfg)
 	}
-	base, err := slop.ScanWithBase(ctx, scanner, cfg, lm, priorPath, beforeKind, beforeBytes, claimBase)
+	var base, current slop.Result
+	if kind == slop.KindSource && beforeKind == slop.KindSource && renameSource == "" {
+		base, current, err = slop.ScanSourcePair(ctx, scanner, lm, rel, beforeBytes, afterBytes, claimBase)
+	} else {
+		base, err = slop.ScanWithBase(ctx, scanner, cfg, lm, priorPath, beforeKind, beforeBytes, claimBase)
+		if err == nil && !base.Comments.Malformed {
+			current, err = slop.ScanWithBase(ctx, scanner, cfg, lm, rel, kind, afterBytes, claimBase)
+		}
+	}
 	if err != nil {
 		return finish(combineWritePolicy(writeScanError(rel, err), uncertain()))
 	}
-	if base.Comments.Malformed {
-		return finish(uncertain())
-	}
-	current, err := slop.ScanWithBase(ctx, scanner, cfg, lm, rel, kind, afterBytes, claimBase)
-	if err != nil {
-		return finish(combineWritePolicy(writeScanError(rel, err), uncertain()))
-	}
-	if current.Comments.Malformed {
+	if base.Comments.Malformed || current.Comments.Malformed {
 		return finish(uncertain())
 	}
 	findings := slop.Introduced(current, base)
@@ -297,10 +301,111 @@ func writeApprovalBlock(message string) policy.Decision {
 		"\nThis session cannot ask the user, so the change is blocked. Hand it to the user.\n"}
 }
 
-func committedWriteConfig(ctx context.Context, repo *vcs.Repo, rev, path string) ([]byte, bool, error) {
+type writePolicyReader struct {
+	cmd         *exec.Cmd
+	in          io.WriteCloser
+	out         io.ReadCloser
+	frames      *bufio.Reader
+	batchFailed bool
+	unborn      bool
+}
+
+func loadWriteSlopPolicy(ctx context.Context, repo *vcs.Repo, rev string, cfg *config.Config, lm *config.LangMap) (gate.SlopPolicy, error) {
+	var reader writePolicyReader
+	defer reader.close()
+	policy, err := gate.LoadSlopPolicy(func(path string) ([]byte, bool, error) {
+		return reader.committedWriteConfig(ctx, repo, rev, path)
+	}, cfg, lm, 1)
+	if err != nil {
+		return policy, fmt.Errorf("%w", err)
+	}
+	return policy, nil
+}
+
+func (r *writePolicyReader) committedWriteConfig(ctx context.Context, repo *vcs.Repo, rev, path string) ([]byte, bool, error) {
+	if r.unborn {
+		return nil, false, nil
+	}
+	if repo.Kind != vcs.KindJJ && !r.batchFailed {
+		data, framed := r.batchBlob(ctx, repo.Root, path)
+		if framed {
+			if data != nil {
+				return data, true, nil
+			}
+			return r.inspect(ctx, repo, rev, path)
+		}
+		r.close()
+		r.batchFailed = true
+	}
 	if text, ok := repo.BaseContent(ctx, path, rev); ok {
 		return []byte(text), true, nil
 	}
+	return r.inspect(ctx, repo, rev, path)
+}
+
+func (r *writePolicyReader) start(ctx context.Context, root string) bool {
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch=%(objecttype) %(objectsize)")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return false
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		_ = in.Close()
+		_ = out.Close()
+		return false
+	}
+	r.cmd, r.in, r.out, r.frames = cmd, in, out, bufio.NewReader(out)
+	return true
+}
+
+func (r *writePolicyReader) close() {
+	if r.cmd != nil {
+		_ = r.in.Close()
+		_ = r.out.Close()
+		_ = r.cmd.Wait()
+		r.cmd = nil
+	}
+}
+
+func (r *writePolicyReader) batchBlob(ctx context.Context, root, path string) ([]byte, bool) {
+	if path != "substrate.json" && path != ".substrate/langmap.json" {
+		return nil, false
+	}
+	if r.cmd == nil && !r.start(ctx, root) {
+		return nil, false
+	}
+	object := "HEAD:" + path
+	if _, err := io.WriteString(r.in, object+"\n"); err != nil {
+		return nil, false
+	}
+	header, err := r.frames.ReadString('\n')
+	if err != nil {
+		return nil, false
+	}
+	if header == object+" missing\n" {
+		return nil, true
+	}
+	size, ok := strings.CutPrefix(strings.TrimSuffix(header, "\n"), "blob ")
+	n, err := strconv.Atoi(size)
+	if !ok || err != nil || n < 0 {
+		return nil, false
+	}
+	data := make([]byte, n)
+	if _, err := io.ReadFull(r.frames, data); err != nil {
+		return nil, false
+	}
+	end, err := r.frames.ReadByte()
+	return data, err == nil && end == '\n'
+}
+
+func (r *writePolicyReader) inspect(ctx context.Context, repo *vcs.Repo, rev, path string) ([]byte, bool, error) {
 	var result xshell.Result
 	var err error
 	if repo.Kind == vcs.KindJJ {
@@ -308,6 +413,7 @@ func committedWriteConfig(ctx context.Context, repo *vcs.Repo, rev, path string)
 	} else {
 		result, err = xshell.RunInC(ctx, repo.Root, "git", "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path)
 		if err == nil && result.Code != 0 && unbornWriteBase(ctx, repo.Root) {
+			r.unborn = true
 			return nil, false, nil
 		}
 	}

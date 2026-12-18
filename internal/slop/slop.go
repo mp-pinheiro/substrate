@@ -82,15 +82,29 @@ func ScanWithBase(ctx context.Context, s *comments.Scanner, cfg *config.Config, 
 		if err != nil {
 			return r, fmt.Errorf("scan %s: %w", rel, err)
 		}
-		r.Comments = fs
-		if line := fs.GeneratedLine; line != 0 {
-			r.Generated = generatedMarker(content, line)
-		}
+		return sourceResult(fs, content), nil
 	case KindMarkdown:
 		r.Prose = prose.ScanMarkdown(rel, content, cfg)
 		r.lines = strings.Split(string(content), "\n")
 	}
 	return r, nil
+}
+
+func ScanSourcePair(ctx context.Context, s *comments.Scanner, lm *config.LangMap, name string, before, after, claimBase []byte) (Result, Result, error) {
+	base, current, err := s.ScanPair(ctx, lm, name, before, after, claimBase)
+	if err != nil {
+		r := Result{Kind: KindSource, Name: name}
+		return r, r, fmt.Errorf("scan %s: %w", name, err)
+	}
+	return sourceResult(base, before), sourceResult(current, after), nil
+}
+
+func sourceResult(fs comments.FileScan, content []byte) Result {
+	r := Result{Kind: KindSource, Name: fs.Name, Comments: fs}
+	if line := fs.GeneratedLine; line != 0 {
+		r.Generated = generatedMarker(content, line)
+	}
+	return r
 }
 
 func Introduced(current, base Result) Introduction {
