@@ -1,8 +1,7 @@
 export SUBSTRATE_VENDOR_FROM_WORKTREE := "1"
 
 gate *ARGS: engine
-    test -x "{{justfile_directory()}}/build/dev/substrate-engine"
-    PATH="{{justfile_directory()}}/build/dev:$PATH" SUBSTRATE_ENGINE_BIN="{{justfile_directory()}}/build/dev/substrate-engine" substrate-engine gate {{ARGS}}
+    PATH="{{justfile_directory()}}/build/dev:$PATH" SUBSTRATE_ENGINE_BIN="{{justfile_directory()}}/build/dev/substrate-engine" sh -c '[ "$(command -v substrate-engine)" = "$SUBSTRATE_ENGINE_BIN" ] || { echo "just gate: substrate-engine does not resolve to $SUBSTRATE_ENGINE_BIN" >&2; exit 2; }; exec substrate-engine gate "$@"' gate {{ARGS}}
 
 battery *ARGS:
     bash test/run.sh {{ARGS}}

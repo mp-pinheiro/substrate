@@ -141,7 +141,9 @@ if [ "$failed" -gt 0 ]; then
         failed_names+=("$s")
         printf '\n===== %s\n' "$s"
         lines=$(wc -l < "$run_dir/$s.out")
-        if [ "$lines" -le 50 ]; then
+        if [ "${SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS:-}" != 1 ]; then
+            tail -25 "$run_dir/$s.out"
+        elif [ "$lines" -le 50 ]; then
             cat "$run_dir/$s.out"
         else
             head -25 "$run_dir/$s.out"
@@ -149,7 +151,7 @@ if [ "$failed" -gt 0 ]; then
             tail -25 "$run_dir/$s.out"
         fi
     done
-    printf '\nfailed suites: %s\n' "${failed_names[*]}"
+    [ "${SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS:-}" != 1 ] || printf '\nfailed suites: %s\n' "${failed_names[*]}"
 fi
 printf '\nbattery: %s suite(s), %s failed, %d ms wall\n' "${#selected[@]}" "$failed" "$elapsed"
 [ "$failed" -eq 0 ]

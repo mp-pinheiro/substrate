@@ -272,7 +272,10 @@ for plan in "${plans[@]}"; do
         if [ "$suite_diagnostics" -eq 1 ] && [ "$cmd_rc" -ne 0 ] && [ "$cmd" = 'bash test/run.sh' ] && [ -z "${diagnosed[$slot]+set}" ]; then
             diagnosed[$slot]=1
             printf '  suite diagnostics: %s (rc=%s)\n' "$cmd" "$cmd_rc"
-            awk '/^\[FAIL\] / { print; next } /^--- output of failing suites ---$/ { on = 1 } on { print } /^failed suites: / { on = 0 }' "$results/$slot.out" \
+            awk 'NR == FNR { if (/^failed suites: /) last = FNR; next }
+                !start && /^\[FAIL\] / { print; next }
+                !start && /^--- output of failing suites ---$/ { start = FNR }
+                start && (!last || FNR <= last) { print }' "$results/$slot.out" "$results/$slot.out" \
                 | while IFS= read -r ol; do printf '       | %s\n' "$ol"; done
         fi
         if [ "$cmd_rc" -eq 0 ]; then

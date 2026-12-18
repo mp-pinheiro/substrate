@@ -86,6 +86,7 @@ cat > "$T/test/run.sh" <<'EOF'
 echo run >> "$AUDIT_RUNS"
 printf '[ok]   passing-test       10 ms\n[FAIL] first-test         20 ms  (rc=1)\n[FAIL] second-test        30 ms  (rc=1)\n'
 printf '\n--- output of failing suites ---\n\n===== first-test\nfirst-test FAIL: named assertion\n'
+printf '%s\n' '--- output of failing suites ---' 'failed suites: nested-test' 'battery: 1 suite(s), 1 failed, 1 ms wall'
 for i in $(seq 1 30); do printf 'first-test stack %d\n' "$i"; done
 printf '\n===== second-test\nsecond-test FAIL: other assertion\n\nfailed suites: first-test second-test\n'
 printf '\nbattery: 3 suite(s), 2 failed, 60 ms wall\n'
@@ -95,7 +96,7 @@ for name in shared-a shared-b; do
     printf '%s\n' 'state: committed' '## Acceptance' '- [x] battery green :: bash test/run.sh' > "$T/.pi/plans/$name.md"
 done
 : > "$AUDIT_RUNS"
-default_out=$("$T/.substrate/audit.sh" 2>&1) && fail "a failing battery passed the audit: $default_out"
+default_out=$(env -u SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS "$T/.substrate/audit.sh" 2>&1) && fail "a failing battery passed the audit: $default_out"
 grep -q 'suite diagnostics\|^       | ' <<< "$default_out" && fail "default audit printed suite diagnostics: $default_out"
 [ "$(grep -c '^       > ' <<< "$default_out")" -eq 10 ] || fail "default audit changed its five-line excerpt: $default_out"
 : > "$AUDIT_RUNS"
@@ -106,6 +107,8 @@ out=$(SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS=1 "$T/.substrate/audit.sh" 2>&1) && fail
 grep -Fxq '       | failed suites: first-test second-test' <<< "$out" || fail "diagnostics omitted the failing suite names: $out"
 grep -Fxq '       | first-test FAIL: named assertion' <<< "$out" || fail "diagnostics omitted the first named assertion: $out"
 grep -Fxq '       | second-test FAIL: other assertion' <<< "$out" || fail "diagnostics omitted the second suite: $out"
+grep -Fxq '       | first-test stack 30' <<< "$out" || fail "nested battery output ended the diagnostics: $out"
+grep -Fxq '       | failed suites: nested-test' <<< "$out" || fail "diagnostics dropped nested suite output: $out"
 grep -Fq 'passing-test' <<< "$out" && fail "diagnostics reported a passing suite: $out"
 grep -Fq 'battery: 3 suite(s)' <<< "$(grep '^       | ' <<< "$out")" && fail "diagnostics repeated the battery summary: $out"
 [ "$(sed -n '/suite diagnostics/=' <<< "$out")" -lt "$(sed -n '/\[XX\] battery green/{=;q}' <<< "$out")" ] || fail "diagnostics followed claim reporting: $out"

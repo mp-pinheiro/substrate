@@ -31,7 +31,12 @@ mapfile -t resolved < "$T/resolved"
 [ "${resolved[1]:-}" = "$T/ahead/battery-path-tool" ] \
     || fail "suites resolved a tool to '${resolved[1]:-}', behind the gitleaks directory that follows it on PATH"
 
-BATTERY_PATH_FAIL=1 bash test/run.sh --only battery-path-test > "$T/fail.out" 2>&1 \
+BATTERY_PATH_FAIL=1 SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS='' bash test/run.sh --only battery-path-test > "$T/plain.out" 2>&1 \
+    && fail "a failing suite passed the battery: $(cat "$T/plain.out")"
+grep -q '^failed suites:' "$T/plain.out" && fail "default battery output gained the diagnostic footer: $(cat "$T/plain.out")"
+[ "$(tail -3 "$T/plain.out" | head -1)" = 'battery-path-test line 60' ] \
+    || fail "default battery tail no longer ends with the failing suite output: $(cat "$T/plain.out")"
+BATTERY_PATH_FAIL=1 SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS=1 bash test/run.sh --only battery-path-test > "$T/fail.out" 2>&1 \
     && fail "a failing suite passed the battery: $(cat "$T/fail.out")"
 grep -Fxq 'failed suites: battery-path-test' "$T/fail.out" || fail "failing suite names missing: $(cat "$T/fail.out")"
 grep -Fxq 'battery-path-test line 25' "$T/fail.out" && grep -Fxq 'battery-path-test line 36' "$T/fail.out" \
