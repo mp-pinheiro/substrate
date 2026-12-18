@@ -149,7 +149,34 @@ for (const command of [
 	"git status --short; git -C . status && substrate checkpoint --help",
 	"/tmp/git status && substrate checkpoint --help",
 	"git status && substrate checkpoint --message 'fix: real checkpoint' --path a.txt",
+	"git \rstatus && substrate checkpoint --help",
+	"\rgit status && substrate checkpoint --help",
+	"cd /tmp && git status && substrate checkpoint --help",
+	"substrate checkpoint --message \r --message --help --message 'fix: x' --path a.txt",
+	"$'\\x73ubstrate' checkpoint --message 'fix: x' --path a.txt",
+	"$'\\163ubstrate' checkpoint --message 'fix: x' --path a.txt",
+	"substrate $'\\x63heckpoint' --message 'fix: x' --path a.txt",
+	"$(printf substrate) checkpoint --message 'fix: x' --path a.txt",
+	"time -p ./bin/substrate checkpoint --message 'fix: x' --path a.txt",
+	"coproc ./bin/substrate checkpoint --message 'fix: x' --path a.txt",
+	"strace -f ./bin/substrate checkpoint --message 'fix: x' --path a.txt",
+	"substrate-engine checkpoint --message 'fix: x' --path a.txt",
+	"./build/substrate-engine checkpoint --message 'fix: x' --path a.txt",
+	"$'substrate\\0' checkpoint --message 'fix: x' --path a.txt",
+	"$'\\x{73}ubstrate' checkpoint --message 'fix: x' --path a.txt",
+	"nohup $(printf substrate) checkpoint --message 'fix: x' --path a.txt",
+	"true | xargs $(printf substrate) checkpoint --message 'fix: x' --path a.txt",
+	"./bin/substrat? checkpoint --message 'fix: x' --path a.txt",
+	"substrate check* --message 'fix: x' --path a.txt",
+	"$\"foo\" checkpoint --message 'fix: x' --path a.txt",
+	"ls() { cd /tmp; }; ls; git status && substrate checkpoint --help",
 ]) await bash(git, command, unboundCheckpoint);
+for (const command of [
+	"cat bin/substrate core/checkpoint.sh",
+	"git log --oneline -- bin/substrate internal/transaction/checkpoint.go",
+	"\"$EDITOR\" internal/transaction/checkpoint.go",
+	"T=$(mktemp -d); git clone -q ~/git/substrate \"$T/kit\"",
+]) await bash(git, command);
 await bash(git, "git status && ./bin/substrate checkpoint --help > usage.txt");
 await bash(git, "git --no-pager status --short && substrate checkpoint --help");
 await boundBash(git, (id) => `git status && ./bin/substrate checkpoint --help > usage.txt; echo --session ${id} >/dev/null`);

@@ -67,7 +67,7 @@ func JudgeBash(ctx context.Context, in Input, opts BashOptions) (BashVerdict, bo
 	j.bash = &r
 	list, ok := parseShell(in.Command)
 	if ok {
-		j.list(list, newShEnv(in.Cwd))
+		j.list(list, j.begin(in.Cwd))
 	}
 	if r.target == nil {
 		switch {

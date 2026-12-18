@@ -14,6 +14,7 @@ type shCommand struct {
 	redirects []shRedirect
 	group     *shList
 	subshell  bool
+	function  bool
 	loopVar   string
 	loopWords []shWord
 }
@@ -169,7 +170,7 @@ func (p *shParser) functionBody() *shCommand {
 		p.pos++
 	}
 	if body := p.group(); body != nil {
-		body.subshell = true
+		body.subshell, body.function = true, true
 		return body
 	}
 	return &shCommand{}

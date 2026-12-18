@@ -1,6 +1,10 @@
 package policy
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
 
 type partKind int
 
@@ -79,7 +83,7 @@ func (lx *shLexer) emitOp(op string) {
 func (lx *shLexer) next() {
 	c := lx.src[lx.pos]
 	switch {
-	case c == ' ' || c == '\t' || c == '\r':
+	case c == ' ' || c == '\t':
 		lx.pos++
 	case c == '\\' && lx.peek(1) == '\n':
 		lx.pos += 2
@@ -345,6 +349,7 @@ func (lx *shLexer) dollar(w *shWord, quoted bool) {
 		w.add(partLiteral, ansiCString(lx.untilUnescapedQuote()), true)
 	case next == '"' && !quoted:
 		lx.pos++
+		w.add(partVar, "", quoted)
 	case isNameStart(next):
 		end := lx.pos + 1
 		for end < len(lx.src) && isNameChar(lx.src[end]) {
@@ -421,26 +426,87 @@ func (lx *shLexer) balanced(open, closer byte) string {
 	return ""
 }
 
+var ansiEscapes = map[byte]byte{
+	'a': '\a', 'b': '\b', 'e': 0x1b, 'E': 0x1b, 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
+	'\\': '\\', '\'': '\'', '"': '"', '?': '?',
+}
+
 func ansiCString(raw string) string {
 	var b strings.Builder
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' || i+1 >= len(raw) {
+			if raw[i] == 0 {
+				break
+			}
 			b.WriteByte(raw[i])
 			continue
 		}
 		i++
-		switch raw[i] {
-		case 'n':
-			b.WriteByte('\n')
-		case 't':
-			b.WriteByte('\t')
-		case 'r':
-			b.WriteByte('\r')
-		default:
-			b.WriteByte(raw[i])
+		c := raw[i]
+		if e, ok := ansiEscapes[c]; ok {
+			b.WriteByte(e)
+			continue
 		}
+		var n uint64
+		switch {
+		case c >= '0' && c <= '7':
+			var width int
+			n, width = ansiDigits(raw[i:], 8, 3)
+			i += width - 1
+		case c == 'x' && i+1 < len(raw) && raw[i+1] == '{':
+			i += 2
+			for ; i < len(raw) && isHexDigit(raw[i]); i++ {
+				d, _ := strconv.ParseUint(raw[i:i+1], 16, 8)
+				n = (n*16 + d) & 0xff
+			}
+			if i >= len(raw) || raw[i] != '}' {
+				i--
+			}
+		case c == 'x' || c == 'u' || c == 'U':
+			var width int
+			n, width = ansiDigits(raw[i+1:], 16, map[byte]int{'x': 2, 'u': 4, 'U': 8}[c])
+			i += width
+			switch {
+			case width == 0:
+				b.WriteString(raw[i-1 : i+1])
+				continue
+			case c != 'x' && n != 0:
+				b.WriteString(string(utf8.AppendRune(nil, rune(n))))
+				continue
+			}
+		case c == 'c' && i+1 < len(raw):
+			i++
+			n = uint64(raw[i] & 0x1f)
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(c)
+			continue
+		}
+		if n == 0 {
+			break
+		}
+		b.WriteByte(byte(n))
 	}
 	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func ansiDigits(s string, base, limit int) (uint64, int) {
+	width := 0
+	for width < limit && width < len(s) {
+		if _, err := strconv.ParseUint(s[width:width+1], base, 8); err != nil {
+			break
+		}
+		width++
+	}
+	if width == 0 {
+		return 0, 0
+	}
+	n, _ := strconv.ParseUint(s[:width], base, 32)
+	return n, width
 }
 
 func isNameStart(c byte) bool {

@@ -36,6 +36,7 @@ type judge struct {
 	checkpointUnresolved bool
 	appended             int
 	unsafe               int
+	start                string
 }
 
 func newJudge(cfg *config.Config, repoRoot string) *judge {
@@ -48,8 +49,14 @@ func judgeShell(in Input, cfg *config.Config) *judge {
 		return nil
 	}
 	j := newJudge(cfg, in.RepoRoot)
-	j.list(list, newShEnv(EffectiveCwd(in.RepoRoot, in.Cwd)))
+	j.list(list, j.begin(EffectiveCwd(in.RepoRoot, in.Cwd)))
 	return j
+}
+
+func (j *judge) begin(cwd string) *shEnv {
+	env := newShEnv(cwd)
+	j.start = env.cwd
+	return env
 }
 
 func SanctionedSubstrateCommand(cmd string, cfg *config.Config, repoRoot, cwd string) bool {
@@ -122,6 +129,9 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		if c.subshell {
 			scope = env.clone()
 		}
+		if c.function {
+			j.unsafe++
+		}
 		j.list(c.group, scope)
 		return nil, ""
 	}
@@ -151,7 +161,7 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 	unwrapped, scope := unwrapCommand(argv, env)
 	if len(c.assigns) > 0 || len(unwrapped) != len(argv) {
 		j.unsafe++
-	} else if !helpSafeProgram(argv) {
+	} else if !helpSafeProgram(argv, func() bool { return j.gitStatusHere(env) }) {
 		j.unsafe++
 	}
 	if len(unwrapped) == 0 {
@@ -252,6 +262,7 @@ func (j *judge) stdinText(c *shCommand, env *shEnv) (string, bool) {
 }
 
 func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *finding, upstreamText string) *finding {
+	j.checkpointUnresolved = j.checkpointUnresolved || hiddenCheckpoint(argv)
 	name := programName(argv[0].val)
 	if j.bash != nil && env.state == cwdKnown && name != "git" && name != "jj" &&
 		name != "cd" && name != "pushd" && name != "popd" && name != "eval" && !shShells[name] {
@@ -322,7 +333,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		j.operands(args, env, false)
 	case name == "substrate" || name == "substrate-engine":
 		switch {
-		case name != "substrate" || len(args) == 0:
+		case len(args) == 0:
 		case !shellExact(args[0]):
 			j.checkpointUnresolved = j.checkpointUnresolved || mayNameCheckpoint(args[0])
 		case flat[0] == "checkpoint":

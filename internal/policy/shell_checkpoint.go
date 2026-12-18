@@ -1,13 +1,70 @@
 package policy
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/bashglob"
 )
 
 var helpSafeReaders = wordSet("cd ls cat head tail wc grep echo printf pwd true false test [ which type")
 
-func helpSafeProgram(argv []shArg) bool {
+func (j *judge) gitStatusHere(env *shEnv) bool {
+	if j.start == "" || env.state != cwdKnown || env.cwd != j.start {
+		return false
+	}
+	repo := enclosingRepo(j.start)
+	return repo != "" && repo == enclosingRepo(j.repoRoot)
+}
+
+func enclosingRepo(dir string) string {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func hiddenCheckpoint(argv []shArg) bool {
+	for i := range len(argv) - 1 {
+		cur, next := argv[i], argv[i+1]
+		if !mayBe(next, "checkpoint", false) {
+			continue
+		}
+		if !cur.val.static || i > 0 && (mayBe(cur, "substrate", true) || mayBe(cur, "substrate-engine", true)) {
+			return true
+		}
+		if i == 0 && (cur.val.glob || next.val.glob) && (mayBe(cur, "substrate", true) || mayBe(cur, "substrate-engine", true)) {
+			return true
+		}
+	}
+	return false
+}
+
+func mayBe(a shArg, name string, base bool) bool {
+	if !a.val.static {
+		return false
+	}
+	return slices.ContainsFunc(a.val.values, func(v string) bool {
+		if base {
+			v = filepath.Base(v)
+		}
+		return v == name || a.val.glob && bashglob.Match(v, name)
+	})
+}
+
+func helpSafeProgram(argv []shArg, gitHere func() bool) bool {
 	program, plain := argv[0].word.plain()
 	if !plain {
 		return false
@@ -22,15 +79,15 @@ func helpSafeProgram(argv []shArg) bool {
 	}
 	name := filepath.Base(program)
 	switch {
-	case name == "substrate":
-		return len(flat) > 0 && flat[0] == "checkpoint"
+	case name == "substrate" || name == "substrate-engine":
+		return len(flat) > 0 && flat[0] == "checkpoint" || len(flat) == 1 && flat[0] == "--help"
 	case name != program:
 		return false
 	case name == "git":
 		if len(flat) > 0 && flat[0] == "--no-pager" {
 			flat = flat[1:]
 		}
-		return len(flat) > 0 && flat[0] == "status"
+		return len(flat) > 0 && flat[0] == "status" && gitHere()
 	case name == "command":
 		return len(flat) > 0 && (flat[0] == "-v" || flat[0] == "-V")
 	case name == "printf":
