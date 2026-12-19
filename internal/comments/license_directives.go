@@ -2,22 +2,24 @@ package comments
 
 import (
 	_ "embed"
-	"regexp"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 //go:embed license-notices.txt
 var licenseNotices string
 
 var (
-	licenseTitle  = regexp.MustCompile(`(?i)^(?:(?:the )?MIT License(?: \((?:MIT|Expat)\))?|MIT No Attribution|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[0-4]|[234]-Clause))? License|Open Source License \(BSD [234]-Clause\)|The three[- ]clause BSD license \(https?://en\.wikipedia\.org/wiki/BSD_licenses\)|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|(?:the )?ISC License(?: \(ISC\))?):?$`)
-	licensedUnder = regexp.MustCompile(`(?i)^licensed under (?:the )?(?:MIT License|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[234]-Clause|style))? License|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|ISC License)\.?$`)
-	licenseURL    = regexp.MustCompile(`(?i)^https?://(?:(?:www\.)?apache\.org/licenses/LICENSE-2\.0(?:\.txt)?|(?:www\.)?mozilla\.org/MPL/2\.0/?|(?:www\.)?gnu\.org/licenses/(?:gpl|lgpl|agpl)(?:-[123]\.0)?(?:\.html)?/?|(?:www\.)?opensource\.org/licenses/(?:MIT|mit-license\.php)/?)[.]?$`)
-	spdxToken     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*(?::LicenseRef-[A-Za-z0-9.-]+)?\+?`)
+	licenseTitle  = lazyre.MustCompile(`(?i)^(?:(?:the )?MIT License(?: \((?:MIT|Expat)\))?|MIT No Attribution|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[0-4]|[234]-Clause))? License|Open Source License \(BSD [234]-Clause\)|The three[- ]clause BSD license \(https?://en\.wikipedia\.org/wiki/BSD_licenses\)|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|(?:the )?ISC License(?: \(ISC\))?):?$`)
+	licensedUnder = lazyre.MustCompile(`(?i)^licensed under (?:the )?(?:MIT License|Apache License(?:,? Version 2\.0)?|BSD(?:[- ](?:[234]-Clause|style))? License|GNU (?:Lesser |Affero |Library )?General Public License(?:,? (?:Version |v)[123](?:\.[01])?)?|Mozilla Public License(?:,? (?:Version |v\.? ?)[12]\.0)?|ISC License)\.?$`)
+	licenseURL    = lazyre.MustCompile(`(?i)^https?://(?:(?:www\.)?apache\.org/licenses/LICENSE-2\.0(?:\.txt)?|(?:www\.)?mozilla\.org/MPL/2\.0/?|(?:www\.)?gnu\.org/licenses/(?:gpl|lgpl|agpl)(?:-[123]\.0)?(?:\.html)?/?|(?:www\.)?opensource\.org/licenses/(?:MIT|mit-license\.php)/?)[.]?$`)
+	spdxToken     = lazyre.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*(?::LicenseRef-[A-Za-z0-9.-]+)?\+?`)
 
 	licenseTypography = strings.NewReplacer("``", `"`, "''", `"`, "“", `"`, "”", `"`, "https://", "http://")
-	licenseStarts     = indexLicenseNotices()
+	licenseStarts     = sync.OnceValue(indexLicenseNotices)
 )
 
 func indexLicenseNotices() map[string][][]string {
@@ -148,7 +150,7 @@ func licenseTextPrefix(text string) bool {
 	for i, word := range words {
 		words[i] = licenseWordValue(word)
 	}
-	for _, candidate := range licenseStarts[words[0]] {
+	for _, candidate := range licenseStarts()[words[0]] {
 		if len(words) <= len(candidate) && slices.Equal(words, candidate[:len(words)]) {
 			return true
 		}

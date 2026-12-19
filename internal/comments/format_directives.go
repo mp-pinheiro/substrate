@@ -1,9 +1,9 @@
 package comments
 
-import "regexp"
+import "github.com/mp-pinheiro/substrate/internal/lazyre"
 
 var (
-	pythonCoveragePragma = regexp.MustCompile(`^(?i:pragma(?:[: \t])?[ \t]*no[ \t]*(?:cover|branch))(?:[ \t]+(?:-[ \t]+\S.*|\([^()\n]+\)))?$`)
-	flowPragma           = regexp.MustCompile(`^@(?:flow(?:[ \t]+strict(?:-local)?)?|noflow)$`)
-	istanbulPragma       = regexp.MustCompile(`^istanbul[ \t]+ignore[ \t]+(?:if|else|next|file)\b`)
+	pythonCoveragePragma = lazyre.MustCompile(`^(?i:pragma(?:[: \t])?[ \t]*no[ \t]*(?:cover|branch))(?:[ \t]+(?:-[ \t]+\S.*|\([^()\n]+\)))?$`)
+	flowPragma           = lazyre.MustCompile(`^@(?:flow(?:[ \t]+strict(?:-local)?)?|noflow)$`)
+	istanbulPragma       = lazyre.MustCompile(`^istanbul[ \t]+ignore[ \t]+(?:if|else|next|file)\b`)
 )

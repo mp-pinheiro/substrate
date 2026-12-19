@@ -2,13 +2,13 @@ package prose
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type Context int
@@ -58,7 +58,7 @@ type FileScan struct {
 	marked       map[int]bool
 }
 
-var conventionalSubject = regexp.MustCompile(`^[a-z][a-z0-9-]*(?:\([^\r\n)]+\))?!?:[ \t]+`)
+var conventionalSubject = lazyre.MustCompile(`^[a-z][a-z0-9-]*(?:\([^\r\n)]+\))?!?:[ \t]+`)
 
 func CheckText(name, text string, ctx Context, cfg *config.Config) []Finding {
 	text = stripInline(text, false, nil, false).text

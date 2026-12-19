@@ -1,11 +1,12 @@
 package comments
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 func isSpaceByte(b byte) bool {
@@ -93,7 +94,7 @@ type scriptTOML string
 const tomlDigits = `[0-9](?:_?[0-9])*`
 const tomlDecimal = `(?:0|[1-9](?:_?[0-9])*)`
 
-var tomlAtom = regexp.MustCompile(`^(?:true|false|[-+]?(?:inf|nan|` + tomlDecimal + `(?:\.` + tomlDigits + `)?(?:[eE][-+]?` + tomlDigits + `)?)` +
+var tomlAtom = lazyre.MustCompile(`^(?:true|false|[-+]?(?:inf|nan|` + tomlDecimal + `(?:\.` + tomlDigits + `)?(?:[eE][-+]?` + tomlDigits + `)?)` +
 	`|0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*` +
 	`|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[-+][0-9]{2}:[0-9]{2})?)?` +
 	`|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)$`)

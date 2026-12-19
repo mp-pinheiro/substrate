@@ -3,8 +3,10 @@ package policy
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"sync"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type wrapperSpec struct {
@@ -38,12 +40,14 @@ var shWrappers = map[string]wrapperSpec{
 	"time":     {shortValues: "fo"},
 }
 
-func wordSet(words string) map[string]bool {
-	set := map[string]bool{}
-	for _, w := range strings.Fields(words) {
-		set[w] = true
-	}
-	return set
+func wordSet(words string) func() map[string]bool {
+	return sync.OnceValue(func() map[string]bool {
+		set := map[string]bool{}
+		for _, w := range strings.Fields(words) {
+			set[w] = true
+		}
+		return set
+	})
 }
 
 var (
@@ -76,7 +80,7 @@ var (
 		bookmark/delete bookmark/track bookmark/untrack file/track file/untrack split`)
 	findActions   = wordSet("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls")
 	findNameTests = wordSet("-name -iname -path -ipath -wholename -iwholename -lname -ilname")
-	reSedPrint    = regexp.MustCompile(`^[0-9,$ ]*[pP=]$`)
+	reSedPrint    = lazyre.MustCompile(`^[0-9,$ ]*[pP=]$`)
 )
 
 func programName(v wordValue) string {
@@ -243,7 +247,7 @@ func operandsOf(args []string) []string {
 }
 
 func readOnlyProgram(name string, args []string) bool {
-	if shReadOnly[name] || shNameProducers[name] {
+	if shReadOnly()[name] || shNameProducers()[name] {
 		return true
 	}
 	switch name {
@@ -261,7 +265,7 @@ func readOnlyProgram(name string, args []string) bool {
 		return !hasShortFlag(args, 'w') && !hasLongFlag(args, "--write")
 	case "go":
 		ops := operandsOf(args)
-		return len(ops) > 0 && wordSet("version list doc vet help")[ops[0]]
+		return len(ops) > 0 && wordSet("version list doc vet help")()[ops[0]]
 	}
 	return false
 }

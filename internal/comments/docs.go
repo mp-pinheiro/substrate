@@ -2,10 +2,11 @@ package comments
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type DocSpan struct {
@@ -16,12 +17,12 @@ type DocSpan struct {
 }
 
 var (
-	docDeclPrefix = regexp.MustCompile(`^(?:(?:export|default|declare|async|abstract|public|protected|private|static|readonly|override|accessor|final|local)[ \t]+)*` +
+	docDeclPrefix = lazyre.MustCompile(`^(?:(?:export|default|declare|async|abstract|public|protected|private|static|readonly|override|accessor|final|local)[ \t]+)*` +
 		`(?:func(?:[ \t]*\([^)]*\))?|function\*?|def|class|interface|enum|namespace|struct|type|const|let|var)[ \t]+([\pL_$][\pL\pN_$]*)`)
-	docMethodName = regexp.MustCompile(`^(?:(?:async|public|private|protected|static|readonly|abstract|override|accessor|get|set)[ \t]+)*` +
+	docMethodName = lazyre.MustCompile(`^(?:(?:async|public|private|protected|static|readonly|abstract|override|accessor|get|set)[ \t]+)*` +
 		`(?:[*#])?([\pL_$][\pL\pN_$]*)(?:<[^>]*>)?[ \t]*(?:\(|[?!]?[ \t]*[:=])`)
-	cxxDocName = regexp.MustCompile(`^(?:[\pL_][\pL\pN_:<>]*[ \t*&]+)+([\pL_~][\pL\pN_]*)[ \t]*(?:\(|[;=])`)
-	firstSentenceEnd = regexp.MustCompile(`[.!?](?:[[:space:]]|$)`)
+	cxxDocName = lazyre.MustCompile(`^(?:[\pL_][\pL\pN_:<>]*[ \t*&]+)+([\pL_~][\pL\pN_]*)[ \t]*(?:\(|[;=])`)
+	firstSentenceEnd = lazyre.MustCompile(`[.!?](?:[[:space:]]|$)`)
 )
 
 func (c sourceComment) docSpan(name, lang string, code []string) DocSpan {

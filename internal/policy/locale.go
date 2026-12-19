@@ -1,9 +1,9 @@
 package policy
 
 import (
-	"regexp"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -15,14 +15,14 @@ const utf8SpaceBody = `\t\n\v\f\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2
 
 // Compiled twice because LC_ALL can differ between calls within one process.
 type localeRegexp struct {
-	ascii *regexp.Regexp
-	utf8  *regexp.Regexp
+	ascii *lazyre.Regexp
+	utf8  *lazyre.Regexp
 }
 
 func compileLocaleRegexp(pattern string) localeRegexp {
 	return localeRegexp{
-		ascii: regexp.MustCompile(pattern),
-		utf8:  regexp.MustCompile(strings.ReplaceAll(pattern, posixSpaceToken, utf8SpaceBody)),
+		ascii: lazyre.MustCompile(pattern),
+		utf8:  lazyre.MustCompile(strings.ReplaceAll(pattern, posixSpaceToken, utf8SpaceBody)),
 	}
 }
 

@@ -6,12 +6,13 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	shellcheckRe = regexp.MustCompile(`^[[:space:]]*#[[:space:]]*shellcheck`)
-	todoRemoveRe = regexp.MustCompile(`todo:?[[:space:]]remove[[:space:]]in[[:space:]]`)
-	intentTodoRemoveRe = regexp.MustCompile(`(?i)` + todoRemoveRe.String())
+	shellcheckRe = lazyre.MustCompile(`^[[:space:]]*#[[:space:]]*shellcheck`)
+	todoRemoveRe = lazyre.MustCompile(`todo:?[[:space:]]remove[[:space:]]in[[:space:]]`)
+	intentTodoRemoveRe = lazyre.MustCompile(`(?i)` + todoRemoveRe.String())
 )
 
 func buildAllowTagsRegex(cfg *config.Config) *regexp.Regexp {
@@ -28,9 +29,9 @@ func buildAllowTagsRegex(cfg *config.Config) *regexp.Regexp {
 
 const commentMarker = "gate:allow-comment"
 
-var markerRe = regexp.MustCompile(`\bgate:allow-[\w-]+`)
+var markerRe = lazyre.MustCompile(`\bgate:allow-[\w-]+`)
 
-var bareMarkers = regexp.MustCompile(`^gate:allow-[\w-]+(?:[ \t]+gate:allow-[\w-]+)*$`)
+var bareMarkers = lazyre.MustCompile(`^gate:allow-[\w-]+(?:[ \t]+gate:allow-[\w-]+)*$`)
 
 func removeCommentMarker(kind string) string {
 	if kind == commentMarker {

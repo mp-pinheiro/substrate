@@ -6,10 +6,11 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	reKitMention    = regexp.MustCompile(`(^|[^A-Za-z0-9_])\.substrate([^A-Za-z0-9_.-]|$)`)
+	reKitMention    = lazyre.MustCompile(`(^|[^A-Za-z0-9_])\.substrate([^A-Za-z0-9_.-]|$)`)
 	xargsValueFlags = wordSet("-n -I -P -L -d -s -E -j --max-args --max-procs --delimiter")
 	fdExecFlags     = wordSet("-x --exec -X --exec-batch")
 )
@@ -166,13 +167,13 @@ func (j *judge) find(args []shArg, flat []string, env *shEnv) *finding {
 		switch {
 		case a == "!" || a == "-not":
 			negated, inExpression = true, true
-		case fdExecFlags[a] || a == "-exec" || a == "-execdir" || a == "-ok" || a == "-okdir":
+		case fdExecFlags()[a] || a == "-exec" || a == "-execdir" || a == "-ok" || a == "-okdir":
 			end, readOnly := j.execCommand(args, flat, i+1, env)
 			acting = acting || !readOnly
 			i = end
-		case findActions[a]:
+		case findActions()[a]:
 			acting = true
-		case findNameTests[a] && i+1 < len(flat):
+		case findNameTests()[a] && i+1 < len(flat):
 			pruned := i+2 < len(flat) && flat[i+2] == "-prune"
 			if named == nil && !wasNegated && !pruned {
 				named = j.namePattern(flat[i+1])
@@ -286,12 +287,12 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 	} else if v.commitForm() && governedVCSCommit(v, env) {
 		j.add(&finding{level: LevelBlock, label: "direct commit"})
 	}
-	readOnly, treeSafe := gitReadOnly, gitTreeSafe
+	readOnly, treeSafe := gitReadOnly(), gitTreeSafe()
 	sub, at := v.verb, v.verbIndex+1
 	scopedCwd := v.workTree
 	if name == "jj" {
 		scopedCwd = v.cwd
-		readOnly, treeSafe = jjReadOnly, jjTreeSafe
+		readOnly, treeSafe = jjReadOnly(), jjTreeSafe()
 		if v.subIndex >= 0 {
 			sub += "/" + v.subcommand
 			at = v.subIndex + 1

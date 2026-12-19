@@ -2,7 +2,6 @@ package policy
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/recovery"
@@ -78,7 +77,7 @@ func block(format string, a ...any) Decision {
 
 // A6: grep is line-oriented; split the subject and test each line so RE2
 // classes like [[:space:]] never span a newline the way (?s)/(?m) would.
-func matchAnyLine(re *regexp.Regexp, subject string) bool {
+func matchAnyLine(re interface{ MatchString(string) bool }, subject string) bool {
 	for _, line := range strings.Split(subject, "\n") {
 		if re.MatchString(line) {
 			return true

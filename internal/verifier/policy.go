@@ -11,6 +11,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/fastio"
 )
 
 type declaration struct {
@@ -50,7 +51,7 @@ func Load(profileDir string, cfg *config.Config) (*Policy, error) {
 			return nil, fmt.Errorf("verifier policy: invalid profile name %q", name)
 		}
 		path := filepath.Join(profileDir, name, "profile.json")
-		data, err := os.ReadFile(path)
+		data, err := fastio.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("verifier policy: %w", err)
 		}

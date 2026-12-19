@@ -1,15 +1,16 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const luaVersion = `(?:[<>][ \t]*)?(?:5\.[1-4]|JIT)`
 
 var (
-	luaLSVersion    = regexp.MustCompile(`^` + luaVersion + `(?:[ \t]*,[ \t]*` + luaVersion + `)*$`)
-	luaOperatorName = regexp.MustCompile(`^` + identifier)
+	luaLSVersion    = lazyre.MustCompile(`^` + luaVersion + `(?:[ \t]*,[ \t]*` + luaVersion + `)*$`)
+	luaOperatorName = lazyre.MustCompile(`^` + identifier)
 )
 
 func luaLSOperator(text string) bool {

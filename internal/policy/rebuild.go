@@ -5,12 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mp-pinheiro/substrate/internal/fastio"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type rebuildReplacement struct {
@@ -222,7 +224,7 @@ func readRebuildFile(path string) (rebuildFile, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return rebuildFile{}, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := fastio.ReadFile(path)
 	if err != nil {
 		return rebuildFile{}, false
 	}
@@ -324,9 +326,9 @@ func insertedDiffText(rows []string) string {
 }
 
 var (
-	bareHashlineRange   = regexp.MustCompile(`^[1-9][0-9]*[\s.=\-…]+[1-9][0-9]*\s*:$`)
-	hashlineSnapshotRow = regexp.MustCompile(`^[1-9][0-9]*[:|]`)
-	hashlineBullet      = regexp.MustCompile(`^-\x20\S`)
+	bareHashlineRange   = lazyre.MustCompile(`^[1-9][0-9]*[\s.=\-…]+[1-9][0-9]*\s*:$`)
+	hashlineSnapshotRow = lazyre.MustCompile(`^[1-9][0-9]*[:|]`)
+	hashlineBullet      = lazyre.MustCompile(`^-\x20\S`)
 )
 
 func hashlineEditText(rows []string) string {
@@ -367,10 +369,10 @@ func hashlineEditText(rows []string) string {
 }
 
 var (
-	ompNumberedRow  = regexp.MustCompile(`^(?:>>>(?:\s|\x{0085})*|>>(?:\s|\x{0085})*)?(?:[+*-](?:\s|\x{0085})*)?([0-9]+)[:|]`)
-	ompStrictHeader = regexp.MustCompile(`^\[[^#\r\n]+#[0-9A-Fa-f]{4}\]$`)
-	ompLooseHeader  = regexp.MustCompile(`^\[[^#\r\n]+#[^ \t\r\n]*\]$`)
-	ompElidedRange  = regexp.MustCompile(`^[1-9][0-9]*\s*-\s*[1-9][0-9]*:.*(?:…|\.\.\.)`)
+	ompNumberedRow  = lazyre.MustCompile(`^(?:>>>(?:\s|\x{0085})*|>>(?:\s|\x{0085})*)?(?:[+*-](?:\s|\x{0085})*)?([0-9]+)[:|]`)
+	ompStrictHeader = lazyre.MustCompile(`^\[[^#\r\n]+#[0-9A-Fa-f]{4}\]$`)
+	ompLooseHeader  = lazyre.MustCompile(`^\[[^#\r\n]+#[^ \t\r\n]*\]$`)
+	ompElidedRange  = lazyre.MustCompile(`^[1-9][0-9]*\s*-\s*[1-9][0-9]*:.*(?:…|\.\.\.)`)
 )
 
 func rebuildOMPWrite(text string) (string, bool) {

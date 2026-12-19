@@ -1,14 +1,15 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const maxLicenseHolderWords = 16
 const maxLicenseHolderBytes = 200
 
-var licenseRole = regexp.MustCompile(`(?i)^(?:the )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|organi[sz]ation|library|suppliers?)(?: (?:and(?:/or)?|or) (?:the |its |their )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|suppliers?))*$`)
+var licenseRole = lazyre.MustCompile(`(?i)^(?:the )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|organi[sz]ation|library|suppliers?)(?: (?:and(?:/or)?|or) (?:the |its |their )?(?:copyright )?(?:holders?|owners?|authors?|contributors?|regents|suppliers?))*$`)
 
 type licenseWord struct {
 	value string
@@ -18,7 +19,7 @@ type licenseWord struct {
 
 func lastLicenseWord(words []licenseWord) int {
 	last := 0
-	for _, pattern := range licenseStarts[words[0].value] {
+	for _, pattern := range licenseStarts()[words[0].value] {
 		pos, size := 0, 0
 		for i, part := range pattern {
 			n := matchLicensePart(part, pattern[i+1:], words[pos:])

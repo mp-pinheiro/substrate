@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type Baseline struct {
@@ -69,7 +70,7 @@ func (b *Baseline) Metric(key string) (float64, bool) {
 	return parseMetricValue(raw)
 }
 
-var wholeNumberPattern = regexp.MustCompile(`^[0-9]+$`)
+var wholeNumberPattern = lazyre.MustCompile(`^[0-9]+$`)
 
 type MetricNotWholeNumberError struct {
 	Key string

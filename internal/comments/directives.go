@@ -3,10 +3,10 @@ package comments
 import (
 	"go/build/constraint"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -18,28 +18,28 @@ const (
 )
 
 var (
-	shebang = regexp.MustCompile(`^#![ \t]*/[^ \t]+(?:[ \t]+.+)?$`)
-	codingCookie = regexp.MustCompile(`^(?:coding[:=][ \t]*[-a-zA-Z0-9_.]+|-\*-[ \t]*coding:[ \t]*[-a-zA-Z0-9_.]+[ \t]*;?[ \t]*-\*-)$`)
-	emacsModeline = regexp.MustCompile(`^-\*-[ \t]*(?:[a-zA-Z0-9_+-]+|[a-zA-Z0-9_-]+:[ \t]*[^;]+(?:;[ \t]*[a-zA-Z0-9_-]+:[ \t]*[^;]+)*;?)[ \t]*-\*-$`)
-	vimModeline = regexp.MustCompile(`^(vi|ex|[vV]im(?:[<>=]?[0-9]+)?):[ \t]*(.+)$`)
-	vimOption = regexp.MustCompile(`^(?:[A-Za-z][0-9A-Za-z]*=[^\t ]+|(?:no|inv)?(?:et|expandtab|ai|autoindent|si|smartindent|ci|cindent|wrap|list|nu|number|rnu|relativenumber|spell|fen|foldenable|bomb|bin|binary|eol|endofline|fixeol|fixendofline|sta|smarttab|ml|modeline))$`)
-	versionPin = regexp.MustCompile(`(?i)^v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][-.0-9a-z]+)*$`)
-	gitSHA = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
-	frozenTag = regexp.MustCompile(`^frozen: [^\s~^:?*\[\\]+$`)
-	goRequiredVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z.-]+)*$`)
-	goIndirect = regexp.MustCompile(`^indirect(?:;[ \t]+\S.*)?$`)
-	goPragma = regexp.MustCompile(`^(?:go:(?:noescape|norace|nosplit|noinline|nocheckptr|systemstack|nowritebarrier(?:rec)?|yeswritebarrierrec|cgo_unsafe_args|uintptrkeepalive|uintptrescapes|registerparams|nointerface)|go:linkname[ \t]+` + identifier + `(?:[ \t]+[^ \t]+)?|line[ \t]+[^\n]+:[1-9][0-9]*(?::[1-9][0-9]*)?)$`)
-	goNolint = regexp.MustCompile(`^nolint(?::[a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*)?(?:[ \t]+//[ \t]*.*)?$`)
-	goLinter = regexp.MustCompile(`^(?:lint:(?:file-)?ignore[ \t]+[A-Z]+[0-9]+(?:,[A-Z]+[0-9]+)*[ \t]+\S.*|revive:(?:enable|disable(?:-line|-next-line)?)(?::[a-z][a-z0-9-]*)?(?:[ \t]+\S.*)?)$`)
-	goDebug = regexp.MustCompile(`^go:debug[ \t]+[a-z][a-z0-9]*=[^ \t]*$`)
-	goWasm = regexp.MustCompile(`^go:(?:wasmimport[ \t]+\S+[ \t]+\S+|wasmexport[ \t]+\S+)$`)
-	goMain = regexp.MustCompile(`^[ \t]*package[ \t]+main(?:[ \t;]|$)`)
-	cgoExport = regexp.MustCompile(`^export[ \t]+(` + identifier + `)$`)
-	goSec = regexp.MustCompile(`^(?:#nosec|gosec:disable)(?:[ \t]+G[0-9]{3}(?:[ \t,]+G[0-9]{3})*)?(?:[ \t]+--[ \t]+\S.*)?$`)
-	shellCheckPair = regexp.MustCompile(`^([a-z-]+)=(?:"([^"\n]*)"|'([^'\n]*)'|([^ \t#]+))(?:[ \t]+|$)`)
-	shellCheckCodes = regexp.MustCompile(`^(?:all|(?:SC)?[0-9]+(?:-(?:SC)?[0-9]+)?)(?:,(?:all|(?:SC)?[0-9]+(?:-(?:SC)?[0-9]+)?))*$`)
+	shebang = lazyre.MustCompile(`^#![ \t]*/[^ \t]+(?:[ \t]+.+)?$`)
+	codingCookie = lazyre.MustCompile(`^(?:coding[:=][ \t]*[-a-zA-Z0-9_.]+|-\*-[ \t]*coding:[ \t]*[-a-zA-Z0-9_.]+[ \t]*;?[ \t]*-\*-)$`)
+	emacsModeline = lazyre.MustCompile(`^-\*-[ \t]*(?:[a-zA-Z0-9_+-]+|[a-zA-Z0-9_-]+:[ \t]*[^;]+(?:;[ \t]*[a-zA-Z0-9_-]+:[ \t]*[^;]+)*;?)[ \t]*-\*-$`)
+	vimModeline = lazyre.MustCompile(`^(vi|ex|[vV]im(?:[<>=]?[0-9]+)?):[ \t]*(.+)$`)
+	vimOption = lazyre.MustCompile(`^(?:[A-Za-z][0-9A-Za-z]*=[^\t ]+|(?:no|inv)?(?:et|expandtab|ai|autoindent|si|smartindent|ci|cindent|wrap|list|nu|number|rnu|relativenumber|spell|fen|foldenable|bomb|bin|binary|eol|endofline|fixeol|fixendofline|sta|smarttab|ml|modeline))$`)
+	versionPin = lazyre.MustCompile(`(?i)^v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][-.0-9a-z]+)*$`)
+	gitSHA = lazyre.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
+	frozenTag = lazyre.MustCompile(`^frozen: [^\s~^:?*\[\\]+$`)
+	goRequiredVersion = lazyre.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z.-]+)*$`)
+	goIndirect = lazyre.MustCompile(`^indirect(?:;[ \t]+\S.*)?$`)
+	goPragma = lazyre.MustCompile(`^(?:go:(?:noescape|norace|nosplit|noinline|nocheckptr|systemstack|nowritebarrier(?:rec)?|yeswritebarrierrec|cgo_unsafe_args|uintptrkeepalive|uintptrescapes|registerparams|nointerface)|go:linkname[ \t]+` + identifier + `(?:[ \t]+[^ \t]+)?|line[ \t]+[^\n]+:[1-9][0-9]*(?::[1-9][0-9]*)?)$`)
+	goNolint = lazyre.MustCompile(`^nolint(?::[a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*)?(?:[ \t]+//[ \t]*.*)?$`)
+	goLinter = lazyre.MustCompile(`^(?:lint:(?:file-)?ignore[ \t]+[A-Z]+[0-9]+(?:,[A-Z]+[0-9]+)*[ \t]+\S.*|revive:(?:enable|disable(?:-line|-next-line)?)(?::[a-z][a-z0-9-]*)?(?:[ \t]+\S.*)?)$`)
+	goDebug = lazyre.MustCompile(`^go:debug[ \t]+[a-z][a-z0-9]*=[^ \t]*$`)
+	goWasm = lazyre.MustCompile(`^go:(?:wasmimport[ \t]+\S+[ \t]+\S+|wasmexport[ \t]+\S+)$`)
+	goMain = lazyre.MustCompile(`^[ \t]*package[ \t]+main(?:[ \t;]|$)`)
+	cgoExport = lazyre.MustCompile(`^export[ \t]+(` + identifier + `)$`)
+	goSec = lazyre.MustCompile(`^(?:#nosec|gosec:disable)(?:[ \t]+G[0-9]{3}(?:[ \t,]+G[0-9]{3})*)?(?:[ \t]+--[ \t]+\S.*)?$`)
+	shellCheckPair = lazyre.MustCompile(`^([a-z-]+)=(?:"([^"\n]*)"|'([^'\n]*)'|([^ \t#]+))(?:[ \t]+|$)`)
+	shellCheckCodes = lazyre.MustCompile(`^(?:all|(?:SC)?[0-9]+(?:-(?:SC)?[0-9]+)?)(?:,(?:all|(?:SC)?[0-9]+(?:-(?:SC)?[0-9]+)?))*$`)
 	noqa = `(?i:noqa)(?:[ \t]*:[ \t]*` + pyLintCodes + `)?(?:[ \t]+#.*)?`
-	pythonControl = regexp.MustCompile(`^(?:` + noqa +
+	pythonControl = lazyre.MustCompile(`^(?:` + noqa +
 		`|(?:ruff|flake8):[ \t]*` + noqa + `|ruff:[ \t]*ignore\[[ \t]*` + pyLintCodes + `[ \t]*\](?:[ \t]+#.*)?` +
 		`|pyright:[ \t]*(?:strict|basic|standard|ignore(?:\[[a-zA-Z0-9_, \t]+\])?|report[A-Za-z]+[ \t]*=[ \t]*(?:none|information|warning|error|true|false)(?:[ \t]*,[ \t]*report[A-Za-z]+[ \t]*=[ \t]*(?:none|information|warning|error|true|false))*)` +
 		`|mypy:[ \t]*(?:[a-z][a-z0-9_-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|[^ \t,]+))?)(?:[ \t]*,[ \t]*(?:[a-z][a-z0-9_-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|[^ \t,]+))?))*` +
@@ -47,35 +47,35 @@ var (
 		`|fmt:[ \t]*(?:off|on|skip)|yapf:[ \t]*(?:enable|disable)` +
 		`|(?:ruff:[ \t]*)?isort:[ \t]*(?:skip(?:_file)?|off|on|split)|isort:[ \t]*dont-add-imports|nosec(?:[ \t]+B[0-9]{3}(?:[ \t,]+B[0-9]{3})*)?` +
 		`|pyre-(?:ignore|fixme)(?:\[[0-9]+(?:,[ \t]*[0-9]+)*\])?(?:(?:[ \t]*:[ \t]*|[ \t]+#[ \t]*)\S.*)?)$`)
-	pythonTypeIgnore = regexp.MustCompile(`^type:[ \t]*ignore(?:[ \t]*\[[ \t]*[a-z0-9_-]+(?:[ \t]*,[ \t]*[a-z0-9_-]+)*[ \t]*\])?(?:[ \t]+#.*)?$`)
-	pythonTypeSite = regexp.MustCompile(`(?:^\s*(?:(?:async\s+)?(?:def|for|with)\b)|(?:^|[^!=:<>])=(?:[^=]|$)|[,()\[\]][ \t]*:?[ \t]*$)`)
-	eslintLine = regexp.MustCompile(`^eslint-disable-(?:next-line|line)(?:[ \t]+` + lintNames + `)?(?:[ \t]+--+[ \t]+\S.*)?$`)
-	eslintBlock = regexp.MustCompile(`^(?:eslint-(?:disable|enable)(?:[ \t]+` + lintNames + `)?|globals?[ \t]+` + jsName +
+	pythonTypeIgnore = lazyre.MustCompile(`^type:[ \t]*ignore(?:[ \t]*\[[ \t]*[a-z0-9_-]+(?:[ \t]*,[ \t]*[a-z0-9_-]+)*[ \t]*\])?(?:[ \t]+#.*)?$`)
+	pythonTypeSite = lazyre.MustCompile(`(?:^\s*(?:(?:async\s+)?(?:def|for|with)\b)|(?:^|[^!=:<>])=(?:[^=]|$)|[,()\[\]][ \t]*:?[ \t]*$)`)
+	eslintLine = lazyre.MustCompile(`^eslint-disable-(?:next-line|line)(?:[ \t]+` + lintNames + `)?(?:[ \t]+--+[ \t]+\S.*)?$`)
+	eslintBlock = lazyre.MustCompile(`^(?:eslint-(?:disable|enable)(?:[ \t]+` + lintNames + `)?|globals?[ \t]+` + jsName +
 		`(?::(?:readonly|readable|writable|writeable|off|true|false))?(?:(?:[ \t]*,[ \t]*|[ \t]+)` + jsName + `(?::(?:readonly|readable|writable|writeable|off|true|false))?)*` +
 		`|eslint[ \t]+(?:["']?` + lintName + `["']?[ \t]*:[ \t]*(?:[012]|"(?:off|warn|error)"|'(?:off|warn|error)'|\[[^\n]+\]))(?:[ \t]*,[ \t]*(?:["']?` + lintName + `["']?[ \t]*:[ \t]*(?:[012]|"(?:off|warn|error)"|'(?:off|warn|error)'|\[[^\n]+\])))*)(?:[ \t]+--+[ \t]+\S.*)?$`)
-	jsControl = regexp.MustCompile(`^(?:prettier-ignore|@ts-(?:ignore|expect-error)(?:(?:[ \t]+|[ \t]*:[ \t]*)\S.*)?` +
+	jsControl = lazyre.MustCompile(`^(?:prettier-ignore|@ts-(?:ignore|expect-error)(?:(?:[ \t]+|[ \t]*:[ \t]*)\S.*)?` +
 		`|biome-ignore(?:-start|-end)?[ \t]+[a-z]+(?:/[a-zA-Z0-9_-]+)*(?:[ \t]*\([^()]+\))?[ \t]*:[ \t]+\S.*` +
 		`|oxlint-(?:disable|enable|disable-line|disable-next-line)(?:[ \t]+` + lintNames + `)?(?:[ \t]+-+[ \t]+\S.*)?` +
 		`|deno-lint-ignore(?:[ \t]+` + lintName + `)*|deno-fmt-ignore|(?:c8|v8)[ \t]+ignore[ \t]+(?:next(?:[ \t]+[0-9]+)?|start|stop|if|else|file))$`)
-	biomeFile = regexp.MustCompile(`^biome-ignore-all[ \t]+[a-z]+(?:/[a-zA-Z0-9_-]+)*(?:[ \t]*\([^()]+\))?[ \t]*:[ \t]+\S.*$`)
-	jsTestEnvironment = regexp.MustCompile(`^@(jest|vitest)-environment[ \t]+[^ \t]+$`)
-	tsReference = regexp.MustCompile(`^///[ \t]*<(?:reference[ \t]+(?:path|types|lib|no-default-lib)=["'][^"']+["'](?:[ \t]+(?:preserve|resolution-mode)=["'][^"']+["'])*|amd-module(?:[ \t]+name=["'][^"']+["'])?|amd-dependency[ \t]+path=["'][^"']+["'](?:[ \t]+name=["'][^"']+["'])?)[ \t]*/>[ \t]*$`)
-	jsxPragma = regexp.MustCompile(`^@jsx(?:[ \t]+` + jsName + `(?:\.` + jsName + `)*|Frag[ \t]+` + jsName + `(?:\.` + jsName + `)*|Runtime[ \t]+(?:classic|automatic)|ImportSource[ \t]+\S+)$`)
-	jsSourceMap = regexp.MustCompile(`^[@#][ \t]*source(?:Mapping)?URL=\S+$`)
-	region = regexp.MustCompile(`^//[ \t]*#(?:end)?region(?:[ \t]+\S.*)?$`)
-	cppControl = regexp.MustCompile(`^(?:NOLINT(?:NEXTLINE|BEGIN|END)?(?:\([ \t]*[-a-zA-Z0-9_.*?]+(?:[ \t]*,[ \t]*[-a-zA-Z0-9_.*?]+)*[ \t]*\))?(?:[ \t]*:[ \t]*\S.*)?|clang-format[ \t]+(?:off|on)(?:[ \t]*:[ \t]*\S.*)?|IWYU[ \t]+pragma:[ \t]*(?:export|keep|associated|always_keep|begin_exports|end_exports|begin_keep|end_keep|private(?:,[ \t]+include[ \t]+(?:<[^>]+>|"[^"]+"))?|no_(?:include|forward-declare)[ \t]+\S+))$`)
-	cppFallthrough = regexp.MustCompile(`^(?:-fallthrough|@fallthrough@|lint -fallthrough|[.! \t]*(?:(?:ELSE,?|INTENTIONAL(?:LY)?) )?FALL(?:S | |-)?THR(?:OUGH|U)[.! \t]*(?:-.*)?|[.! \t]*(?:(?:[Ee]lse,?|[Ii]ntentional(?:ly)?) )?(?:[Ff]all(?:s | |-)?[Tt]hr(?:ough|u))[.! \t]*(?:-.*)?)$`)
-	cppFallthroughTarget = regexp.MustCompile(`^(?:case\b|default[ \t]*:)`)
-	styluaControl = regexp.MustCompile(`^stylua:[ \t]*ignore(?:[ \t]+(?:start|end))?$`)
-	luaCheckOption = regexp.MustCompile(`^(?:(?:no[ \t]+)?(?:global|unused(?: args| secondaries)?|redefined|self|compat|module|allow defined(?: top)?)|no max (?:(?:code|string|comment) )?line length|max (?:(?:code|string|comment) )?line length[ \t]+[0-9]+|std[ \t]+[a-z0-9_+.-]+|(?:new read globals|new globals|read globals|not globals|globals|ignore)(?:[ \t]+[A-Za-z0-9_.*:-]+)*|(?:enable|only)(?:[ \t]+[A-Za-z0-9_.*:-]+)+)$`)
-	yamlControl = regexp.MustCompile(`^(?:yamllint[ \t]+(?:disable(?:-line)?|enable)(?:[ \t]+rule:[a-z][a-z0-9-]*)*|yaml-language-server:[ \t]+\$schema=\S+)$`)
-	hclControl = regexp.MustCompile(`^(?:tflint-ignore(?:-file)?[ \t]*:[ \t]*` + lintNames +
+	biomeFile = lazyre.MustCompile(`^biome-ignore-all[ \t]+[a-z]+(?:/[a-zA-Z0-9_-]+)*(?:[ \t]*\([^()]+\))?[ \t]*:[ \t]+\S.*$`)
+	jsTestEnvironment = lazyre.MustCompile(`^@(jest|vitest)-environment[ \t]+[^ \t]+$`)
+	tsReference = lazyre.MustCompile(`^///[ \t]*<(?:reference[ \t]+(?:path|types|lib|no-default-lib)=["'][^"']+["'](?:[ \t]+(?:preserve|resolution-mode)=["'][^"']+["'])*|amd-module(?:[ \t]+name=["'][^"']+["'])?|amd-dependency[ \t]+path=["'][^"']+["'](?:[ \t]+name=["'][^"']+["'])?)[ \t]*/>[ \t]*$`)
+	jsxPragma = lazyre.MustCompile(`^@jsx(?:[ \t]+` + jsName + `(?:\.` + jsName + `)*|Frag[ \t]+` + jsName + `(?:\.` + jsName + `)*|Runtime[ \t]+(?:classic|automatic)|ImportSource[ \t]+\S+)$`)
+	jsSourceMap = lazyre.MustCompile(`^[@#][ \t]*source(?:Mapping)?URL=\S+$`)
+	region = lazyre.MustCompile(`^//[ \t]*#(?:end)?region(?:[ \t]+\S.*)?$`)
+	cppControl = lazyre.MustCompile(`^(?:NOLINT(?:NEXTLINE|BEGIN|END)?(?:\([ \t]*[-a-zA-Z0-9_.*?]+(?:[ \t]*,[ \t]*[-a-zA-Z0-9_.*?]+)*[ \t]*\))?(?:[ \t]*:[ \t]*\S.*)?|clang-format[ \t]+(?:off|on)(?:[ \t]*:[ \t]*\S.*)?|IWYU[ \t]+pragma:[ \t]*(?:export|keep|associated|always_keep|begin_exports|end_exports|begin_keep|end_keep|private(?:,[ \t]+include[ \t]+(?:<[^>]+>|"[^"]+"))?|no_(?:include|forward-declare)[ \t]+\S+))$`)
+	cppFallthrough = lazyre.MustCompile(`^(?:-fallthrough|@fallthrough@|lint -fallthrough|[.! \t]*(?:(?:ELSE,?|INTENTIONAL(?:LY)?) )?FALL(?:S | |-)?THR(?:OUGH|U)[.! \t]*(?:-.*)?|[.! \t]*(?:(?:[Ee]lse,?|[Ii]ntentional(?:ly)?) )?(?:[Ff]all(?:s | |-)?[Tt]hr(?:ough|u))[.! \t]*(?:-.*)?)$`)
+	cppFallthroughTarget = lazyre.MustCompile(`^(?:case\b|default[ \t]*:)`)
+	styluaControl = lazyre.MustCompile(`^stylua:[ \t]*ignore(?:[ \t]+(?:start|end))?$`)
+	luaCheckOption = lazyre.MustCompile(`^(?:(?:no[ \t]+)?(?:global|unused(?: args| secondaries)?|redefined|self|compat|module|allow defined(?: top)?)|no max (?:(?:code|string|comment) )?line length|max (?:(?:code|string|comment) )?line length[ \t]+[0-9]+|std[ \t]+[a-z0-9_+.-]+|(?:new read globals|new globals|read globals|not globals|globals|ignore)(?:[ \t]+[A-Za-z0-9_.*:-]+)*|(?:enable|only)(?:[ \t]+[A-Za-z0-9_.*:-]+)+)$`)
+	yamlControl = lazyre.MustCompile(`^(?:yamllint[ \t]+(?:disable(?:-line)?|enable)(?:[ \t]+rule:[a-z][a-z0-9-]*)*|yaml-language-server:[ \t]+\$schema=\S+)$`)
+	hclControl = lazyre.MustCompile(`^(?:tflint-ignore(?:-file)?[ \t]*:[ \t]*` + lintNames +
 		`|checkov:skip=[A-Z0-9_]+(?::[ \t]*\S.*)?|(?:trivy|tfsec):ignore:[A-Za-z0-9][A-Za-z0-9_-]*(?:\[[^\]]+\])?(?::[a-z]+:[^ \t]+)*)$`)
-	sqlControl = regexp.MustCompile(`^sqlfluff:(?:[a-z][a-z0-9_.-]*:)+[^ \t]+$`)
-	commonControl = regexp.MustCompile(`^(?:keep-sorted[ \t]+(?:end|start(?:[ \t]+[a-z_]+=[^ \t]+)*)|gitleaks:allow|@formatter:[ \t]*(?:off|on)|noinspection[ \t]+[A-Z][a-zA-Z0-9_]*(?:[ \t]*,[ \t]*[A-Z][a-zA-Z0-9_]*)*|` +
+	sqlControl = lazyre.MustCompile(`^sqlfluff:(?:[a-z][a-z0-9_.-]*:)+[^ \t]+$`)
+	commonControl = lazyre.MustCompile(`^(?:keep-sorted[ \t]+(?:end|start(?:[ \t]+[a-z_]+=[^ \t]+)*)|gitleaks:allow|@formatter:[ \t]*(?:off|on)|noinspection[ \t]+[A-Z][a-zA-Z0-9_]*(?:[ \t]*,[ \t]*[A-Z][a-zA-Z0-9_]*)*|` +
 		`(?i:(?:cspell|spell-checker|spellchecker):[ \t]*(?:disable(?:-line|-next-line)?|enable|(?:ignore|words|dictionaries)(?:[ \t,]+[\pL\pN_.-]+)+|(?:disable|enable)CompoundWords|(?:ignore|include)RegExp[ \t]+\S.*)))$`)
-	jsImportTag = regexp.MustCompile(`^(?:\{[ \t]*` + jsName + `(?:[ \t]+as[ \t]+` + jsName + `)?(?:[ \t]*,[ \t]*` + jsName + `(?:[ \t]+as[ \t]+` + jsName + `)?)*[ \t]*,?[ \t]*\}|\*[ \t]+as[ \t]+` + jsName + `)[ \t]+from[ \t]+(?:"[^"\n]+"|'[^'\n]+')$`)
-	jsTypedefName = regexp.MustCompile(`^` + jsName + `$`)
+	jsImportTag = lazyre.MustCompile(`^(?:\{[ \t]*` + jsName + `(?:[ \t]+as[ \t]+` + jsName + `)?(?:[ \t]*,[ \t]*` + jsName + `(?:[ \t]+as[ \t]+` + jsName + `)?)*[ \t]*,?[ \t]*\}|\*[ \t]+as[ \t]+` + jsName + `)[ \t]+from[ \t]+(?:"[^"\n]+"|'[^'\n]+')$`)
+	jsTypedefName = lazyre.MustCompile(`^` + jsName + `$`)
 )
 
 type directiveScan struct {
@@ -605,9 +605,9 @@ func isVimModeline(raw, body string) bool {
 }
 
 var (
-	luaNamedType = regexp.MustCompile(`^(?:` + identifier + `|\.\.\.)\??$`)
-	luaDiagnostics = regexp.MustCompile(`^(?:disable(?:-line|-next-line)?|enable)(?:[ \t]*:[ \t]*[a-z][a-z0-9-]*(?:[ \t]*,[ \t]*[a-z][a-z0-9-]*)*)?$`)
-	luaLiteral = regexp.MustCompile(`^(?:'[^'\n]*'|"[^"\n]*"|` + identifier + `(?:\.` + identifier + `)*)$`)
+	luaNamedType = lazyre.MustCompile(`^(?:` + identifier + `|\.\.\.)\??$`)
+	luaDiagnostics = lazyre.MustCompile(`^(?:disable(?:-line|-next-line)?|enable)(?:[ \t]*:[ \t]*[a-z][a-z0-9-]*(?:[ \t]*,[ \t]*[a-z][a-z0-9-]*)*)?$`)
+	luaLiteral = lazyre.MustCompile(`^(?:'[^'\n]*'|"[^"\n]*"|` + identifier + `(?:\.` + identifier + `)*)$`)
 )
 
 func luaAnnotation(raw, body string) bool {

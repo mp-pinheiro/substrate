@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/fastio"
 )
 
 type Contract struct {
@@ -70,7 +72,7 @@ func LoadLegacyPathConfig(path string) (*Config, error) {
 }
 
 func loadConfig(path string, legacyPaths bool) (*Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := fastio.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &Config{Present: false, contractsValid: true}, nil

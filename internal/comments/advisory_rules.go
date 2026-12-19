@@ -1,39 +1,41 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+	"sync"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const changeVerb = `(?:add(?:ed|s)|updat(?:ed|es)|chang(?:ed|es)|fix(?:ed|es)|remov(?:ed|es)|refactor(?:ed|s)|mov(?:ed|es)|renam(?:ed|es)|replac(?:ed|es)|switch(?:ed|es)|revert(?:ed|s))`
 
 var (
-	changeStart = regexp.MustCompile(`(?i)^(?:` + changeVerb + `\b|(?:now[ \t]+uses|previously|no[ \t]+longer)\b|new:|\(new\))`)
-	changeContext = regexp.MustCompile(`(?i)\b(?:v\d+(?:\.\d+)*|\d+(?:\.\d+){2,}|\d{4}-\d{2}-\d{2}|deprecated|since[ \t]+\d+(?:\.\d+)*)\b|` +
+	changeStart = lazyre.MustCompile(`(?i)^(?:` + changeVerb + `\b|(?:now[ \t]+uses|previously|no[ \t]+longer)\b|new:|\(new\))`)
+	changeContext = lazyre.MustCompile(`(?i)\b(?:v\d+(?:\.\d+)*|\d+(?:\.\d+){2,}|\d{4}-\d{2}-\d{2}|deprecated|since[ \t]+\d+(?:\.\d+)*)\b|` +
 		`#\d+\b|\b[a-z][a-z0-9+.-]*://\S+`)
-	chatEnglish = regexp.MustCompile(`(?i)\b(?:I hope (?:this|that|it) helps|hope (?:this|that) helps|great (?:question|point|catch|idea)|excellent (?:question|point)|` +
+	chatEnglish = lazyre.MustCompile(`(?i)\b(?:I hope (?:this|that|it) helps|hope (?:this|that) helps|great (?:question|point|catch|idea)|excellent (?:question|point)|` +
 		`(?:you['\x{2019}]re|you are) (?:absolutely|totally|completely|exactly) (?:right|correct)|let me know if|feel free to|` +
 		`(?:I['\x{2019}]m|I am|I['\x{2019}]d be) (?:happy|glad) to help|is there anything else|would you like me to|if you(?:['\x{2019}]d| would) like,? I can|` +
 		`happy (?:coding|hacking)|as an AI(?: language model)?|as a large language model|as of my (?:last|latest) (?:knowledge|training)|` +
 		`(?:up to|as of) my (?:knowledge cutoff|last (?:training|knowledge) update)|(?:while|although) specific details (?:are|remain) (?:limited|scarce)|` +
 		`based on (?:the )?available information)\b`)
-	chatPortuguese = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:espero que (?:isso |isto )?(?:ajude|tenha ajudado)|(?:ótima|excelente|boa) pergunta|` +
+	chatPortuguese = lazyre.MustCompile(`(?i)(?:^|[^\pL])(?:espero que (?:isso |isto )?(?:ajude|tenha ajudado)|(?:ótima|excelente|boa) pergunta|` +
 		`(?:você|vc) (?:está|tá|tem) (?:absolutamente|totalmente|completamente|toda a) (?:cert[oa]|razão)|fique à vontade para|` +
 		`me avise se|qualquer dúvida,? (?:é só|estou)|se quiser,? posso|com certeza!|claro!)(?:$|[^\pL])`)
-	chatSession = regexp.MustCompile(`(?i)\b(?:as requested|thanks for (?:the|your) (?:request|feedback|review)|` +
+	chatSession = lazyre.MustCompile(`(?i)\b(?:as requested|thanks for (?:the|your) (?:request|feedback|review)|` +
 		`(?:as|per|following) (?:the|your) (?:request|instructions|feedback|review)|(?:you|the user|the assistant|the reviewer) ` +
 		`(?:asked|requested|wanted|wants|said|mentioned|noted|suggested|pointed out|specified|approved)|` +
 		`(?:your|the user's|the assistant's|the reviewer's) (?:instructions|review|feedback|suggestion)|` +
 		`(?:I|we)(?:['\x{2019}]ve| have)? (?:added|updated|changed|fixed|removed|refactored|moved|renamed|replaced|switched|reverted)|` +
 		`(?:this|the) (?:edit|change|patch|commit|revision) ` + changeVerb + `)\b`)
-	chatExclamation = regexp.MustCompile(`(?:^|[.!?][ \t]+)(?:Certainly|Of course|Absolutely|Sure thing|Great|Perfect|Excellent|Awesome)!`)
-	preambleStart = regexp.MustCompile(`(?i)^(?:certainly|of course|absolutely|sure(?: thing)?|great|perfect|excellent|awesome|claro|com certeza)![ \t]*`)
-	preambleOffer = regexp.MustCompile(`(?i)^(?:here(?:['\x{2019}]s|[ \t]+(?:is|are))|below[ \t]+(?:is|are)|` +
+	chatExclamation = lazyre.MustCompile(`(?:^|[.!?][ \t]+)(?:Certainly|Of course|Absolutely|Sure thing|Great|Perfect|Excellent|Awesome)!`)
+	preambleStart = lazyre.MustCompile(`(?i)^(?:certainly|of course|absolutely|sure(?: thing)?|great|perfect|excellent|awesome|claro|com certeza)![ \t]*`)
+	preambleOffer = lazyre.MustCompile(`(?i)^(?:here(?:['\x{2019}]s|[ \t]+(?:is|are))|below[ \t]+(?:is|are)|` +
 		`(?:let me|I can|I will|I['\x{2019}]ll|I['\x{2019}]ve|I have|I am going to|we['\x{2019}]ll|we will)|` +
 		`(?:aqui (?:está|estão|vai)|segue|a seguir|vou|posso))(?:$|[^\pL])`)
-	codeKeyword = regexp.MustCompile(`^(?:if|for|while|return|const|let|var|def|class|import|from|func|package|local|function|elif|else)\b.*[;{}(),:=\[\]<>+*/%&|!$]`)
-	codeAssign  = regexp.MustCompile(`^[\pL_$][\pL\pN_$.]*(?:\[[^\]]+\])?[ \t]*(?::=|\+=|=)(?:[^=>]|$)`)
+	codeKeyword = lazyre.MustCompile(`^(?:if|for|while|return|const|let|var|def|class|import|from|func|package|local|function|elif|else)\b.*[;{}(),:=\[\]<>+*/%&|!$]`)
+	codeAssign  = lazyre.MustCompile(`^[\pL_$][\pL\pN_$.]*(?:\[[^\]]+\])?[ \t]*(?::=|\+=|=)(?:[^=>]|$)`)
 )
 
 func isChangeNote(text string) bool {
@@ -73,7 +75,7 @@ func templateObject(text string) (string, string) {
 	if verb == "" || tail == "" {
 		return "", ""
 	}
-	op := templateVerbs[strings.ToLower(verb)]
+	op := templateVerbs()[strings.ToLower(verb)]
 	if op == "" {
 		switch strings.ToLower(verb) {
 		case "will", "would", "has", "have", "had", "is", "are", "was", "were":
@@ -81,7 +83,7 @@ func templateObject(text string) (string, string) {
 			if strings.EqualFold(verb, "been") || strings.EqualFold(verb, "be") {
 				verb, tail = nextWord(tail)
 			}
-			op = templateVerbs[strings.ToLower(verb)]
+			op = templateVerbs()[strings.ToLower(verb)]
 		}
 	}
 	if op == "" {
@@ -107,7 +109,7 @@ func nextWord(text string) (string, string) {
 	return text, ""
 }
 
-var templateVerbs = makeTemplateVerbs()
+var templateVerbs = sync.OnceValue(makeTemplateVerbs)
 
 func makeTemplateVerbs() map[string]string {
 	verbs := make(map[string]string)

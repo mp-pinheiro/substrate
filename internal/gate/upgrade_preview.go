@@ -7,12 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/verifier"
@@ -192,7 +192,7 @@ func describeLocations(locations []verifier.Location) []string {
 	return paths
 }
 
-var exitThree = regexp.MustCompile(`(^|[[:space:];|&({])(exit|return)[[:space:]]+['"]?3['"]?([[:space:];|&)}]|$)`)
+var exitThree = lazyre.MustCompile(`(^|[[:space:];|&({])(exit|return)[[:space:]]+['"]?3['"]?([[:space:];|&)}]|$)`)
 
 func legacyOracles(root string) ([]string, error) {
 	plans, err := filepath.Glob(filepath.Join(root, ".pi", "plans", "*.md"))

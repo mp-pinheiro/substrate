@@ -1,14 +1,15 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	gooseAnnotation  = regexp.MustCompile(`^--[ \t]*\+goose[ \t]+(?i:up|down|statementbegin|statementend|no transaction|envsub on|envsub off)$`)
-	dbmateAnnotation = regexp.MustCompile(`^--[ \t]*migrate:(?:up|down)(?:[ \t]+transaction:(?:true|false))?$`)
-	sqlcAnnotation   = regexp.MustCompile(`^-- name: [\pL_][\pL\p{Nd}_]* :(?:one|many|exec|execrows|execlastid|execresult|copyfrom|batchexec|batchmany|batchone)$`)
+	gooseAnnotation  = lazyre.MustCompile(`^--[ \t]*\+goose[ \t]+(?i:up|down|statementbegin|statementend|no transaction|envsub on|envsub off)$`)
+	dbmateAnnotation = lazyre.MustCompile(`^--[ \t]*migrate:(?:up|down)(?:[ \t]+transaction:(?:true|false))?$`)
+	sqlcAnnotation   = lazyre.MustCompile(`^-- name: [\pL_][\pL\p{Nd}_]* :(?:one|many|exec|execrows|execlastid|execresult|copyfrom|batchexec|batchmany|batchone)$`)
 )
 
 func sqlToolAnnotation(line string) bool {

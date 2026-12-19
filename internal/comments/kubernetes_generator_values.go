@@ -1,14 +1,15 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	kubeQualifiedName      = regexp.MustCompile(`^[\pL\pN_.~+-]+(?:/[\pL\pN_.~+-]+)*\.[\pL_][\pL\p{Nd}_]*$`)
-	lifecycleReplacement    = regexp.MustCompile(`^=[a-z0-9.-]*,v[a-z0-9]*,[A-Z][A-Za-z0-9_]*$`)
-	validationGenTypeFilter = regexp.MustCompile(`^=TypesWith(?:Field|Suffix)=` + identifier + `$`)
+	kubeQualifiedName      = lazyre.MustCompile(`^[\pL\pN_.~+-]+(?:/[\pL\pN_.~+-]+)*\.[\pL_][\pL\p{Nd}_]*$`)
+	lifecycleReplacement    = lazyre.MustCompile(`^=[a-z0-9.-]*,v[a-z0-9]*,[A-Z][A-Za-z0-9_]*$`)
+	validationGenTypeFilter = lazyre.MustCompile(`^=TypesWith(?:Field|Suffix)=` + identifier + `$`)
 )
 
 func kubeListMarker(rest string, accepts func(string) bool) bool {

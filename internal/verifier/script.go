@@ -1,13 +1,14 @@
 package verifier
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const allowSkipMarker = "gate:allow-skip"
 
-var allowSkip = regexp.MustCompile(`\b` + allowSkipMarker + `\b(?:$|[^-])`)
+var allowSkip = lazyre.MustCompile(`\b` + allowSkipMarker + `\b(?:$|[^-])`)
 
 func markAllowed(allowed map[int]bool, line int, comment string) {
 	for _, text := range strings.Split(comment, "\n") {

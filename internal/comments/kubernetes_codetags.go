@@ -1,15 +1,16 @@
 package comments
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	codeTagIdentifier = regexp.MustCompile(`^[\pL_][\pL\p{Nd}_.-]*`)
-	codeTagInteger    = regexp.MustCompile(`^[+-]?(?:0(?:x[0-9a-fA-F]+|o[0-7]+|b[01]+)|[0-9]+)`)
+	codeTagIdentifier = lazyre.MustCompile(`^[\pL_][\pL\p{Nd}_.-]*`)
+	codeTagInteger    = lazyre.MustCompile(`^[+-]?(?:0(?:x[0-9a-fA-F]+|o[0-7]+|b[01]+)|[0-9]+)`)
 )
 
 func validationGenTag(name string) bool {

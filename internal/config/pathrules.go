@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
+	"github.com/mp-pinheiro/substrate/internal/fastio"
 )
 
 const PathRulesHint = `substrate.json protected_paths and ask_paths entries are globs or {"match": glob, "except": [globs]} objects`
@@ -123,7 +123,7 @@ func decodePathRule(raw []byte) (PathRule, bool) {
 }
 
 func InvalidPathEntries(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+	data, err := fastio.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read path lists: %w", err)
 	}

@@ -111,12 +111,10 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 		return nil, infraErrf("comment gate: ast-grep unavailable (install ast-grep, or bun for bunx) — refusing to scan AST-mode files blind")
 	}
 
-	tmpdir, err := os.MkdirTemp("", "substrate-comments-")
-	if err != nil {
-		return nil, fmt.Errorf("comments: create ast-grep tmp dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpdir) }()
+	tmpdir := &stageDir{}
+	defer tmpdir.remove()
 
+	defer s.startWarm(byLang)()
 	set := map[string][]sgMatch{}
 	for lang, files := range byLang {
 		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, lang, files, s.Scoped)
@@ -207,7 +205,28 @@ type stagedASTFile struct {
 	path, original string
 }
 
-func stageASTFiles(tmpdir, lang string, files []string, scoped bool) ([]string, map[string]stagedASTFile, error) {
+type stageDir struct {
+	path string
+}
+
+func (d *stageDir) join(name string) (string, error) {
+	if d.path == "" {
+		path, err := os.MkdirTemp("", "substrate-comments-")
+		if err != nil {
+			return "", fmt.Errorf("comments: create ast-grep tmp dir: %w", err)
+		}
+		d.path = path
+	}
+	return filepath.Join(d.path, name), nil
+}
+
+func (d *stageDir) remove() {
+	if d.path != "" {
+		_ = os.RemoveAll(d.path)
+	}
+}
+
+func stageASTFiles(tmpdir *stageDir, lang string, files []string, scoped bool) ([]string, map[string]stagedASTFile, error) {
 	if scoped {
 		return stageScopedASTFiles(tmpdir, lang, files)
 	}
@@ -219,7 +238,10 @@ func stageASTFiles(tmpdir, lang string, files []string, scoped bool) ([]string, 
 			scanList = append(scanList, f)
 			continue
 		}
-		t := filepath.Join(tmpdir, strings.ReplaceAll(f, "/", "_")+cext)
+		t, err := tmpdir.join(strings.ReplaceAll(f, "/", "_") + cext)
+		if err != nil {
+			return nil, nil, err
+		}
 		if err := copyFile(f, t); err != nil {
 			return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", f, err)
 		}
@@ -229,7 +251,7 @@ func stageASTFiles(tmpdir, lang string, files []string, scoped bool) ([]string, 
 	return scanList, tmpmap, nil
 }
 
-func stageScopedASTFiles(tmpdir, lang string, files []string) ([]string, map[string]stagedASTFile, error) {
+func stageScopedASTFiles(tmpdir *stageDir, lang string, files []string) ([]string, map[string]stagedASTFile, error) {
 	exts := astExtensions(lang)
 	if exts == "" {
 		return nil, nil, infraErrf("comment gate: no ast-grep extension for language %q", lang)
@@ -257,7 +279,10 @@ func stageScopedASTFiles(tmpdir, lang string, files []string) ([]string, map[str
 			scanList = append(scanList, path)
 			continue
 		}
-		dest := filepath.Join(tmpdir, strconv.Itoa(i)+canonical)
+		dest, err := tmpdir.join(strconv.Itoa(i) + canonical)
+		if err != nil {
+			return nil, nil, err
+		}
 		if err := os.WriteFile(dest, data, 0o600); err != nil {
 			return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", path, err)
 		}

@@ -233,7 +233,7 @@ func (r *bashJudgment) vcs(j *judge, v vcsInvocation, args []shArg, root *bashCh
 	}
 	if v.program == "git" && isJJRepo(root.path) && r.verdict.JJ.Level != LevelBlock {
 		switch {
-		case jjForbiddenGitVerbs[v.verb]:
+		case jjForbiddenGitVerbs()[v.verb]:
 			r.verdict.JJ = jjMutationDecision()
 		case rawPush && !releaseTagPush(v.args):
 			r.verdict.JJ = jjPushDecision()

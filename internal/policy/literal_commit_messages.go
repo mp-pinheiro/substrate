@@ -52,10 +52,10 @@ func appendArgvMessages(messages []string, words []shWord) []string {
 }
 
 func appendVCSMessages(messages []string, program string, n int, word func(int) shWord) []string {
-	globalValues, longValues := gitValueFlags, gitCommitValueFlags
+	globalValues, longValues := gitValueFlags(), gitCommitValueFlags()
 	isJJ := program == "jj"
 	if isJJ {
-		globalValues, longValues = jjValueFlags, jjCommitValueFlags
+		globalValues, longValues = jjValueFlags(), jjCommitValueFlags()
 	} else if program != "git" {
 		return messages
 	}
@@ -92,7 +92,7 @@ func appendVCSMessages(messages []string, program string, n int, word func(int) 
 		switch verb {
 		case "commit":
 		case "merge":
-			longValues = gitMergeValueFlags
+			longValues = gitMergeValueFlags()
 			shortValues, shortOptional, shortBooleans = "mFsX", "S", "enqvh"
 		case "commit-tree":
 			longValues, longMessage = nil, false

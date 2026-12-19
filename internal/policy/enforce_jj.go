@@ -3,11 +3,12 @@ package policy
 import (
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	reJJGit     = regexp.MustCompile(`jj\s+git`)
+	reJJGit     = lazyre.MustCompile(`jj\s+git`)
 	reGitMutate = compileLocaleRegexp(`git[[:space:]]+(commit|add|rebase|merge|reset|restore|switch|checkout|cherry-pick|revert|stash|clean|am|apply)([[:space:]"\\]|$)`)
 	reGitPush   = compileLocaleRegexp(`git[[:space:]]+push`)
 	reTagPush   = compileLocaleRegexp(`(--tags|[[:space:]]v[0-9])`)

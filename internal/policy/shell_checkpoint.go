@@ -93,7 +93,7 @@ func helpSafeProgram(argv []shArg, gitHere func() bool) bool {
 	case name == "printf":
 		return !containsString(flat, "-v") && (len(flat) == 0 || !strings.HasPrefix(flat[0], "-v"))
 	}
-	return helpSafeReaders[name]
+	return helpSafeReaders()[name]
 }
 
 func shellExact(a shArg) bool {

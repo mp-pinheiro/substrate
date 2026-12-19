@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/policy"
@@ -21,7 +21,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
-var convCommitRe = regexp.MustCompile(`^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: [^[:space:]]`)
+var convCommitRe = lazyre.MustCompile(`^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: [^[:space:]]`)
 
 // RunCheckpoint is the checkpoint transaction state machine, porting core/checkpoint.sh.
 // Returns 0 on success, ExitPreflight for preflight refusal, or 1 for runtime failure.

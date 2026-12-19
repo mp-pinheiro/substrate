@@ -7,14 +7,15 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const lfsPointerCutoff = 1024
 
-var lfsExtension = regexp.MustCompile(`^ext-([0-9])-\w`)
+var lfsExtension = lazyre.MustCompile(`^ext-([0-9])-\w`)
 
 type lfsPointer struct {
 	oid  string

@@ -1,28 +1,29 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const copyrightYear = `(?:©[ \t]*)?[0-9]{4}(?:\+|[ \t]*[-–—][ \t]*(?:[0-9]{2,4}|(?i:present)))?`
 
 var (
-	copyrightPrefix      = regexp.MustCompile(`(?i)^(?:SPDX-FileCopyrightText:[ \t]*(?:copyright\b[ \t:]*)?|(?:(?:portions|extensions)[ \t]+)?copyright\b[ \t:]*|©[ \t]*|\(c\)[ \t]*)`)
-	copyrightSymbol      = regexp.MustCompile(`(?i)^(?:\(c\)|©)[ \t]*`)
-	copyrightYears       = regexp.MustCompile(`^` + copyrightYear + `(?:[ \t]*,[ \t]*` + copyrightYear + `)*(?:[ \t]*,[ \t]*|[ \t]+|\.?$)`)
-	copyrightRights      = regexp.MustCompile(`(?i)[ \t]+(?:all[ \t]+)?rights?[ \t]+reserved(?:\.|$)`)
-	copyrightRelease     = regexp.MustCompile(`(?i)[.,][ \t]+(?:released|licensed) under `)
-	copyrightChain       = regexp.MustCompile(`(?i)\.[ \t]+(?:(?:portions|extensions)[ \t]+)?copyright\b`)
-	copyrightObfuscated  = regexp.MustCompile(`(?i)\(<[\pL\pN._%+\-]+ at [\pL\pN.-]+(?: dot [\pL\pN.-]+)+>\),?`)
-	copyrightCollective  = regexp.MustCompile(`(?i)^(?:project[ \t]+)?(?:authors?|contributors?|developers?|maintainers?|owners?|team|suppliers?|affiliates?)$`)
-	copyrightHandle      = regexp.MustCompile(`^@?[\pL\pN_][\pL\pN._-]*(?:/[\pL\pN_][\pL\pN._-]*)*$`)
-	copyrightName        = regexp.MustCompile(`^[\pL\pN_][\pL\pN'’._:/-]*$`)
-	copyrightEmail       = regexp.MustCompile(`^[\pL\pN._%+\-]+@[\pL\pN][\pL\pN.-]*$`)
-	copyrightURL         = regexp.MustCompile(`(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)[\pL\pN\[][^\s<>]*$`)
-	copyrightInitials    = regexp.MustCompile(`^(?:\p{Lu}\.)+$`)
+	copyrightPrefix      = lazyre.MustCompile(`(?i)^(?:SPDX-FileCopyrightText:[ \t]*(?:copyright\b[ \t:]*)?|(?:(?:portions|extensions)[ \t]+)?copyright\b[ \t:]*|©[ \t]*|\(c\)[ \t]*)`)
+	copyrightSymbol      = lazyre.MustCompile(`(?i)^(?:\(c\)|©)[ \t]*`)
+	copyrightYears       = lazyre.MustCompile(`^` + copyrightYear + `(?:[ \t]*,[ \t]*` + copyrightYear + `)*(?:[ \t]*,[ \t]*|[ \t]+|\.?$)`)
+	copyrightRights      = lazyre.MustCompile(`(?i)[ \t]+(?:all[ \t]+)?rights?[ \t]+reserved(?:\.|$)`)
+	copyrightRelease     = lazyre.MustCompile(`(?i)[.,][ \t]+(?:released|licensed) under `)
+	copyrightChain       = lazyre.MustCompile(`(?i)\.[ \t]+(?:(?:portions|extensions)[ \t]+)?copyright\b`)
+	copyrightObfuscated  = lazyre.MustCompile(`(?i)\(<[\pL\pN._%+\-]+ at [\pL\pN.-]+(?: dot [\pL\pN.-]+)+>\),?`)
+	copyrightCollective  = lazyre.MustCompile(`(?i)^(?:project[ \t]+)?(?:authors?|contributors?|developers?|maintainers?|owners?|team|suppliers?|affiliates?)$`)
+	copyrightHandle      = lazyre.MustCompile(`^@?[\pL\pN_][\pL\pN._-]*(?:/[\pL\pN_][\pL\pN._-]*)*$`)
+	copyrightName        = lazyre.MustCompile(`^[\pL\pN_][\pL\pN'’._:/-]*$`)
+	copyrightEmail       = lazyre.MustCompile(`^[\pL\pN._%+\-]+@[\pL\pN][\pL\pN.-]*$`)
+	copyrightURL         = lazyre.MustCompile(`(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)[\pL\pN\[][^\s<>]*$`)
+	copyrightInitials    = lazyre.MustCompile(`^(?:\p{Lu}\.)+$`)
 )
 
 func copyrightNotice(text string) bool {

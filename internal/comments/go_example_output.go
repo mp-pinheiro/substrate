@@ -2,14 +2,15 @@ package comments
 
 import (
 	"go/ast"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
-var goExampleOutputPrefix = regexp.MustCompile(`(?i)^[[:space:]]*(unordered )?output:`)
+var goExampleOutputPrefix = lazyre.MustCompile(`(?i)^[[:space:]]*(unordered )?output:`)
 
 func goExampleOutputGroup(file *ast.File, f *ast.FuncDecl) *ast.CommentGroup {
 	if f.Recv != nil || f.Body == nil || len(f.Type.Params.List) != 0 || f.Type.Results != nil && len(f.Type.Results.List) != 0 {

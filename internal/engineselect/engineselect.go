@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mp-pinheiro/substrate/internal/fastio"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
@@ -125,7 +126,7 @@ func supportsComments(bin string) bool {
 
 func findVendor(dir string) (string, vendorIdentity, bool) {
 	for {
-		data, err := os.ReadFile(filepath.Join(dir, ".substrate", "vendor.json"))
+		data, err := fastio.ReadFile(filepath.Join(dir, ".substrate", "vendor.json"))
 		if err == nil {
 			var v vendorIdentity
 			if json.Unmarshal(data, &v) != nil {

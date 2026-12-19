@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -22,9 +23,9 @@ var patternNames = [3]string{"restates-code", "narration", "step-numbering"}
 var patternTemplates = [3]string{restatesCodeTpl, narrationTpl, stepNumberTpl}
 
 var (
-	causalRegex         = regexp.MustCompile(`because|so that|since[[:space:]]|otherwise|prevents|refuses|needs|requires|doesn'?t|does not|won'?t|can'?t|cannot|\(`)
-	bannerFallbackRegex = regexp.MustCompile(`^[[:space:]]*[=*_~-]{4,}[[:space:]]*$`)
-	funcdefRegex        = regexp.MustCompile(`^[[:alnum:]_-]+[[:space:]]*\(\)[[:space:]]*\{`)
+	causalRegex         = lazyre.MustCompile(`because|so that|since[[:space:]]|otherwise|prevents|refuses|needs|requires|doesn'?t|does not|won'?t|can'?t|cannot|\(`)
+	bannerFallbackRegex = lazyre.MustCompile(`^[[:space:]]*[=*_~-]{4,}[[:space:]]*$`)
+	funcdefRegex        = lazyre.MustCompile(`^[[:alnum:]_-]+[[:space:]]*\(\)[[:space:]]*\{`)
 )
 
 type regexBundle struct {

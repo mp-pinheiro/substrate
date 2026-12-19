@@ -2,12 +2,13 @@ package policy
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
-var editMarker = regexp.MustCompile(`\bgate:allow-[\w-]+`)
+var editMarker = lazyre.MustCompile(`\bgate:allow-[\w-]+`)
 
 type MarkerEdit struct {
 	Tokens    []string

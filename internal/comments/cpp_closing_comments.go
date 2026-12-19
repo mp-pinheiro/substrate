@@ -2,13 +2,14 @@ package comments
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
-var cppNamespaceClose = regexp.MustCompile(`^};*$`)
-var cppNamespaceBody = regexp.MustCompile(`^(?:end (?:of )?)?(?:(anonymous )?namespace)(?:[ \t]+([\pL_][\pL\pN_]*(?:::[\pL_][\pL\pN_]*)*))?\.?$`)
-var cppGuardName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var cppNamespaceClose = lazyre.MustCompile(`^};*$`)
+var cppNamespaceBody = lazyre.MustCompile(`^(?:end (?:of )?)?(?:(anonymous )?namespace)(?:[ \t]+([\pL_][\pL\pN_]*(?:::[\pL_][\pL\pN_]*)*))?\.?$`)
+var cppGuardName = lazyre.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (d directiveScan) cppClosingComment(span sourceComment, row int) bool {
 	if row != 0 || len(span.lines) != 1 {

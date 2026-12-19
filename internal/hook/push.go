@@ -8,14 +8,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 )
 
-var rawJJPush = regexp.MustCompile(`(?:^|[[:space:];&|(])(?:[^[:space:];&|()]+/)?jj(?:[[:blank:]]+[^;&|()\n]*?)?[[:blank:]]+git[[:blank:]]+push(?:$|[[:space:];&|)])`)
+var rawJJPush = lazyre.MustCompile(`(?:^|[[:space:];&|(])(?:[^[:space:];&|()]+/)?jj(?:[[:blank:]]+[^;&|()\n]*?)?[[:blank:]]+git[[:blank:]]+push(?:$|[[:space:];&|)])`)
 
 // runMergedPush reproduces bash's `2>&1`: a shared pipe fd preserves real
 // write order, which separate stdout/stderr buffers cannot.

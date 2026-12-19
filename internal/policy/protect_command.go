@@ -10,19 +10,20 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const bq = "`"
 
 var (
-	reVerifyMention  = regexp.MustCompile(`(^|[[:space:]/])substrate[[:space:]]+verify([[:space:];&|>]|$)`)
-	reVerifyExact    = regexp.MustCompile(`^[[:space:]]*([^[:space:]]*/)?substrate[[:space:]]+verify[[:space:]]*$`)
-	reCheckpointSh   = regexp.MustCompile(`(^|[;&|(` + bq + `][[:space:]]*)[^[:space:]]*\.substrate/checkpoint\.sh([[:space:]"\\]|$)`)
-	reCheckpointCmd  = regexp.MustCompile(`(^|[;&|][[:space:]]*|[[:space:]])substrate[[:space:]]+checkpoint([[:space:]]|$)`)
-	reRestructureCmd = regexp.MustCompile(`(^|[;&|][[:space:]]*|[[:space:]])substrate[[:space:]]+restructure([[:space:]]|$)`)
-	reRestructureSh  = regexp.MustCompile(`(^|[;&|(` + bq + `][[:space:]]*)[^[:space:]]*\.substrate/restructure\.sh([[:space:]"\\]|$)`)
-	reBaselineFlags  = regexp.MustCompile(`(^|[[:space:]])(--update-baseline|--tighten|--accept-regression)([[:space:]=]|$)`)
-	reTeeOrRedir     = regexp.MustCompile(`>>?[^;&|]*\$|tee[[:space:]][^;&|]*\$`)
+	reVerifyMention  = lazyre.MustCompile(`(^|[[:space:]/])substrate[[:space:]]+verify([[:space:];&|>]|$)`)
+	reVerifyExact    = lazyre.MustCompile(`^[[:space:]]*([^[:space:]]*/)?substrate[[:space:]]+verify[[:space:]]*$`)
+	reCheckpointSh   = lazyre.MustCompile(`(^|[;&|(` + bq + `][[:space:]]*)[^[:space:]]*\.substrate/checkpoint\.sh([[:space:]"\\]|$)`)
+	reCheckpointCmd  = lazyre.MustCompile(`(^|[;&|][[:space:]]*|[[:space:]])substrate[[:space:]]+checkpoint([[:space:]]|$)`)
+	reRestructureCmd = lazyre.MustCompile(`(^|[;&|][[:space:]]*|[[:space:]])substrate[[:space:]]+restructure([[:space:]]|$)`)
+	reRestructureSh  = lazyre.MustCompile(`(^|[;&|(` + bq + `][[:space:]]*)[^[:space:]]*\.substrate/restructure\.sh([[:space:]"\\]|$)`)
+	reBaselineFlags  = lazyre.MustCompile(`(^|[[:space:]])(--update-baseline|--tighten|--accept-regression)([[:space:]=]|$)`)
+	reTeeOrRedir     = lazyre.MustCompile(`>>?[^;&|]*\$|tee[[:space:]][^;&|]*\$`)
 )
 
 func ProtectCommand(in Input, cfg *config.Config, configPresent, configCorrupt bool) Decision {
@@ -145,8 +146,8 @@ func directCommitDecision() Decision {
 }
 
 var (
-	reShellControl = regexp.MustCompile(`[;&|<>` + bq + `\n]|\$\(`)
-	reEnvAssign    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reShellControl = lazyre.MustCompile(`[;&|<>` + bq + `\n]|\$\(`)
+	reEnvAssign    = lazyre.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 )
 
 func sanctionedBaselineCommand(cmd string) bool {

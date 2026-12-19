@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -22,13 +23,13 @@ type boundary func(text string, start, end int) bool
 
 type pattern struct {
 	pack, rule string
-	re         *regexp.Regexp
+	re         *lazyre.Regexp
 	accept     boundary
 	colon      bool
 }
 
 func rule(pack, id, expr string, checks ...boundary) pattern {
-	p := pattern{pack: pack, rule: id, re: regexp.MustCompile(expr)}
+	p := pattern{pack: pack, rule: id, re: lazyre.MustCompile(expr)}
 	if len(checks) != 0 {
 		p.accept = func(text string, start, end int) bool {
 			for _, check := range checks {
@@ -45,7 +46,7 @@ func rule(pack, id, expr string, checks ...boundary) pattern {
 const chatAttribution = `\([ \t]*\{[ \t]*["“]attribution["”][ \t]*:[ \t]*\{[ \t]*["“]attributableIndex["”][ \t]*:[ \t]*["“][0-9]+-[0-9]+["”][ \t]*\}[ \t]*\}?[ \t]*\)`
 const chatCitationTurn = `turn[0-9]+(?:search|view|news|image|video|finance|sports|weather|time|calculator|product|file|open|fetch|ref)[0-9]+`
 
-var chatAttributionTarget = regexp.MustCompile("^" + chatAttribution + "$")
+var chatAttributionTarget = lazyre.MustCompile("^" + chatAttribution + "$")
 
 var patterns = []pattern{
 	rule(config.PackArtifacts, "chat-citation", `(?i):?contentReference\[oaicite:[0-9]+\](?:\{index=[0-9]+\})?|`+
@@ -98,9 +99,9 @@ var patterns = []pattern{
 	rule(typographyPack, "emoji", `[\x{2600}-\x{27BF}\x{2B50}\x{2B55}\x{1F004}-\x{1F6FF}\x{1F900}-\x{1FAFF}]`),
 }
 
-var titleCase = regexp.MustCompile(`^[A-Z][a-z][\w'-]*(?:[ \t]+(?:(?:a|an|the|and|or|of|in|on|at|by|for|to|with|from|vs\.?|&)[ \t]+)*[A-Z][a-z][\w'-]*){2,}[ \t]*$`)
+var titleCase = lazyre.MustCompile(`^[A-Z][a-z][\w'-]*(?:[ \t]+(?:(?:a|an|the|and|or|of|in|on|at|by|for|to|with|from|vs\.?|&)[ \t]+)*[A-Z][a-z][\w'-]*){2,}[ \t]*$`)
 
-var ptNotJust = regexp.MustCompile(`(?i)não (?:apenas|só|somente)`)
+var ptNotJust = lazyre.MustCompile(`(?i)não (?:apenas|só|somente)`)
 
 type match struct {
 	start, end int

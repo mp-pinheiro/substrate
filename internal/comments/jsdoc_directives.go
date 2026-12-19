@@ -1,11 +1,12 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
-var jsParamPath = regexp.MustCompile(`^` + jsName + `(?:\[\])?(?:\.` + jsName + `(?:\[\])?)*$`)
+var jsParamPath = lazyre.MustCompile(`^` + jsName + `(?:\[\])?(?:\.` + jsName + `(?:\[\])?)*$`)
 
 func jsDocTypeEnd(lines []commentLine, row int) int {
 	first := lines[row].body

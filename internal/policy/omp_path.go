@@ -3,20 +3,21 @@ package policy
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	ompWriteURI      = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:/`)
-	ompReadURI       = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://`)
-	ompScheme        = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:`)
-	ompRegistered    = regexp.MustCompile(`(?i)^(?:(?:skill|rule|memory|out|agent|history|session|proc|cfg|ssh|security|vault|issue|pr|mr|git|mcp|omp|help|attachment|conflict)://|local:/)`)
-	ompEmbedded      = regexp.MustCompile(`(?i)[/\\]local://(?:[^/]|$)`)
-	windowsDrive     = regexp.MustCompile(`^[A-Za-z]:[/\\]`)
-	ompColonAlias    = regexp.MustCompile(`^(?:[/\\~]|\.\.?[/\\]|[A-Za-z]:)`)
-	ompOperandHeader = regexp.MustCompile(`(?s)^\[(?:(.+)#[[:xdigit:]]{4}|([^#]+))\]$`)
+	ompWriteURI      = lazyre.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:/`)
+	ompReadURI       = lazyre.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://`)
+	ompScheme        = lazyre.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:`)
+	ompRegistered    = lazyre.MustCompile(`(?i)^(?:(?:skill|rule|memory|out|agent|history|session|proc|cfg|ssh|security|vault|issue|pr|mr|git|mcp|omp|help|attachment|conflict)://|local:/)`)
+	ompEmbedded      = lazyre.MustCompile(`(?i)[/\\]local://(?:[^/]|$)`)
+	windowsDrive     = lazyre.MustCompile(`^[A-Za-z]:[/\\]`)
+	ompColonAlias    = lazyre.MustCompile(`^(?:[/\\~]|\.\.?[/\\]|[A-Za-z]:)`)
+	ompOperandHeader = lazyre.MustCompile(`(?s)^\[(?:(.+)#[[:xdigit:]]{4}|([^#]+))\]$`)
 )
 
 func windowsAbsolute(path string) bool {

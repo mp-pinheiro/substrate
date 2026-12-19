@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/checkout"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/gate"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/lifecycle"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
@@ -35,7 +35,7 @@ const (
 	proseReadNote      = `Substrate: this document has %d grandfathered prose finding(s) recorded as debt in substrate-baseline.json. They are not this repository's writing style, and new or edited sentences that match a blocking prose rule are refused.`
 )
 
-var readNoteSelector = regexp.MustCompile(`:(?:raw(?::` + readRanges + `)?|` + readRanges + `(?::raw)?)$`)
+var readNoteSelector = lazyre.MustCompile(`:(?:raw(?::` + readRanges + `)?|` + readRanges + `(?::raw)?)$`)
 
 func readNotePolicy(ctx context.Context, e env) []byte {
 	sentence := lifecycle.CommentPolicySentence(ctx, e.paths())

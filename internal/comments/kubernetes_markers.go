@@ -2,16 +2,17 @@ package comments
 
 import (
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	kubeMarkerName   = regexp.MustCompile(`^\+` + identifier + `(?:[.:-][\pL\pN_]+)*`)
-	kubeMarkerField  = regexp.MustCompile(`^` + identifier + `[ \t]*=`)
-	kubeMarkerAtom   = regexp.MustCompile(`^[\pL\pN_./+*?@%~!-]+`)
-	kubeScaffoldName = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*){0,3}$`)
+	kubeMarkerName   = lazyre.MustCompile(`^\+` + identifier + `(?:[.:-][\pL\pN_]+)*`)
+	kubeMarkerField  = lazyre.MustCompile(`^` + identifier + `[ \t]*=`)
+	kubeMarkerAtom   = lazyre.MustCompile(`^[\pL\pN_./+*?@%~!-]+`)
+	kubeScaffoldName = lazyre.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*){0,3}$`)
 )
 
 const kubeScaffoldPrefix = "+kubebuilder:scaffold:"

@@ -265,7 +265,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	j.checkpointUnresolved = j.checkpointUnresolved || hiddenCheckpoint(argv)
 	name := programName(argv[0].val)
 	if j.bash != nil && env.state == cwdKnown && name != "git" && name != "jj" &&
-		name != "cd" && name != "pushd" && name != "popd" && name != "eval" && !shShells[name] {
+		name != "cd" && name != "pushd" && name != "popd" && name != "eval" && !shShells()[name] {
 		j.bash.record(j.bash.root(env.cwd))
 	}
 	args := argv[1:]
@@ -276,7 +276,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	switch {
 	case name == "substrate" || name == "substrate-engine":
 		j.sanctioned++
-	case name == "cd" || shAssignWords[name] || readOnlyCommand(argv) || (name == "tee" && allStatic(args)):
+	case name == "cd" || shAssignWords()[name] || readOnlyCommand(argv) || (name == "tee" && allStatic(args)):
 	default:
 		j.others++
 	}
@@ -285,7 +285,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		j.chdir(flat, env)
 	case name == "popd":
 		env.state = cwdUnknown
-	case shAssignWords[name]:
+	case shAssignWords()[name]:
 		for _, a := range args {
 			if varName, value, ok := splitAssign(a.word); ok {
 				j.assign(shAssign{name: varName, value: value}, env)
@@ -302,7 +302,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		j.nested(strings.Join(flat, " "), env)
 	case name == "trap" && len(flat) > 0:
 		j.nested(flat[0], env.clone())
-	case shShells[name]:
+	case shShells()[name]:
 		j.shell(c, args, flat, env, upstreamText)
 	case name == "source" || name == ".":
 		if len(args) > 1 {
@@ -345,17 +345,17 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		if name == "substrate-engine" && len(flat) > 1 && flat[0] == "baseline" && flat[1] == "merge" {
 			j.add(&finding{level: LevelBlock, label: "baseline merge driver"})
 		}
-	case shNameProducers[name] || ((name == "grep" || name == "rg") && hasShortFlag(flat, 'l')):
+	case shNameProducers()[name] || ((name == "grep" || name == "rg") && hasShortFlag(flat, 'l')):
 		produced := j.firstGoverned(args, env, name == "echo" || name == "printf")
 		if produced != nil {
 			j.produced = produced
 		}
 		return produced
 	case readOnlyProgram(name, flat):
-	case shDestinations[name]:
+	case shDestinations()[name]:
 		j.destination(args, flat, env)
 	default:
-		j.operands(args, env, !shFileOperands[name])
+		j.operands(args, env, !shFileOperands()[name])
 	}
 	return nil
 }
@@ -420,7 +420,7 @@ func (j *judge) firstGoverned(args []shArg, env *shEnv, splitWords bool) *findin
 
 func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
 	for i, a := range args {
-		isOutput := (i > 0 && shOutputFlags[args[i-1].val.first()]) || outputAssignment(a.val.first())
+		isOutput := (i > 0 && shOutputFlags()[args[i-1].val.first()]) || outputAssignment(a.val.first())
 		if outputOnly && !isOutput {
 			continue
 		}
@@ -439,7 +439,7 @@ func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
 
 func outputAssignment(arg string) bool {
 	eq := strings.IndexByte(arg, '=')
-	return eq > 0 && shOutputFlags[arg[:eq]]
+	return eq > 0 && shOutputFlags()[arg[:eq]]
 }
 
 func (j *judge) operandFinding(value string, glob bool, env *shEnv) *finding {
@@ -498,7 +498,7 @@ func (j *judge) intoDirectory(dir string, sources []shArg, env *shEnv) {
 func wrappedCommand(args []shArg, env *shEnv) ([]shArg, *shEnv) {
 	for i, a := range args {
 		head := a.val.first()
-		if strings.HasPrefix(head, "-") || (i > 0 && xargsValueFlags[args[i-1].val.first()]) {
+		if strings.HasPrefix(head, "-") || (i > 0 && xargsValueFlags()[args[i-1].val.first()]) {
 			continue
 		}
 		return unwrapCommand(args[i:], env)
@@ -512,7 +512,7 @@ func readOnlyCommand(argv []shArg) bool {
 	for i, a := range argv[1:] {
 		rest[i] = a.val.first()
 	}
-	return readOnlyProgram(name, rest) || (name == "sed" && !sedInPlace(rest)) || (shShells[name] && hasShortFlag(rest, 'n'))
+	return readOnlyProgram(name, rest) || (name == "sed" && !sedInPlace(rest)) || (shShells()[name] && hasShortFlag(rest, 'n'))
 }
 
 func (j *judge) shellConfig(env *shEnv) *config.Config {

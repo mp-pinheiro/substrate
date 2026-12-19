@@ -5,12 +5,13 @@ import (
 	"math/bits"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 func governanceEditNotes(path string, raw []byte) string {
@@ -129,7 +130,7 @@ func rebuildPatch(path, cwd string, file rebuildFile, patch string, preview bool
 	return after, ok
 }
 
-var magicFileHeader = regexp.MustCompile(`^# +(\S.*?)\s*$`)
+var magicFileHeader = lazyre.MustCompile(`^# +(\S.*?)\s*$`)
 
 func magicMarkerText(patch, path, cwd string) (string, bool) {
 	first, _, _ := strings.Cut(strings.TrimLeftFunc(patch, unicode.IsSpace), "\n")
@@ -222,8 +223,8 @@ func visitRebuildSections(lines []string, preview bool, visit func(rebuildSectio
 }
 
 var (
-	rebuildHashlineHeader = regexp.MustCompile(`^\[(?:(.+)#([0-9A-Fa-f]{4})|(.+))\]$`)
-	rebuildApplyHeader    = regexp.MustCompile(`^\*\*\*[ \t]+(Add|Update|Delete)[ \t]+File:[ \t]*(.+)$`)
+	rebuildHashlineHeader = lazyre.MustCompile(`^\[(?:(.+)#([0-9A-Fa-f]{4})|(.+))\]$`)
+	rebuildApplyHeader    = lazyre.MustCompile(`^\*\*\*[ \t]+(Add|Update|Delete)[ \t]+File:[ \t]*(.+)$`)
 )
 
 func rebuildPatchHeader(line string) (string, string, string) {
@@ -305,8 +306,8 @@ func rebuildPathMatch(path, cwd, name string, preview bool) int {
 }
 
 var (
-	numberedPatchHunk = regexp.MustCompile(`^@@\s+-([0-9]+)(?:,[0-9]+)?\s+\+[0-9]+(?:,[0-9]+)?\s+@@(?:\s+(.*))?$`)
-	lineHintPatchHunk = regexp.MustCompile(`^lines?\s+([0-9]+)(?:-[0-9]+)?(?:\s+@@)?$`)
+	numberedPatchHunk = lazyre.MustCompile(`^@@\s+-([0-9]+)(?:,[0-9]+)?\s+\+[0-9]+(?:,[0-9]+)?\s+@@(?:\s+(.*))?$`)
+	lineHintPatchHunk = lazyre.MustCompile(`^lines?\s+([0-9]+)(?:-[0-9]+)?(?:\s+@@)?$`)
 )
 
 func rebuildLineDiff(before, diff string, applyPatch, preview bool) (string, bool) {
@@ -472,7 +473,7 @@ type rebuildLineEdit struct {
 	lines []string
 }
 
-var rebuildHashlineOp = regexp.MustCompile(`^(PUT|CUT) ([<>]?)(\$|[0-9]+)(?:\.=(\d+)|(\*))?(?::|(?: @([\w-]+))?)$`)
+var rebuildHashlineOp = lazyre.MustCompile(`^(PUT|CUT) ([<>]?)(\$|[0-9]+)(?:\.=(\d+)|(\*))?(?::|(?: @([\w-]+))?)$`)
 
 func rebuildHashline(before string, body []string, preview bool) (string, bool) {
 	var original []string

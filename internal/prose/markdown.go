@@ -1,10 +1,10 @@
 package prose
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 type blockKind int
@@ -73,13 +73,13 @@ type markdownScanner struct {
 }
 
 var (
-	atxHeading = regexp.MustCompile(`^#{1,6}(?:[ \t]+|$)`)
-	closingATX = regexp.MustCompile(`(?:^|[ \t]+)#+[ \t]*$`)
-	reference  = regexp.MustCompile(`^\[(?:[^\[\]\\]|\\.)+\]:`)
-	footnote   = regexp.MustCompile(`^\[\^(?:[^ \t\r\n\[\]\\]|\\[^ \t\r\n])+\]:`)
-	htmlStart  = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[ \t/>]|$)`)
-	htmlDecl   = regexp.MustCompile(`^<![A-Za-z]`)
-	rawHTMLEnd = regexp.MustCompile(`(?i)</(?:script|pre|style|textarea)>`)
+	atxHeading = lazyre.MustCompile(`^#{1,6}(?:[ \t]+|$)`)
+	closingATX = lazyre.MustCompile(`(?:^|[ \t]+)#+[ \t]*$`)
+	reference  = lazyre.MustCompile(`^\[(?:[^\[\]\\]|\\.)+\]:`)
+	footnote   = lazyre.MustCompile(`^\[\^(?:[^ \t\r\n\[\]\\]|\\[^ \t\r\n])+\]:`)
+	htmlStart  = lazyre.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[ \t/>]|$)`)
+	htmlDecl   = lazyre.MustCompile(`^<![A-Za-z]`)
+	rawHTMLEnd = lazyre.MustCompile(`(?i)</(?:script|pre|style|textarea)>`)
 	htmlBlocks = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul wbr "
 )
 

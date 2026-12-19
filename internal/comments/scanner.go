@@ -19,6 +19,7 @@ type Scanner struct {
 	cfg         *config.Config
 	sgArgs      []string
 	allowTagsRe *regexp.Regexp
+	warming     bool
 }
 
 func NewScanner(cfg *config.Config) *Scanner {
@@ -166,6 +167,7 @@ func (s *Scanner) ScanPair(ctx context.Context, lm *config.LangMap, name string,
 
 func (s *Scanner) scanASTPair(ctx context.Context, name string, contents [2][]byte, entries [2]config.LangEntry) (FileScan, FileScan, error) {
 	var jobs [2]scanJob
+	defer s.startWarm(map[string][]string{entries[0].ASTLang: nil})()
 	for i, content := range contents {
 		path, err := stageSourceAST(name, content)
 		if err != nil {

@@ -1,23 +1,24 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	incrementOp = regexp.MustCompile(`\+\+|\+=[ \t]*1[ \t)\]}]*$`)
-	decrementOp = regexp.MustCompile(`--|-=[ \t]*1[ \t)\]}]*$`)
-	assignOp    = regexp.MustCompile(`(?:^|[^=!<>])=(?:[^=>]|$)|^(?:(?:export|default|async|declare|public|private|static|typedef)[ \t]+)*(?:const|let|var|local|val|func|def|function|class|struct|type|enum|interface|namespace|using)\b`)
-	appendOp    = regexp.MustCompile(`\bappend[ \t]*\(|\.[ \t]*(?:push|append|add)[ \t]*\(|\+=`)
-	returnOp    = regexp.MustCompile(`^return\b`)
-	importOp    = regexp.MustCompile(`^(?:import|from[ \t]+\S+[ \t]+import)\b`)
-	shellSource = regexp.MustCompile(`^(?:\.|source)[ \t]`)
-	callOp      = regexp.MustCompile(`([\pL_$][\pL\pN_$]*)[ \t]*\(`)
-	namedDecl   = regexp.MustCompile(`^(?:(?:export|default|async|declare|local|pub|public|private|static)[ \t]+)*(?:func|function|def|class|interface|struct|type|enum)\b`)
-	shellCall   = regexp.MustCompile(`^[\pL_][\pL\pN_.-]*(?:[ \t]|$)`)
-	braceValue  = regexp.MustCompile(`^(?:(?:export|declare)[ \t]+)*(?:const|let|var|local|return)$`)
+	incrementOp = lazyre.MustCompile(`\+\+|\+=[ \t]*1[ \t)\]}]*$`)
+	decrementOp = lazyre.MustCompile(`--|-=[ \t]*1[ \t)\]}]*$`)
+	assignOp    = lazyre.MustCompile(`(?:^|[^=!<>])=(?:[^=>]|$)|^(?:(?:export|default|async|declare|public|private|static|typedef)[ \t]+)*(?:const|let|var|local|val|func|def|function|class|struct|type|enum|interface|namespace|using)\b`)
+	appendOp    = lazyre.MustCompile(`\bappend[ \t]*\(|\.[ \t]*(?:push|append|add)[ \t]*\(|\+=`)
+	returnOp    = lazyre.MustCompile(`^return\b`)
+	importOp    = lazyre.MustCompile(`^(?:import|from[ \t]+\S+[ \t]+import)\b`)
+	shellSource = lazyre.MustCompile(`^(?:\.|source)[ \t]`)
+	callOp      = lazyre.MustCompile(`([\pL_$][\pL\pN_$]*)[ \t]*\(`)
+	namedDecl   = lazyre.MustCompile(`^(?:(?:export|default|async|declare|local|pub|public|private|static)[ \t]+)*(?:func|function|def|class|interface|struct|type|enum)\b`)
+	shellCall   = lazyre.MustCompile(`^[\pL_][\pL\pN_.-]*(?:[ \t]|$)`)
+	braceValue  = lazyre.MustCompile(`^(?:(?:export|declare)[ \t]+)*(?:const|let|var|local|return)$`)
 )
 
 func restatesTemplate(op, object string, comment sourceComment, code []string, python, shell bool) bool {

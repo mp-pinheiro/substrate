@@ -1,8 +1,9 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -12,10 +13,10 @@ const (
 )
 
 var (
-	cppcheckControl    = regexp.MustCompile(`^` + cppcheckSuppressionName + `(?:[ \t]+` + cppcheckRule + `(?:[ \t]*(?:;|//)[ \t]*(.*))?|[ \t]*\[[ \t]*` + cppcheckRule + `(?:[ \t]*,[ \t]*` + cppcheckRule + `)*[ \t]*\][ \t]*(.*))$`)
-	renovateDatasource = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	renovateYAMLVersion = regexp.MustCompile(`^[ \t]*(?:[a-zA-Z0-9_]+_VERSION|version|appVersion)[ \t]*:[ \t]*(?:"[^"\n]+"|'[^'\n]+'|[^ \t"'{\[>|][^\s"']*)[ \t]*$`)
-	sqlRuleList        = regexp.MustCompile(`^` + sqlRuleSelector + `(?:[ \t]*,[ \t]*` + sqlRuleSelector + `)*$`)
+	cppcheckControl    = lazyre.MustCompile(`^` + cppcheckSuppressionName + `(?:[ \t]+` + cppcheckRule + `(?:[ \t]*(?:;|//)[ \t]*(.*))?|[ \t]*\[[ \t]*` + cppcheckRule + `(?:[ \t]*,[ \t]*` + cppcheckRule + `)*[ \t]*\][ \t]*(.*))$`)
+	renovateDatasource = lazyre.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	renovateYAMLVersion = lazyre.MustCompile(`^[ \t]*(?:[a-zA-Z0-9_]+_VERSION|version|appVersion)[ \t]*:[ \t]*(?:"[^"\n]+"|'[^'\n]+'|[^ \t"'{\[>|][^\s"']*)[ \t]*$`)
+	sqlRuleList        = lazyre.MustCompile(`^` + sqlRuleSelector + `(?:[ \t]*,[ \t]*` + sqlRuleSelector + `)*$`)
 )
 
 func cppcheckSuppression(body string) (string, bool) {

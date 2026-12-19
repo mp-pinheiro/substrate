@@ -2,15 +2,15 @@ package policy
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const unresolvedWordChars = "$`*?[]{}()=~<>\\"
 
-var reRedirectOperator = regexp.MustCompile(`^[0-9]*[<>]+&?`)
+var reRedirectOperator = lazyre.MustCompile(`^[0-9]*[<>]+&?`)
 
 func blockIfRuleNamed(cmd string, mutator bool, cfg *config.Config, repoRoot string) (Decision, bool) {
 	for _, r := range cfg.ProtectedRules {

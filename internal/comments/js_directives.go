@@ -1,8 +1,9 @@
 package comments
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -10,12 +11,12 @@ const (
 	webpackRe     = `/(?:\\.|[^/\\])+/[a-z]*`
 )
 
-var webpackOption = regexp.MustCompile(`^[ \t]*webpack(ChunkName|Mode|Prefetch|Preload|FetchPriority|Ignore|Include|Exclude|Exports):[ \t]*(` + webpackQuoted +
+var webpackOption = lazyre.MustCompile(`^[ \t]*webpack(ChunkName|Mode|Prefetch|Preload|FetchPriority|Ignore|Include|Exclude|Exports):[ \t]*(` + webpackQuoted +
 	`|true|false|[0-9]+|` + webpackRe + `|\[[ \t]*(?:` + webpackQuoted + `(?:[ \t]*,[ \t]*` + webpackQuoted + `)*[ \t]*,?[ \t]*)?\])`)
 
 const eslintEnvironmentName = `(?:` + lintName + `|"` + lintName + `"|'` + lintName + `')`
 
-var eslintEnvironmentList = regexp.MustCompile(`^eslint-env[[:space:]]+` + eslintEnvironmentName +
+var eslintEnvironmentList = lazyre.MustCompile(`^eslint-env[[:space:]]+` + eslintEnvironmentName +
 	`(?:[[:space:]]*,[[:space:]]*` + eslintEnvironmentName + `)*[[:space:]]*,?[[:space:]]*$`)
 
 func eslintEnvBlock(span sourceComment) bool {

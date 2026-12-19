@@ -1,9 +1,10 @@
 package prose
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const colonTail = `(?:\*\*|__)?:(?:\*\*|__)?[ \t]+[^\s:/]+[ \t]+\S`
@@ -126,9 +127,9 @@ func questionTail(text string, _, end int) bool {
 }
 
 var (
-	ptVerification = regexp.MustCompile(`(?i)^(?:\*\*|__)?(?:eu )?(?:medi|chequei|conferi|verifiquei|confirmei|testei|rodei|comparei|contei|olhei|reproduzi|rastreei|cronometrei|descobri|achei|vi)`)
-	ptLeadWords    = regexp.MustCompile(`(?i)^(?:q|que|é|eh|ta|tá|ja|já|pra|pro|pros|pras|nao|não|da|dá|dos|das|na|nas|nos|em|com|uma|um|os|e|o|ou|mas|se|pelo|pela|isso|esse|essa|eu|vc|vcs|ele|ela|tem|foi|ser|vai|só|mais|muito|agora|ainda|aqui|desde|cada|qdo|quando|onde|quem|coisa|gente|vale|fica|ficou|tudo|nada|sem|até|ate|entao|então|tbm|também|dps|depois|hoje|ontem|amanha|amanhã)$`)
-	ptRevealCopula = regexp.MustCompile(`(?i) (?:é|eh|era|foi|sao|são|vai ser)`)
+	ptVerification = lazyre.MustCompile(`(?i)^(?:\*\*|__)?(?:eu )?(?:medi|chequei|conferi|verifiquei|confirmei|testei|rodei|comparei|contei|olhei|reproduzi|rastreei|cronometrei|descobri|achei|vi)`)
+	ptLeadWords    = lazyre.MustCompile(`(?i)^(?:q|que|é|eh|ta|tá|ja|já|pra|pro|pros|pras|nao|não|da|dá|dos|das|na|nas|nos|em|com|uma|um|os|e|o|ou|mas|se|pelo|pela|isso|esse|essa|eu|vc|vcs|ele|ela|tem|foi|ser|vai|só|mais|muito|agora|ainda|aqui|desde|cada|qdo|quando|onde|quem|coisa|gente|vale|fica|ficou|tudo|nada|sem|até|ate|entao|então|tbm|também|dps|depois|hoje|ontem|amanha|amanhã)$`)
+	ptRevealCopula = lazyre.MustCompile(`(?i) (?:é|eh|era|foi|sao|são|vai ser)`)
 )
 
 func ptVerificationBoundary(text string, start, end int) bool {

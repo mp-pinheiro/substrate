@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/transaction"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 )
 
-var convCommitRe = regexp.MustCompile(`^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: [^[:space:]]`)
+var convCommitRe = lazyre.MustCompile(`^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: [^[:space:]]`)
 
 func profileDir(name string, kitRoot string) (string, error) {
 	local := filepath.Join("substrate-profiles", name)

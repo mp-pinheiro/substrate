@@ -2,9 +2,10 @@ package comments
 
 import (
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -13,9 +14,9 @@ const (
 )
 
 var (
-	kubeIdentifier    = regexp.MustCompile(`^` + identifier + `$`)
-	protobufOptionKey = regexp.MustCompile(`^(?:` + protoIdent + `|\(` + protoFullIdent + `\))(?:\.` + protoIdent + `)*$`)
-	protobufScalar    = regexp.MustCompile(`^(?:\.?` + protoFullIdent + `|[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|inf|nan))$`)
+	kubeIdentifier    = lazyre.MustCompile(`^` + identifier + `$`)
+	protobufOptionKey = lazyre.MustCompile(`^(?:` + protoIdent + `|\(` + protoFullIdent + `\))(?:\.` + protoIdent + `)*$`)
+	protobufScalar    = lazyre.MustCompile(`^(?:\.?` + protoFullIdent + `|[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|inf|nan))$`)
 )
 
 func kubeDefaultValue(value string) bool {

@@ -34,9 +34,9 @@ type vcsInvocation struct {
 
 func readVCSArgv(program string, args []shArg, flat []string, cwd string) vcsInvocation {
 	v := vcsInvocation{program: program, execCwd: cwd, verbIndex: -1, subIndex: -1}
-	valueFlags := gitValueFlags
+	valueFlags := gitValueFlags()
 	if program == "jj" {
-		valueFlags = jjValueFlags
+		valueFlags = jjValueFlags()
 	}
 	var repo, gitDir, workTree string
 	var gitDirSet, workTreeSet bool
@@ -48,7 +48,7 @@ func readVCSArgv(program string, args []shArg, flat []string, cwd string) vcsInv
 				if program == "git" {
 					break
 				}
-			} else if v.subIndex < 0 && jjGroups[v.verb] {
+			} else if v.subIndex < 0 && jjGroups()[v.verb] {
 				v.subcommand, v.subIndex = arg, i
 			}
 			continue
@@ -154,7 +154,7 @@ func (v vcsInvocation) commitForm() bool {
 
 func (v vcsInvocation) alias() (words []string, script string) {
 	if v.program == "jj" {
-		if jjBuiltins[v.verb] {
+		if jjBuiltins()[v.verb] {
 			return nil, ""
 		}
 		query := []string{"--ignore-working-copy", "--no-pager", "--color=never"}
@@ -171,7 +171,7 @@ func (v vcsInvocation) alias() (words []string, script string) {
 		}
 		return nil, ""
 	}
-	if gitBuiltins[v.verb] || gitReadOnly[v.verb] || gitTreeSafe[v.verb] {
+	if gitBuiltins()[v.verb] || gitReadOnly()[v.verb] || gitTreeSafe()[v.verb] {
 		return nil, ""
 	}
 	query := []string{"--no-pager"}
