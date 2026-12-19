@@ -42,7 +42,7 @@ git remote add origin "$T/remote.git"
 . "$KIT_ROOT/test/lib/legacy-kit.sh"
 LEGACY_KIT="$T/kit-legacy"
 legacy_kit_copy "$KIT_ROOT" "$LEGACY_KIT" || fail "prepare the 0.x kit fixture"
-export SUBSTRATE_ENGINE_BIN="$LEGACY_KIT/build/substrate-engine" PATH="$LEGACY_KIT/build:$PATH"
+export SUBSTRATE_ENGINE_BIN="$LEGACY_KIT/build/substrate-engine" PATH="$LEGACY_KIT/build:$PATH" SUBSTRATE_VENDOR_FROM_WORKTREE=1
 
 "$LEGACY_KIT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/git-init.out" 2>&1 \
     || { cat "$T/git-init.out" >&2; fail "clean Git kickstart failed"; }
