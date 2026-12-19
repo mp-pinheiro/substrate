@@ -594,7 +594,22 @@
   "comments:test/write-refusal-test.sh": 0,
   "dead_code": 0,
   "dup_pct": 0.858265733959517,
-  "oversized_files": 0
+  "oversized_files": 0,
+  "skipped-tests:adopted": 1,
+  "skipped-tests:internal/advisory/analysis_test.go": 2,
+  "skipped-tests:internal/authorpolicy/authorpolicy_test.go": 1,
+  "skipped-tests:internal/comments/classifier_test.go": 1,
+  "skipped-tests:internal/comments/slop_policies_test.go": 1,
+  "skipped-tests:internal/engineselect/engineselect_test.go": 1,
+  "skipped-tests:internal/gitobj/gitobj_test.go": 2,
+  "skipped-tests:internal/hook/write_refusal_test.go": 4,
+  "skipped-tests:internal/lifecycle/observe_test.go": 2,
+  "skipped-tests:internal/policy/enforce_conventional_commits_test.go": 1,
+  "skipped-tests:internal/policy/guard_replay_test.go": 1,
+  "skipped-tests:internal/receipt/vcs_test.go": 1,
+  "skipped-tests:internal/transaction/restructure_test.go": 1,
+  "skipped-tests:internal/vcs/metadata_test.go": 1,
+  "skipped-tests:internal/vcs/revision_test.go": 1
 },
   "direction": {
   "comments:.claude/agents/enemy.md.substrate-managed.json": "lo",
@@ -1191,6 +1206,21 @@
   "comments:test/write-refusal-test.sh": "lo",
   "dead_code": "lo",
   "dup_pct": "lo",
-  "oversized_files": "lo"
+  "oversized_files": "lo",
+  "skipped-tests:adopted": "lo",
+  "skipped-tests:internal/advisory/analysis_test.go": "lo",
+  "skipped-tests:internal/authorpolicy/authorpolicy_test.go": "lo",
+  "skipped-tests:internal/comments/classifier_test.go": "lo",
+  "skipped-tests:internal/comments/slop_policies_test.go": "lo",
+  "skipped-tests:internal/engineselect/engineselect_test.go": "lo",
+  "skipped-tests:internal/gitobj/gitobj_test.go": "lo",
+  "skipped-tests:internal/hook/write_refusal_test.go": "lo",
+  "skipped-tests:internal/lifecycle/observe_test.go": "lo",
+  "skipped-tests:internal/policy/enforce_conventional_commits_test.go": "lo",
+  "skipped-tests:internal/policy/guard_replay_test.go": "lo",
+  "skipped-tests:internal/receipt/vcs_test.go": "lo",
+  "skipped-tests:internal/transaction/restructure_test.go": "lo",
+  "skipped-tests:internal/vcs/metadata_test.go": "lo",
+  "skipped-tests:internal/vcs/revision_test.go": "lo"
 }
 }
