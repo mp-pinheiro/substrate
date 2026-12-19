@@ -110,7 +110,7 @@ if command -v jj > /dev/null 2>&1; then
         || fail "auto_advance_trunk=false did not keep the 1.x jj wiring empty"
     grep -qx '    branches: \["work"\]' "$V1/jj-work/$V1_GATE" || fail "disabling jj auto-advance changed the push filter"
 else
-    printf 'bootstrap-test: jj unavailable — 1.x jj default-branch case skipped\n'
+    printf 'default-branch-test: jj unavailable, 1.x jj default-branch case skipped\n'
 fi
 
 v1_engine() {

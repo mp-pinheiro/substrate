@@ -459,8 +459,18 @@ default_branch_case() {
     ! has_branch "$backend" main && ! has_branch "$backend" master && ! has_branch "$backend" work || fail 'remote-only default was materialized'
 }
 
+master_trunk_case() {
+    local backend="$1"
+    seed "$T/$backend-master" "$backend" 1.0.0 '' master
+    expect 1 'it would become the repository trunk' substrate workspace new main
+    expect 1 'it would become the repository trunk' substrate workspace new claim-main --bookmark main
+    [ "$("$engine" workspace default-branch)" = master ] && ! has_branch "$backend" main \
+        || fail 'a refused main lane changed the master default branch'
+}
+
 for backend in jj git; do
     (default_branch_case "$backend")
+    (master_trunk_case "$backend")
 done
 
 noncolocated="$T/jj-noncolocated-v1"
