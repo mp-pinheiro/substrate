@@ -58,6 +58,7 @@ seed_repo() {
         git init -q --initial-branch=main || exit 9
         jj git init --colocate . || exit 9
         SUBSTRATE_VENDOR_FROM_WORKTREE=1 "$KIT_ROOT/bin/substrate" init --profile shell --vcs jj >/dev/null 2>&1 || exit 9
+        printf '0.4.7\n' > .substrate/VERSION || exit 9
         jj commit -m 'chore: seed stop-path fixture' || exit 9
     ) >/dev/null 2>&1
     ab_env "SUBSTRATE_ENGINE_BIN=$AB_ENGINE_WRAPPER"

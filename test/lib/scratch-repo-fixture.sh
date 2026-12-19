@@ -9,6 +9,13 @@ scratch_repo_init() {
     export SUBSTRATE_NO_USER_HARNESS=1
     "$KIT_ROOT/bin/substrate" init --profile "$profile" --vcs git >/dev/null 2>&1 \
         || { printf 'scratch_repo_init: substrate init failed\n' >&2; return 1; }
+    [ "${3:-}" != legacy ] || scratch_repo_legacy_kit
+}
+
+scratch_repo_legacy_kit() {
+    printf '0.4.7\n' > .substrate/VERSION || return 1
+    jq 'del(.comment.policy) | .comment.allow_tags = ["SAFETY:", "WHY:", "PERF:", "HACK:"]' substrate.json > .substrate/legacy-config.json \
+        && mv .substrate/legacy-config.json substrate.json
 }
 
 suite_begin() {
@@ -20,5 +27,5 @@ suite_begin() {
 
 scratch_suite() {
     suite_begin "$1"
-    scratch_repo_init "$T/repo" "${2:-shell}" || fail "init failed"
+    scratch_repo_init "$T/repo" "${2:-shell}" "${3:-}" || fail "init failed"
 }

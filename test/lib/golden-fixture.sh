@@ -175,7 +175,8 @@ golden_build_fixture() {
         git config user.name substrate || exit 2
         git config user.email substrate@localhost || exit 2
         export SUBSTRATE_VENDOR_FROM_WORKTREE=1
-        "$KIT_ROOT/bin/substrate" init --profile shell --vcs git
+        "$KIT_ROOT/bin/substrate" init --profile shell --vcs git || exit 2
+        printf '0.4.7\n' > .substrate/VERSION
     ) > "$log" 2>&1; then
         cat "$log" >&2
         rm -f "$log"

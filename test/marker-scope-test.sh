@@ -3,8 +3,7 @@ set -uo pipefail
 
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$KIT_ROOT/test/lib/scratch-repo-fixture.sh"
-scratch_suite marker-scope-test shell,python
-printf '0.4.7\n' > .substrate/VERSION
+scratch_suite marker-scope-test shell,python legacy
 mkdir src
 for name in narrated keepers; do cp "$KIT_ROOT/test/lib/marker-scope/$name.txt" "src/$name.sh"; done
 cp "$KIT_ROOT/test/lib/marker-scope/review.txt" test_review.py

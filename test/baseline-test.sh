@@ -13,7 +13,7 @@ trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" SUBSTRATE_NO_USER_HARNESS=1
 mkdir -p "$HOME" "$T/fake-bin"
 
-scratch_repo_init "$T/repo" base || fail "init failed"
+scratch_repo_init "$T/repo" base legacy || fail "init failed"
 cd "$T/repo" || exit 9
 printf 'safe\n' > tracked.txt
 cat > .substrate/checks.d/58-baseline-probe.sh <<'SH'

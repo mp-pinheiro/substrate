@@ -9,6 +9,8 @@ export HOME="$T/home"
 export SUBSTRATE_NO_USER_HARNESS=1
 mkdir -p "$HOME" "$T/git-repo"
 
+. "$KIT_ROOT/test/lib/scratch-repo-fixture.sh"
+
 fail() { printf 'checkpoint-test FAIL: %s\n' "$1" >&2; exit 1; }
 lifecycle() { printf '{"session_id":"%s","stop_hook_active":false}\n' "$2" | substrate-engine hook agent-lifecycle "$1"; }
 ROUTES=('src/routes/(app)/admin/+page.sh' 'src/routes/[...rest]/+page.sh' 'src/routes/blog/[slug]/+page.sh')
@@ -34,6 +36,7 @@ printf '#!/usr/bin/env bash\nprintf "owned\\n"\n' > owned.sh
 printf '#!/usr/bin/env bash\nprintf "user\\n"\n' > user.sh
 chmod +x owned.sh user.sh
 "$KIT_ROOT/bin/substrate" init --profile shell --vcs git --from-worktree >/dev/null 2>&1 || fail "Git init failed"
+scratch_repo_legacy_kit || fail "legacy kit stamp failed"
 cat > .substrate/checks.d/58-baseline-probe.sh <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail

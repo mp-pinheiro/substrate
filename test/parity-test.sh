@@ -5,6 +5,8 @@ set -uo pipefail
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$KIT_ROOT" || exit 9
 
+. "$KIT_ROOT/test/lib/scratch-repo-fixture.sh"
+
 fail() { printf 'parity-test FAIL: %s\n' "$1" >&2; exit 1; }
 
 checks.d/81-engine-ts-parity.sh >/dev/null || fail "real tree does not pass engine-ts parity"
@@ -22,6 +24,7 @@ git config user.email substrate@localhost
 printf '#!/usr/bin/env bash\nprintf "owned\\n"\n' > owned.sh
 chmod +x owned.sh
 "$KIT_ROOT/bin/substrate" init --profile shell --vcs git --from-worktree >/dev/null 2>&1 || fail "fixture init failed"
+scratch_repo_legacy_kit || fail "legacy kit stamp failed"
 git add -A
 git commit -qm 'chore: initialize'
 substrate-engine gate --update-baseline >/dev/null 2>&1 || fail "fixture baseline failed"

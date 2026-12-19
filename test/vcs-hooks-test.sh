@@ -25,6 +25,7 @@ mkdir -p "$T/git-repo"
     printf '#!/usr/bin/env bash\nset -euo pipefail\nls "$@"\n' > components/x.sh
     chmod +x components/x.sh
     env -u CI "$KIT_ROOT/bin/substrate" init --profile shell --from-worktree >/dev/null 2>&1 || fail "git: init failed"
+    printf '0.4.7\n' > .substrate/VERSION
     [ -x .git/hooks/pre-commit ] || fail "git: pre-commit not installed"
     [ -x .git/hooks/pre-push ] || fail "git: pre-push not installed"
     grep -q '^# substrate-managed$' .git/hooks/pre-commit || fail "git: pre-commit lacks marker"
@@ -123,6 +124,7 @@ mkdir -p "$T/jj-repo"
     printf '#!/usr/bin/env bash\nset -euo pipefail\nls "$@"\n' > components/x.sh
     chmod +x components/x.sh
     env -u CI "$KIT_ROOT/bin/substrate" init --profile shell --from-worktree >/dev/null 2>&1 || fail "jj: init failed"
+    printf '0.4.7\n' > .substrate/VERSION
     jj config get aliases.push >/dev/null 2>&1 || fail "jj: push alias not configured"
     out=$(env -u CI substrate-engine gate --update-baseline 2>&1) || fail "jj: baseline not green: $out"
     jj commit -m 'feat: seed' >/dev/null 2>&1
