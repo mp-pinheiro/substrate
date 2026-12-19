@@ -7,6 +7,7 @@ LIB_DIR="$TEST_DIR/lib"
 source "$LIB_DIR/engine-fixture.sh"
 export LC_ALL=C
 export SUBSTRATE_NO_USER_HARNESS=1
+unset CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 
 PASS=0; FAIL=0
 ok()  { printf '  [ok] %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -30,7 +31,7 @@ mk_git_checkpoint_fixture() {
     "$KIT_ROOT/bin/substrate" init --profile shell --vcs git >/dev/null 2>&1 || return 1
     printf '{"probe:alpha":10}\n' > .git/probe-metrics.json
     git add -A && git commit -qm 'chore: initialize'
-    substrate-engine gate --update-baseline >/dev/null 2>&1 || return 1
+    substrate-engine gate --update-baseline > "$T/ck-baseline.out" 2>&1 || { cat "$T/ck-baseline.out" >&2; return 1; }
     git add substrate-baseline.json && git commit -qm 'chore: establish baseline'
     printf 'printf "changed\\n"\n' >> owned.sh
 }
@@ -45,7 +46,7 @@ mk_jj_restructure_fixture() {
     printf '#!/usr/bin/env bash\nprintf "ok\\n"\n' > script.sh
     chmod +x script.sh
     "$KIT_ROOT/bin/substrate" init --profile shell --vcs jj >/dev/null 2>&1 || return 1
-    substrate-engine gate --update-baseline >/dev/null 2>&1 || return 1
+    substrate-engine gate --update-baseline > "$T/rs-baseline.out" 2>&1 || { cat "$T/rs-baseline.out" >&2; return 1; }
     jj commit -m 'chore: initialize' >/dev/null 2>&1 || return 1
     printf 'printf "changed\\n"\n' >> script.sh
     substrate-engine checkpoint --message 'feat(shell): add script' --path script.sh >/dev/null 2>&1 || return 1
@@ -377,10 +378,10 @@ SH
 
 printf 'transaction-rollback: checkpoint\n'
 
-d="$T/ck-go"; mk_git_checkpoint_fixture "$d"
-(cd "$d" && "$real_bin" checkpoint --message 'feat(x): checkpoint' --path owned.sh) >/dev/null 2>&1
+d="$T/ck-go"; mk_git_checkpoint_fixture "$d" || { bad "checkpoint: fixture setup failed"; exit 1; }
+(cd "$d" && "$real_bin" checkpoint --message 'feat(x): checkpoint' --path owned.sh) > "$T/ck-go.out" 2>&1
 rc=$?
-[ "$rc" -eq 0 ] && ok "checkpoint: engine succeeds (rc=$rc)" || bad "checkpoint: engine failed (rc=$rc)"
+[ "$rc" -eq 0 ] && ok "checkpoint: engine succeeds (rc=$rc)" || { bad "checkpoint: engine failed (rc=$rc)"; cat "$T/ck-go.out" >&2; }
 
 for scope in full scoped; do
     refused_git_checkpoint "$scope"
@@ -436,11 +437,11 @@ done
 
 printf '\ntransaction-rollback: restructure\n'
 
-d="$T/rs-go"; mk_jj_restructure_fixture "$d"
+d="$T/rs-go"; mk_jj_restructure_fixture "$d" || { bad "restructure: fixture setup failed"; exit 1; }
 change=$(cd "$d" && jj log -r @- --no-graph -T 'change_id')
-(cd "$d" && "$real_bin" restructure --op describe --revision "$change" --message 'feat(shell): describe' --allow-change "$change") >/dev/null 2>&1
+(cd "$d" && "$real_bin" restructure --op describe --revision "$change" --message 'feat(shell): describe' --allow-change "$change") > "$T/rs-go.out" 2>&1
 rc=$?
-[ "$rc" -eq 0 ] && ok "restructure: engine succeeds (rc=$rc)" || bad "restructure: engine failed (rc=$rc)"
+[ "$rc" -eq 0 ] && ok "restructure: engine succeeds (rc=$rc)" || { bad "restructure: engine failed (rc=$rc)"; cat "$T/rs-go.out" >&2; }
 
 if [ "$FAIL" -gt 0 ]; then
     printf '\ntransaction-rollback: %d passed, %d failed\n' "$PASS" "$FAIL"

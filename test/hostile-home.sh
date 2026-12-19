@@ -47,6 +47,7 @@ export XDG_CONFIG_HOME="$EVIL/.config"
 export TMPDIR="$EVIL/tmp"
 export GIT_CONFIG_GLOBAL="$EVIL/gitconfig"
 export CI=1
+unset GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 export PATH="$EVIL/bin:$PATH"
 export SUBSTRATE_OPTIONAL_TOOL_SENTINEL="$EVIL/optional-tool-invoked"
 "$KIT_ROOT/test/matrix.sh" "${profiles[@]}" || exit $?

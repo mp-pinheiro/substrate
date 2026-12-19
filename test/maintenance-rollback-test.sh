@@ -8,6 +8,7 @@ source "$LIB_DIR/engine-fixture.sh"
 
 export LC_ALL=C
 export SUBSTRATE_NO_USER_HARNESS=1
+unset CI GITHUB_EVENT_NAME GITHUB_EVENT_PATH
 
 PASS=0; FAIL=0
 ok()  { printf '  [ok] %s\n' "$1"; PASS=$((PASS + 1)); }
@@ -36,7 +37,7 @@ mk_git_maintenance_fixture() {
         || { printf 'fixture init failed\n' >&2; cat "$T/init.err" >&2; return 1; }
     printf '{"probe:alpha":10}\n' > .git/probe-metrics.json
     git add -A && git commit -qm 'chore: initialize'
-    substrate-engine gate --update-baseline >/dev/null 2>&1 || return 1
+    substrate-engine gate --update-baseline > "$T/baseline.out" 2>&1 || { cat "$T/baseline.out" >&2; return 1; }
     git add substrate-baseline.json && git commit -qm 'chore: establish baseline'
     mkdir -p checks.d
     printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/85-local.sh
@@ -48,7 +49,7 @@ mk_git_maintenance_fixture() {
 
 printf 'maintenance-rollback: go-only maintenance transaction\n'
 
-d="$T/maint-go"; mk_git_maintenance_fixture "$d"
+d="$T/maint-go"; mk_git_maintenance_fixture "$d" || { bad "maintenance: fixture setup failed"; exit 1; }
 cd "$d" || exit 1
 SUBSTRATE_ENGINE_BIN="$real_bin" SUBSTRATE_KIT_ROOT="$KIT_ROOT" \
     "$KIT_ROOT/bin/substrate" bootstrap --from-worktree --checkpoint --repo-only > "$T/maint.out" 2>&1
