@@ -32,16 +32,25 @@ func (r repository) create(ctx context.Context, primary repository, opts options
 	if r.Kind != primary.Kind {
 		source = primary
 	}
+	from := opts.rev
+	if from == "HEAD" && source.Kind == vcs.KindJJ {
+		from = "@-"
+	}
+	var base string
+	var err error
+	if from != "" {
+		if base, err = source.revision(ctx, from); err != nil {
+			return rec, err
+		}
+	}
 	trunk, err := source.trunk(ctx)
-	if err != nil {
+	if err != nil && (from == "" || !errors.Is(err, errNoTrunk)) {
 		return rec, err
 	}
-	from := opts.rev
 	if from == "" {
-		from = source.trunkRef(trunk)
+		base = trunk.rev
 	}
-	base, err := source.revision(ctx, from)
-	if err != nil {
+	if err := trunk.claims(bookmark); err != nil {
 		return rec, err
 	}
 	relativeRoot, err := workspaceRoot(primary.Root)
@@ -49,7 +58,7 @@ func (r repository) create(ctx context.Context, primary repository, opts options
 		return rec, err
 	}
 	path := filepath.Join(primary.Root, relativeRoot, opts.name)
-	rec = Record{Path: path, Name: opts.name, Bookmark: bookmark, Base: base, Trunk: bookmark == trunk, CreatedAt: time.Now().UTC()}
+	rec = Record{Path: path, Name: opts.name, Bookmark: bookmark, Base: base, Trunk: bookmark == trunk.name, CreatedAt: time.Now().UTC()}
 	if err := primary.checkAvailable(rec, false); err != nil {
 		return rec, err
 	}
@@ -160,8 +169,11 @@ func (r repository) adopt(ctx context.Context, primary repository, bookmark stri
 		}
 		rec = Record{Path: r.Root, Name: name, Base: base, CreatedAt: time.Now().UTC()}
 	}
+	if err := trunk.claims(bookmark); err != nil {
+		return rec, err
+	}
 	rec.Bookmark = bookmark
-	rec.Trunk = bookmark == trunk
+	rec.Trunk = bookmark == trunk.name
 	if err := primary.checkAvailable(rec, true); err != nil {
 		return rec, err
 	}
@@ -199,11 +211,11 @@ func (r repository) switchBranch(ctx context.Context, name string) error {
 	return err
 }
 
-func (r repository) adoptionBase(ctx context.Context, trunk string) (string, error) {
+func (r repository) adoptionBase(ctx context.Context, trunk trunkTarget) (string, error) {
 	if r.Kind == vcs.KindGit {
-		return r.run(ctx, "merge-base", "HEAD", r.trunkRef(trunk))
+		return r.run(ctx, "merge-base", "HEAD", trunk.rev)
 	}
-	return r.jjRevision(ctx, fmt.Sprintf("heads(::(%s) & ::(@-))", trunk))
+	return r.jjRevision(ctx, fmt.Sprintf("heads(::(%s) & ::(@-))", trunk.rev))
 }
 
 func (r repository) done(ctx context.Context, rec Record) error {

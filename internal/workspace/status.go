@@ -77,7 +77,7 @@ func (r repository) list(ctx context.Context, outsideMeta string) ([]status, err
 	return items, nil
 }
 
-func (r repository) inspect(ctx context.Context, rec Record, trunk string, ledgers []lifecycle.SessionCheckout) (status, error) {
+func (r repository) inspect(ctx context.Context, rec Record, trunk trunkTarget, ledgers []lifecycle.SessionCheckout) (status, error) {
 	item := status{Record: rec, Sessions: pendingSessions(rec.Path, ledgers, nil)}
 	if _, err := os.Stat(rec.Path); errors.Is(err, os.ErrNotExist) {
 		item.Stale = true
@@ -137,24 +137,16 @@ func (r repository) isStale(ctx context.Context) (bool, error) {
 	return previous != current, err
 }
 
-func (r repository) trunkRef(trunk string) string {
-	if r.Kind == vcs.KindGit {
-		return "refs/heads/" + trunk
-	}
-	return trunk
-}
-
-func (r repository) distance(ctx context.Context, tip, trunk string) (int, int, error) {
-	trunk = r.trunkRef(trunk)
+func (r repository) distance(ctx context.Context, tip string, trunk trunkTarget) (int, int, error) {
 	if r.Kind == vcs.KindJJ {
-		ahead, err := r.countJJ(ctx, trunk+".."+tip)
+		ahead, err := r.countJJ(ctx, trunk.rev+".."+tip)
 		if err != nil {
 			return 0, 0, err
 		}
-		behind, err := r.countJJ(ctx, tip+".."+trunk)
+		behind, err := r.countJJ(ctx, tip+".."+trunk.rev)
 		return ahead, behind, err
 	}
-	out, err := r.run(ctx, "rev-list", "--left-right", "--count", tip+"..."+trunk)
+	out, err := r.run(ctx, "rev-list", "--left-right", "--count", tip+"..."+trunk.rev)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -167,12 +159,12 @@ func (r repository) distance(ctx context.Context, tip, trunk string) (int, int, 
 	return ahead, behind, errors.Join(aheadErr, behindErr)
 }
 
-func (r repository) unpushed(ctx context.Context, rec Record, tip, trunk string) (int, error) {
-	trunk = r.trunkRef(trunk)
+func (r repository) unpushed(ctx context.Context, rec Record, tip string, trunk trunkTarget) (int, error) {
+	publishesTrunk := rec.Trunk || rec.Bookmark == trunk.name
 	if r.Kind == vcs.KindJJ {
 		exclude := fmt.Sprintf("present(%s) | remote_bookmarks()", rec.Base)
-		if !rec.Trunk {
-			exclude += " | " + trunk
+		if !publishesTrunk {
+			exclude += " | " + trunk.rev
 		}
 		return r.countJJ(ctx, fmt.Sprintf("(%s)..(%s | bookmarks(exact:%s))", exclude, tip, strconv.Quote(rec.Bookmark)))
 	}
@@ -185,8 +177,8 @@ func (r repository) unpushed(ctx context.Context, rec Record, tip, trunk string)
 		args = append(args, bookmarkTip)
 	}
 	args = append(args, "--not", rec.Base, "--remotes")
-	if !rec.Trunk {
-		args = append(args, trunk)
+	if !publishesTrunk {
+		args = append(args, trunk.rev)
 	}
 	out, err := r.run(ctx, args...)
 	if err != nil {

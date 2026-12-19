@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -129,23 +130,81 @@ func (r repository) run(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimRight(string(res.Stdout), "\n"), nil
 }
 
-func (r repository) trunk(ctx context.Context) (string, error) {
-	var names string
-	var err error
-	if r.Kind == vcs.KindJJ {
-		names, err = r.run(ctx, "--ignore-working-copy", "bookmark", "list", "-T", `if(!remote && present, name ++ "\n")`)
-	} else {
-		names, err = r.run(ctx, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/main", "refs/heads/master")
+var errNoTrunk = errors.New("no local main or master to use as trunk")
+
+type trunkTarget struct {
+	name     string
+	rev      string
+	inferred bool
+}
+
+func DefaultBranch(ctx context.Context, repo *vcs.Repo) (string, error) {
+	name, _, err := repository{Repo: repo}.trunkName(ctx)
+	if errors.Is(err, errNoTrunk) {
+		return "main", nil
 	}
+	return name, err
+}
+
+func (r repository) localBranches(ctx context.Context, names ...string) (string, error) {
+	if r.Kind == vcs.KindJJ {
+		return r.run(ctx, "--ignore-working-copy", "bookmark", "list", "-T", `if(!remote && present, name ++ "\n")`)
+	}
+	refs := make([]string, len(names))
+	for i, name := range names {
+		refs[i] = "refs/heads/" + name
+	}
+	return r.run(ctx, append([]string{"for-each-ref", "--format=%(refname:lstrip=2)"}, refs...)...)
+}
+
+func (r repository) trunkName(ctx context.Context) (string, bool, error) {
+	names, err := r.localBranches(ctx, "main", "master")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, name := range []string{"main", "master"} {
 		if strings.Contains("\n"+names+"\n", "\n"+name+"\n") {
-			return name, nil
+			return name, false, nil
 		}
 	}
-	return "", errors.New("no local main or master to use as trunk")
+	recorded, err := r.OriginDefault(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve default branch: %w", err)
+	}
+	if recorded == "" {
+		return "", false, errNoTrunk
+	}
+	if names, err = r.localBranches(ctx, recorded); err != nil {
+		return "", false, err
+	}
+	if !strings.Contains("\n"+names+"\n", "\n"+recorded+"\n") {
+		return "", false, errNoTrunk
+	}
+	return recorded, true, nil
+}
+
+func (r repository) trunk(ctx context.Context) (trunkTarget, error) {
+	var target trunkTarget
+	var err error
+	if target.name, target.inferred, err = r.trunkName(ctx); err != nil {
+		return trunkTarget{}, err
+	}
+	if r.Kind == vcs.KindJJ {
+		target.rev, err = r.jjRevision(ctx, "bookmarks(exact:"+strconv.Quote(target.name)+")")
+	} else {
+		target.rev, err = r.revision(ctx, "refs/heads/"+target.name)
+	}
+	return target, err
+}
+
+func (t trunkTarget) claims(bookmark string) error {
+	if bookmark == t.name && t.inferred {
+		return fmt.Errorf("%s cannot be a workspace publication bookmark: it is the repository default branch", bookmark)
+	}
+	if bookmark == "main" && t.name != "main" || bookmark == "master" && t.name != "main" && t.name != "master" {
+		return fmt.Errorf("%s cannot be a workspace publication bookmark: it would become the repository trunk", bookmark)
+	}
+	return nil
 }
 
 func (r repository) revision(ctx context.Context, rev string) (string, error) {

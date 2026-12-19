@@ -167,7 +167,11 @@ cmd_doctor() {
 
     if [ -d .jj ]; then
         local trunk configured bookmarks remotes auto_advance=true
-        trunk="${SUBSTRATE_JJ_TRUNK:-main}"
+        trunk="${SUBSTRATE_JJ_TRUNK:-}"
+        if [ -z "$trunk" ] && [ -n "$engine_bin" ] && [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*([.]|$) ]]; then
+            trunk=$("$engine_bin" workspace default-branch 2>/dev/null) || trunk=""
+        fi
+        trunk="${trunk:-main}"
         if [ -f substrate.json ] && jq -e '.jj.auto_advance_trunk == false' substrate.json >/dev/null 2>&1; then
             auto_advance=false
         fi

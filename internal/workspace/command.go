@@ -38,7 +38,7 @@ func parse(args []string) (options, error) {
 			return opts, fmt.Errorf("workspace %s requires a name", opts.verb)
 		}
 		opts.name, args = args[0], args[1:]
-	case "list", "sync", "hook-create", "hook-remove", "publication-bookmark":
+	case "list", "sync", "hook-create", "hook-remove", "publication-bookmark", "default-branch":
 	default:
 		return opts, fmt.Errorf("unknown workspace command %q", opts.verb)
 	}
@@ -112,6 +112,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if err := r.requireJJOnPath(); err != nil {
 		return fail(1, err)
+	}
+	if opts.verb == "default-branch" {
+		name, err := DefaultBranch(ctx, r.Repo)
+		if err == nil {
+			err = print(stdout, "%s\n", name)
+		}
+		if err != nil {
+			return fail(1, err)
+		}
+		return 0
 	}
 	primary, err := r.primary(ctx)
 	if err != nil {

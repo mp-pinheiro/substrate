@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 )
 
 func SyncExternalUnits(ctx context.Context, txReceiptPath, stablePath string, repoOnly bool) error {
@@ -48,6 +50,13 @@ func syncInstallerPhase(ctx context.Context, phase string) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(root, "bin", "substrate"), "__maintenance-sync", phase)
+	if phase == "repo-runtime" && kitver.Major(".") >= 1 {
+		branch, err := installerDefaultBranch(ctx, ".")
+		if err != nil {
+			return fmt.Errorf("install %s: %w", phase, err)
+		}
+		cmd.Env = append(os.Environ(), "SUBSTRATE_RENDER_DEFAULT_BRANCH="+branch)
+	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("install %s: %w", phase, err)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -47,14 +48,11 @@ func git(ctx context.Context, root string, args ...string) ([]byte, error) {
 }
 
 func gitObject(ctx context.Context, root, rev string) (string, error) {
-	res, err := xshell.RunInC(ctx, root, "git", "rev-parse", "--verify", "--quiet", "--end-of-options", rev)
-	if err == nil && res.Code == 1 {
-		return "", nil
-	}
-	if err := xshell.Check(res, err); err != nil {
+	out, _, err := vcs.GitOptional(ctx, root, "rev-parse", "--verify", "--quiet", "--end-of-options", rev)
+	if err != nil {
 		return "", fmt.Errorf("git object %q: %w", rev, err)
 	}
-	return strings.TrimSpace(string(res.Stdout)), nil
+	return out, nil
 }
 
 func gitTrunkBlob(ctx context.Context, root, onto, path string) (string, error) {

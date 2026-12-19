@@ -46,11 +46,13 @@ func (r repository) sync(ctx context.Context, registryMeta, onto string) (syncRe
 	if err != nil {
 		return result, err
 	}
-	trunkRef := r.trunkRef(trunk)
+	if trunk.inferred && rec.Bookmark == trunk.name {
+		return result, fmt.Errorf("%s is the repository default branch and cannot be synced as a workspace lane", trunk.name)
+	}
 	destination := onto
 	if onto == "" {
-		onto = trunk
-		destination = trunkRef
+		onto = trunk.name
+		destination = trunk.rev
 	}
 	result.Onto = onto
 	rev, err := r.revision(ctx, destination)
@@ -61,7 +63,7 @@ func (r repository) sync(ctx context.Context, registryMeta, onto string) (syncRe
 	if err != nil {
 		return result, fmt.Errorf("resolve engine for workspace sync: %w", err)
 	}
-	result.Output, err = r.rebase(ctx, trunkRef, rev, bin)
+	result.Output, err = r.rebase(ctx, trunk.rev, rev, bin)
 	if err != nil {
 		return result, err
 	}

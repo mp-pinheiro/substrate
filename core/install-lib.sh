@@ -105,8 +105,20 @@ merge_hook_groups() {
 }
 
 
+kit_is_v1() {
+    [[ -f .substrate/VERSION && $(<.substrate/VERSION) =~ ^0*[1-9][0-9]*(\.|$) ]]
+}
+
+installer_default_branch() {
+    if [ -n "${SUBSTRATE_RENDER_DEFAULT_BRANCH:-}" ]; then
+        printf '%s\n' "$SUBSTRATE_RENDER_DEFAULT_BRANCH"
+    else
+        "${SUBSTRATE_ENGINE_BIN:-substrate-engine}" workspace default-branch
+    fi
+}
+
 sync_managed_workflow() {
-    local source="$1" dest="$2" force="$3" label="$4" staged
+    local source="$1" dest="$2" force="$3" label="$4" stock="${5:-}" staged
     repo_path_safe "$dest" "$label" || return 1
     if [ -e "$dest" ] && [ ! -f "$dest" ]; then
         warn "$dest is not a regular workflow file — left untouched"
@@ -126,7 +138,7 @@ sync_managed_workflow() {
         return 0
     fi
     if [ -f "$dest" ] && ! grep -qx '# substrate-managed' "$dest"; then
-        if cmp -s "$dest" "$source"; then
+        if cmp -s "$dest" "$source" || { [ -n "$stock" ] && cmp -s "$dest" "$stock"; }; then
             info "adopting legacy substrate workflow: $dest"
         elif [ "$force" -ne 1 ]; then
             rm -f "$staged"
@@ -148,6 +160,23 @@ sync_managed_workflow() {
     rm -f "$staged"
     warn "$label synchronization failed: $dest"
     return 1
+}
+
+render_gate_workflow() {
+    local branches="$1"; shift
+    local line trimmed l
+    while IFS= read -r line; do
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        if [ "$trimmed" = "# substrate:profile-toolchain" ]; then
+            for l in "$@"; do
+                printf '          %s\n' "$l"
+            done
+        elif [ -n "$branches" ] && [ "$line" = '    branches: [main]' ]; then
+            printf '    branches: [%s]\n' "$branches"
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$KIT_ROOT/core/ci/github-gate.yml"
 }
 
 install_ci() {
@@ -192,26 +221,33 @@ install_ci() {
             [ -n "$l" ] && lines+=("$l")
         done < <(jq -r '(.ci // [])[]' "$d/profile.json")
     done
+    local branch="" branches=""
+    if kit_is_v1; then
+        branch=$(installer_default_branch) || { warn "could not resolve the default branch for CI"; return 1; }
+        if [ "$branch" != main ]; then
+            branches=$(jq -cn --arg branch "$branch" '$branch | gsub("(?<meta>[\\\\*+?!\\[])"; "\\\(.meta)")') \
+                || { warn "could not encode the default branch for CI"; return 1; }
+        fi
+    fi
     repo_path_safe .github/workflows "GitHub workflow directory" || return 1
     mkdir -p .github/workflows
-    local out=.github/workflows/substrate-gate.yml line trimmed rendered rc=0
+    local out=.github/workflows/substrate-gate.yml rendered stock="" rc=0
     rendered=$(mktemp) || { warn "gate workflow staging failed"; return 1; }
-    if ! while IFS= read -r line; do
-        trimmed="${line#"${line%%[![:space:]]*}"}"
-        if [ "$trimmed" = "# substrate:profile-toolchain" ]; then
-            for l in ${lines[@]+"${lines[@]}"}; do
-                printf '          %s\n' "$l"
-            done
-        else
-            printf '%s\n' "$line"
-        fi
-    done < "$KIT_ROOT/core/ci/github-gate.yml" > "$rendered"; then
+    if ! render_gate_workflow "$branches" ${lines[@]+"${lines[@]}"} > "$rendered"; then
         rm -f "$rendered"
         warn "gate workflow rendering failed"
         return 1
     fi
-    sync_managed_workflow "$rendered" "$out" "$force" "CI workflow" || rc=1
-    rm -f "$rendered"
+    if [ -n "$branches" ]; then
+        stock=$(mktemp) || { rm -f "$rendered"; warn "gate workflow staging failed"; return 1; }
+        if ! render_gate_workflow "" ${lines[@]+"${lines[@]}"} > "$stock"; then
+            rm -f "$rendered" "$stock"
+            warn "gate workflow rendering failed"
+            return 1
+        fi
+    fi
+    sync_managed_workflow "$rendered" "$out" "$force" "CI workflow" "$stock" || rc=1
+    rm -f "$rendered" ${stock:+"$stock"}
     sync_managed_workflow "$KIT_ROOT/core/ci/github-report.yml" \
         .github/workflows/substrate-report.yml "$force" "report schedule" || rc=1
     return "$rc"
@@ -409,13 +445,66 @@ install_jj_workflow_doc() {
     fi
 }
 
+wire_v1_jj_trunk() {
+    local trunk="$1" rows kind rev local_tip="" origin_tip="" tracked=false after
+    rows=$(jj --ignore-working-copy bookmark list --all-remotes -T \
+        'if(present, if(!remote, "local ", if(remote == "origin", "origin ")) ++ if(!conflict, normal_target.commit_id(), "conflicted") ++ if(tracked, " tracked") ++ "\n")' \
+        -- "exact:$trunk" 2>/dev/null) || { warn "jj bookmark list failed"; return 1; }
+    while read -r kind rev tracking; do
+        case "$kind" in
+            local) local_tip=$rev ;;
+            origin) origin_tip=$rev; [ "$tracking" != tracked ] || tracked=true ;;
+        esac
+    done <<< "$rows"
+    if [ "$local_tip" = conflicted ] || [ "$origin_tip" = conflicted ]; then
+        warn "trunk bookmark $trunk is conflicted — resolve it before wiring"
+        return 1
+    fi
+    local expected=${local_tip:-$origin_tip}
+    if [ -n "$origin_tip" ] && ! "$tracked" && [ -n "$local_tip" ] && [ "$local_tip" != "$origin_tip" ]; then
+        if [ -n "$(jj --ignore-working-copy log --no-graph -r "commit_id($origin_tip) & ::commit_id($local_tip)" -T commit_id 2>/dev/null)" ]; then
+            :
+        elif [ -n "$(jj --ignore-working-copy log --no-graph -r "commit_id($local_tip) & ::commit_id($origin_tip)" -T commit_id 2>/dev/null)" ]; then
+            expected=$origin_tip
+        else
+            warn "jj default $trunk is not wired — reconcile the local bookmark with $trunk@origin before tracking"
+            return 1
+        fi
+    fi
+    if [ -z "$local_tip" ] && [ -z "$origin_tip" ]; then
+        jj bookmark create -r @- -- "$trunk" 2>/dev/null \
+            || { warn "trunk bookmark $trunk creation failed"; return 1; }
+        success "trunk bookmark $trunk created at @-"
+    fi
+    if [ -n "$origin_tip" ] && ! "$tracked"; then
+        jj bookmark track --remote=origin -- "exact:$trunk" 2>/dev/null \
+            || { warn "jj bookmark tracking failed for $trunk@origin"; return 1; }
+        after=$(jj --ignore-working-copy log --no-graph -r "bookmarks(exact:\"$trunk\")" -T 'commit_id ++ "\n"' 2>/dev/null) || after=""
+        [ "$after" = "$expected" ] \
+            || { warn "tracking $trunk@origin did not preserve the expected local bookmark"; return 1; }
+    fi
+}
+
 wire_jj_runtime() {
     [ -d .jj ] || return 0
     command -v jj >/dev/null 2>&1 || { warn ".jj present but jj not installed — jj wiring skipped"; return 1; }
-    local trunk=main bookmarks
+    local trunk=main bookmarks branches v1=false tracked_name
     bookmarks=$(jj bookmark list 2>/dev/null) || { warn "jj bookmark list failed"; return 1; }
-    if grep -q '^master:' <<< "$bookmarks" && ! grep -q '^main:' <<< "$bookmarks"; then
-        trunk=master
+    if kit_is_v1; then
+        v1=true
+        trunk=$(installer_default_branch) || { warn "could not resolve the jj default branch"; return 1; }
+        if [[ $trunk =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            tracked_name=$trunk
+        else
+            tracked_name="exact:$trunk"
+        fi
+        branches=$(jq -cn --arg trunk "$tracked_name" '[$trunk]') \
+            || { warn "could not encode the jj auto-advance branch"; return 1; }
+    else
+        if grep -q '^master:' <<< "$bookmarks" && ! grep -q '^main:' <<< "$bookmarks"; then
+            trunk=master
+        fi
+        branches="[\"$trunk\"]"
     fi
     jj config get aliases.tug >/dev/null 2>&1 \
         || jj config set --user aliases.tug '["bookmark", "advance", "--to", "@-"]' \
@@ -427,8 +516,11 @@ wire_jj_runtime() {
         auto_advance=false
     fi
 
+    if "$v1"; then
+        wire_v1_jj_trunk "$trunk" || return 1
+    fi
     if [ "$auto_advance" != "false" ]; then
-        jj config set --repo experimental-advance-branches.enabled-branches "[\"$trunk\"]" \
+        jj config set --repo experimental-advance-branches.enabled-branches "$branches" \
             || { warn "jj auto-advance configuration failed"; return 1; }
         wired="$trunk auto-advance; --repo config is machine-local, rerun init per clone"
     else
@@ -438,14 +530,16 @@ wire_jj_runtime() {
             || { warn "jj auto-advance opt-out failed"; return 1; }
         wired="$trunk auto-advance disabled via substrate.json"
     fi
-    if ! grep -q "^$trunk:" <<< "$bookmarks"; then
-        jj bookmark create "$trunk" -r @- 2>/dev/null \
-            || { warn "trunk bookmark $trunk creation failed"; return 1; }
-        success "trunk bookmark $trunk created at @-"
-    fi
-    if grep -q "^$trunk@origin:" <<< "$(jj bookmark list --all-remotes 2>/dev/null)"; then
-        jj bookmark track "$trunk" --remote=origin 2>/dev/null \
-            || { warn "jj bookmark tracking failed for $trunk@origin"; return 1; }
+    if ! "$v1"; then
+        if ! grep -q "^$trunk:" <<< "$bookmarks"; then
+            jj bookmark create "$trunk" -r @- 2>/dev/null \
+                || { warn "trunk bookmark $trunk creation failed"; return 1; }
+            success "trunk bookmark $trunk created at @-"
+        fi
+        if grep -q "^$trunk@origin:" <<< "$(jj bookmark list --all-remotes 2>/dev/null)"; then
+            jj bookmark track "$trunk" --remote=origin 2>/dev/null \
+                || { warn "jj bookmark tracking failed for $trunk@origin"; return 1; }
+        fi
     fi
     success "jj tug wired ($wired)"
 }

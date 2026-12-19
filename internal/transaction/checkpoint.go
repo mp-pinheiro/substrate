@@ -595,13 +595,19 @@ func resolvePublicationBookmark(ctx context.Context, repo *vcs.Repo, base, recor
 	if err != nil || res.Code != 0 {
 		return "", fmt.Errorf("cannot inspect jj bookmarks")
 	}
+	fallback := "main"
+	if kitver.Major(repo.Root) >= 1 {
+		if fallback, err = workspace.DefaultBranch(ctx, repo); err != nil {
+			return "", fmt.Errorf("resolve default branch: %w", err)
+		}
+	}
 	var trunk, feature []string
 	for _, line := range strings.Split(string(res.Stdout), "\n") {
 		parts := strings.SplitN(line, "\t", 3)
 		if len(parts) != 3 || parts[1] != "local" || parts[2] != base {
 			continue
 		}
-		if parts[0] == "main" || parts[0] == "master" {
+		if parts[0] == "main" || parts[0] == "master" || parts[0] == fallback {
 			trunk = append(trunk, parts[0])
 		} else {
 			feature = append(feature, parts[0])
@@ -616,7 +622,7 @@ func resolvePublicationBookmark(ctx context.Context, repo *vcs.Repo, base, recor
 	if len(feature) == 1 {
 		return feature[0], nil
 	}
-	return "main", nil
+	return fallback, nil
 }
 
 func commitPathsFn(ctx context.Context, repo *vcs.Repo, message string, paths []string, before *checkpointSnapshot) (string, string, error) {

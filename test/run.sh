@@ -31,7 +31,7 @@ SUITES=(
     advisory-reports-test author-policy-test blocked-outcome-test checkpoint-scope-test dependency-lock-test
     docs-extras-test docs-scan-test governance-asks-test owned-claim-test user-harness-test
     vendor-source-test
-    workspace-test
+    workspace-test default-branch-test
     write-refusal-test
     config-slop-parity-test extract-parity-test prose-parity-test
 )

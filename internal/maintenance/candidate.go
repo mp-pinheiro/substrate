@@ -11,6 +11,8 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/transaction"
+	"github.com/mp-pinheiro/substrate/internal/vcs"
+	"github.com/mp-pinheiro/substrate/internal/workspace"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
@@ -226,11 +228,24 @@ func RenderCandidate(ctx context.Context, candidateDir, renderHome, output strin
 		args = append(args, worktreeFlag...)
 	}
 
+	var defaultBranch string
+	if c.Operation == OpInit || c.Operation == OpBootstrap {
+		version, err := readKitVersion()
+		if err != nil {
+			return fmt.Errorf("render candidate: %w", err)
+		}
+		if kitver.ParseMajor(version) >= 1 {
+			if defaultBranch, err = installerDefaultBranch(ctx, sourceRoot); err != nil {
+				return fmt.Errorf("render candidate: %w", err)
+			}
+		}
+	}
 	renderEnv := []string{
 		"HOME=" + renderHome,
 		"SUBSTRATE_NO_USER_HARNESS=1",
 		"SUBSTRATE_MAINTENANCE_RENDER=1",
 		"SUBSTRATE_RENDER_VCS=" + c.VCS,
+		"SUBSTRATE_RENDER_DEFAULT_BRANCH=" + defaultBranch,
 	}
 	res, runErr := xshell.RunInEnv(ctx, candidateDir, renderEnv, substrateBin, args...)
 	combined := append(res.Stdout, res.Stderr...)
@@ -242,6 +257,18 @@ func RenderCandidate(ctx context.Context, candidateDir, renderHome, output strin
 	}
 
 	return nil
+}
+
+func installerDefaultBranch(ctx context.Context, root string) (string, error) {
+	repo, err := vcs.Detect(root)
+	if err != nil {
+		return "", fmt.Errorf("detect repository: %w", err)
+	}
+	name, err := workspace.DefaultBranch(ctx, repo)
+	if err != nil {
+		return "", fmt.Errorf("resolve default branch: %w", err)
+	}
+	return name, nil
 }
 
 func GateCandidate(ctx context.Context, candidateDir, output, callerHome string, c *Context) (resultErr error) {

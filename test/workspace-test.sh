@@ -16,10 +16,10 @@ engine_sha=$(sha256sum "$engine" | cut -d ' ' -f 1)
 substrate() { /usr/bin/bash "$KIT_ROOT/bin/substrate" "$@"; }
 
 seed() {
-    local dir="$1" backend="$2" kit="$3" root="$4"
+    local dir="$1" backend="$2" kit="$3" root="$4" branch="${5:-main}"
     mkdir -p "$dir/.substrate/checks.d" "$dir/.substrate/profiles/base" "$dir/src"
     cd "$dir"
-    git init -qb main
+    git init -qb "$branch"
     git config user.name substrate
     git config user.email substrate@localhost
     git config core.hooksPath /dev/null
@@ -42,7 +42,7 @@ seed() {
     git commit -qm 'test: establish fixture baseline'
     if [ "$backend" = jj ]; then
         jj git init --colocate > "$T/jj.log" 2>&1 || fail "jj init: $(cat "$T/jj.log")"
-        jj config set --repo experimental-advance-branches.enabled-branches '["main"]'
+        jj config set --repo experimental-advance-branches.enabled-branches "[\"$branch\"]"
     fi
 }
 
@@ -72,8 +72,20 @@ assert_publication() {
         < "$T/receipt.log" > /dev/null || fail "wrong receipt publication: $(cat "$T/receipt.log")"
 }
 
+branch_tip() {
+    if [ "$1" = jj ]; then jj --ignore-working-copy log -r "bookmarks(exact:\"$2\")" --no-graph -T commit_id; else git rev-parse "refs/heads/$2"; fi
+}
+
+has_branch() {
+    if [ "$1" = jj ]; then
+        [ -n "$(jj --ignore-working-copy bookmark list -T 'if(!remote && present, name ++ "\n")' "exact:$2" 2> /dev/null)" ]
+    else
+        git show-ref --verify --quiet "refs/heads/$2"
+    fi
+}
+
 trunk() {
-    if [ "$1" = jj ]; then jj --ignore-working-copy log -r main --no-graph -T commit_id; else git rev-parse refs/heads/main; fi
+    branch_tip "$1" main
 }
 
 tip() {
@@ -305,6 +317,150 @@ for backend in jj git; do
         assert_publication ''
         [ "$(trunk git)" = "$start" ] || fail '0.x git publication changed'
     fi
+done
+
+lane_commit() {
+    printf 'lane commit\n' > src/lane-commit.txt
+    if [ "$1" = jj ]; then
+        jj commit -m 'test: lane commit' > "$T/jj.log" 2>&1 || fail "jj commit: $(cat "$T/jj.log")"
+        jj bookmark set "$2" -r @- > "$T/jj.log" 2>&1 || fail "jj bookmark set: $(cat "$T/jj.log")"
+    else
+        git add src/lane-commit.txt
+        git commit -qm 'test: lane commit'
+    fi
+}
+
+default_branch_case() {
+    local backend="$1" start wip new_trunk path repo origin
+    repo="$T/$backend-work"
+    origin="$T/$backend-work-upstream.git"
+    seed "$repo" "$backend" 1.0.0 '' work
+    git init -q --bare -b work "$origin"
+    git remote add origin "$origin"
+    git push -qu origin work
+    git remote set-head origin work
+    [ "$(git symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/work ] || fail 'fixture did not record origin/HEAD'
+    if [ "$backend" = jj ]; then
+        jj git fetch > "$T/jj.log" 2>&1
+        jj bookmark track work@origin > "$T/jj.log" 2>&1
+    fi
+    start=$(branch_tip "$backend" work)
+    ! has_branch "$backend" main && ! has_branch "$backend" master || fail 'fixture has a conventional trunk'
+
+    if [ "$backend" = jj ]; then
+        jj --config experimental-advance-branches.enabled-branches='[]' commit -m 'test: distinct tip' > "$T/jj.log" 2>&1
+        wip=$(tip jj)
+    else
+        git switch -qc wip
+        printf 'wip\n' > src/wip.txt
+        git add src/wip.txt
+        git commit -qm 'test: distinct tip'
+        wip=$(git rev-parse HEAD)
+    fi
+    [ "$wip" != "$start" ] || fail 'fixture tip did not diverge from the default branch'
+    (cd src && substrate workspace new from-head --from HEAD --json) > "$T/new.json" || fail "new --from HEAD: $(cat "$T/new.json")"
+    jq -e --arg base "$wip" '.base==$base and .bookmark=="from-head"' "$T/new.json" > /dev/null || fail 'explicit --from HEAD did not use the checkout tip'
+    substrate workspace 'done' from-head > /dev/null
+    if [ "$backend" = jj ]; then
+        jj abandon @- > "$T/jj.log" 2>&1 || fail "jj abandon: $(cat "$T/jj.log")"
+    else
+        git switch -q work
+        git branch -qD wip
+    fi
+    ! has_branch "$backend" main && ! has_branch "$backend" master || fail 'workspace creation made a conventional trunk'
+
+    path=$(substrate workspace new topic --json | jq -er .path)
+    for hijack in main master work; do
+        expect 1 'cannot be a workspace publication bookmark' substrate workspace new "claim-$hijack" --bookmark "$hijack"
+    done
+    expect 1 'cannot be a workspace publication bookmark' substrate workspace new main
+    (cd "$path" && expect 1 'cannot be a workspace publication bookmark' substrate workspace bookmark main)
+    (cd "$path" && expect 1 'cannot be a workspace publication bookmark' substrate workspace bookmark work)
+    [ "$("$engine" workspace default-branch)" = work ] && ! has_branch "$backend" main && ! has_branch "$backend" master \
+        || fail 'a refused lane changed the default branch'
+    jq -e --arg base "$start" '.base==$base' <<< "$(substrate workspace list --json | jq -c '.[]|select(.name=="topic")')" > /dev/null || fail 'omitted base did not use the default branch'
+    printf 'default branch content\n' > src/trunk.txt
+    checkpoint --path src/trunk.txt
+    if [ "$backend" = jj ]; then assert_publication work; fi
+    new_trunk=$(branch_tip "$backend" work)
+    [ "$new_trunk" != "$start" ] || fail 'checkpoint did not advance the default branch'
+    push_lane "$backend" work
+    ! has_branch "$backend" main && ! has_branch "$backend" master || fail 'checkpoint made a conventional trunk'
+    substrate workspace list --json | jq -e '[.[]|select(.name=="topic")]|first|.ahead==0 and .behind==1 and .unpushed==0' > /dev/null \
+        || fail 'list did not measure the lane against the default branch'
+    (cd "$path" && substrate workspace sync --json) > "$T/sync.json" 2> "$T/sync.err" || fail "sync: $(cat "$T/sync.json" "$T/sync.err")"
+    jq -e '.status=="green" and .onto=="work"' "$T/sync.json" > /dev/null || fail 'default sync did not report the default branch'
+    [ "$(cd "$path" && tip "$backend")" = "$new_trunk" ] || fail 'default sync did not rebase onto the default branch'
+    (cd "$path" && substrate workspace sync --onto "$start" --json) > "$T/sync.json" 2> "$T/sync.err" || fail "sync --onto: $(cat "$T/sync.json" "$T/sync.err")"
+    jq -e --arg rev "$start" '.status=="green" and .onto==$rev' "$T/sync.json" > /dev/null || fail 'explicit sync target was not reported'
+    [ "$(cd "$path" && tip "$backend")" = "$start" ] || fail 'explicit sync target was ignored'
+    [ "$(branch_tip "$backend" work)" = "$new_trunk" ] || fail 'sync moved the default branch'
+
+    (cd "$path" && lane_commit "$backend" topic)
+    substrate workspace list --json | jq -e '[.[]|select(.name=="topic")]|first|.unpushed==1' > /dev/null || fail 'list missed an unpushed lane commit'
+    expect 1 'unpushed commits (1)' substrate workspace 'done' topic
+    printf 'draft\n' > "$path/src/draft.txt"
+    expect 1 'uncommitted changes' substrate workspace 'done' topic
+    rm "$path/src/draft.txt"
+    (cd "$path" && push_lane "$backend" topic)
+    substrate workspace 'done' topic > /dev/null
+    [ ! -e "$path" ] || fail 'done kept a published lane'
+
+    if [ "$backend" = git ]; then
+        git switch -q --detach
+        path=$(substrate workspace new holder --json | jq -er .path)
+        git branch -q main "$start"
+        (cd "$path" && substrate workspace bookmark work > /dev/null)
+        jq -e '.trunk==false' "$repo/.git/substrate/checkouts/$(printf '%s' "$path" | sha256sum | cut -c1-16)/checkout.json" > /dev/null \
+            || fail 'lane recorded the default branch as its trunk while main existed'
+        git branch -qD main
+        [ "$(git -C "$path" branch --show-current)" = work ] || fail 'lane did not adopt the default branch'
+        git -C "$path" -c user.name=substrate -c user.email=substrate@localhost commit -q --allow-empty -m 'test: unpublished default-branch commit'
+        unpublished=$(git -C "$path" rev-parse HEAD)
+        (cd "$path" && expect 1 'default branch' substrate workspace sync --onto origin/work)
+        [ "$(git rev-parse refs/heads/work)" = "$unpublished" ] && [ "$(git -C "$path" rev-parse HEAD)" = "$unpublished" ] \
+            || fail 'sync reset the checked-out default branch and lost an unpublished commit'
+        expect 1 'unpushed commits (1)' substrate workspace 'done' holder
+        (cd "$path" && git push -q origin work)
+        substrate workspace 'done' holder > /dev/null
+        git switch -q work
+        new_trunk=$unpublished
+    fi
+
+    if [ "$backend" = jj ]; then jj bookmark create main -r "$start" > "$T/jj.log" 2>&1; else git branch -q main "$start"; fi
+    path=$(substrate workspace new compete --json | jq -er .path)
+    jq -e --arg base "$start" '.base==$base' <<< "$(substrate workspace list --json | jq -c '.[]|select(.name=="compete")')" > /dev/null || fail 'local main did not take precedence'
+    substrate workspace 'done' compete > /dev/null
+    substrate workspace new master-lane --bookmark master > /dev/null || fail 'master was refused as a lane bookmark beside a local main'
+    substrate workspace 'done' master-lane > /dev/null
+    if [ "$backend" = jj ]; then jj bookmark forget master > "$T/jj.log" 2>&1 || true; else git branch -qD master; fi
+    ! has_branch "$backend" master || fail 'fixture kept the master lane bookmark'
+    if [ "$backend" = jj ]; then jj bookmark forget main > "$T/jj.log" 2>&1; else git branch -qD main; fi
+    ! has_branch "$backend" main || fail 'fixture kept the competing main'
+
+    git symbolic-ref --delete refs/remotes/origin/HEAD
+    expect 1 'no local main or master to use as trunk' substrate workspace new unresolved
+    path=$(substrate workspace new unresolved --from HEAD --json | jq -er .path)
+    expect 1 'no local main or master to use as trunk' substrate workspace 'done' unresolved
+    [ -d "$path" ] || fail 'done removed a workspace without a trunk'
+    git remote set-head origin work
+    substrate workspace 'done' unresolved > /dev/null
+    ! has_branch "$backend" main && ! has_branch "$backend" master || fail 'absent-default handling made a conventional trunk'
+
+    if [ "$backend" = jj ]; then
+        jj bookmark delete work > "$T/jj.log" 2>&1
+    else
+        git switch -q --detach
+        git branch -qD work
+    fi
+    expect 1 'no local main or master to use as trunk' substrate workspace new remote-only
+    path=$(substrate workspace new remote-only --from HEAD --json | jq -er .path)
+    [ -d "$path" ] || fail 'explicit base was refused for a remote-only default'
+    ! has_branch "$backend" main && ! has_branch "$backend" master && ! has_branch "$backend" work || fail 'remote-only default was materialized'
+}
+
+for backend in jj git; do
+    (default_branch_case "$backend")
 done
 
 noncolocated="$T/jj-noncolocated-v1"
