@@ -19,6 +19,7 @@ cd "$T/repo" || exit 9
 printf '#!/usr/bin/env bash\necho ok\n' > ok.sh
 printf '#!/usr/bin/env bash\necho 0x1f\n' > $'bad\x1fname.sh'
 chmod +x ok.sh $'bad\x1fname.sh'
+git add ok.sh $'bad\x1fname.sh' || fail "track the fixture files"
 
 export SUBSTRATE_FILE_LIST="$T/repo/.filelist"
 printf 'ok.sh\nbad\x1fname.sh\n' > "$SUBSTRATE_FILE_LIST"
