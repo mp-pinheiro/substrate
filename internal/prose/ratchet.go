@@ -17,9 +17,16 @@ func Introduced(current, base FileScan) []Finding {
 		return nil
 	}
 	added := unmatchedUnits(current, base)
+	grown := sectionIntroduced(current, base)
 	var findings []Finding
 	for i, f := range current.Findings {
 		if f.Mode != config.ModeBlock {
+			continue
+		}
+		if _, section := current.sectionFindings[i]; section {
+			if grown[i] {
+				findings = append(findings, f)
+			}
 			continue
 		}
 		var within textRange

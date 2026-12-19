@@ -16,11 +16,17 @@ type textRange struct{ start, end int }
 
 type inlineShift struct{ at, removed int }
 
+type codeSpan struct {
+	at   int
+	body string
+}
+
 type inlineScan struct {
 	text          string
 	markerLines   []int
 	linkStarts    []int
 	shifts        []inlineShift
+	codes         []codeSpan
 	hasReferences bool
 }
 
@@ -72,6 +78,7 @@ func stripInline(text string, markdown bool, references map[string]struct{}, pos
 		}
 	}
 	var brackets []int
+	var codeStarts []int
 	noMoreComments := false
 	line := 0
 	for i := 0; i < len(text); {
@@ -85,6 +92,8 @@ func stripInline(text string, markdown bool, references map[string]struct{}, pos
 			ticks := sameRun(text, i)
 			end = i + ticks
 			if close := closingTicks(text, end, ticks); close >= 0 {
+				codeStarts = append(codeStarts, i)
+				result.codes = append(result.codes, codeSpan{at: -1, body: text[i+ticks : close]})
 				end = close + ticks
 				mark(i, end, true)
 			}
@@ -154,10 +163,17 @@ func stripInline(text string, markdown bool, references map[string]struct{}, pos
 		next := 0
 		track := positions && (len(references) == 0 || result.hasReferences)
 		removed := 0
+		code := 0
 		for i, char := range mask {
 			for next < len(result.linkStarts) && result.linkStarts[next] == i {
 				result.linkStarts[next] = len(out)
 				next++
+			}
+			for code < len(codeStarts) && codeStarts[code] <= i {
+				if codeStarts[code] == i && char == hidden {
+					result.codes[code].at = len(out)
+				}
+				code++
 			}
 			if char != omitted {
 				if track && i-len(out) != removed {
@@ -168,6 +184,7 @@ func stripInline(text string, markdown bool, references map[string]struct{}, pos
 			}
 		}
 		result.text = string(out)
+		result.codes = slices.DeleteFunc(result.codes, func(c codeSpan) bool { return c.at < 0 })
 	}
 	return result
 }

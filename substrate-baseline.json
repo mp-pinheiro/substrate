@@ -593,7 +593,7 @@
   "comments:test/workspace-test.sh": 0,
   "comments:test/write-refusal-test.sh": 0,
   "dead_code": 0,
-  "dup_pct": 0.858265733959517,
+  "dup_pct": 0.8553993679851802,
   "oversized_files": 0,
   "skipped-tests:adopted": 1,
   "skipped-tests:internal/advisory/analysis_test.go": 2,

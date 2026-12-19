@@ -26,6 +26,7 @@ type pattern struct {
 	re         *lazyre.Regexp
 	accept     boundary
 	colon      bool
+	prose      bool
 }
 
 func rule(pack, id, expr string, checks ...boundary) pattern {
@@ -106,6 +107,7 @@ var ptNotJust = lazyre.MustCompile(`(?i)não (?:apenas|só|somente)`)
 type match struct {
 	start, end int
 	pack, rule string
+	excerpt    string
 }
 
 type checker struct {
@@ -127,6 +129,7 @@ func newChecker(ctx Context, cfg *config.Config) checker {
 type syntax struct {
 	linkStarts   []int
 	listLabel    bool
+	table        bool
 	subjectStart int
 	bodyStart    int
 }
@@ -144,8 +147,15 @@ func (s syntax) exemptsColon(p pattern, text string, start, end int) bool {
 }
 
 func (c checker) matches(text string, out []match, src syntax) []match {
-	for _, group := range [][]pattern{patterns, cadencePatterns} {
+	groups := [][]pattern{patterns, cadencePatterns}
+	if c.ctx == Document {
+		groups = append(groups, documentPatterns)
+	}
+	for _, group := range groups {
 		for _, p := range group {
+			if p.prose && src.table {
+				continue
+			}
 			for _, loc := range p.re.FindAllStringIndex(text, -1) {
 				if p.colon && src.exemptsColon(p, text, loc[0], loc[1]) {
 					continue
@@ -161,14 +171,14 @@ func (c checker) matches(text string, out []match, src syntax) []match {
 						continue
 					}
 				}
-				out = append(out, match{loc[0], loc[1], p.pack, p.rule})
+				out = append(out, match{start: loc[0], end: loc[1], pack: p.pack, rule: p.rule})
 			}
 		}
 	}
 	for _, loc := range ptNotJust.FindAllStringIndex(text, -1) {
 		if latinBounds(text, loc[0], loc[1]) {
 			if end := ptContrastEnd(text, loc[1]); end >= 0 {
-				out = append(out, match{loc[0], end, parallelismPack, "not-just"})
+				out = append(out, match{start: loc[0], end: end, pack: parallelismPack, rule: "not-just"})
 			}
 		}
 	}
@@ -180,7 +190,7 @@ func (c checker) matches(text string, out []match, src syntax) []match {
 		for _, loc := range re.FindAllStringIndex(placeholderText, -1) {
 			span := text[loc[0]:loc[1]]
 			if span != "" && (!strings.ContainsRune(span, hidden) || strings.TrimFunc(span, gap) != "") {
-				out = append(out, match{loc[0], loc[1], config.PackArtifacts, "placeholder"})
+				out = append(out, match{start: loc[0], end: loc[1], pack: config.PackArtifacts, rule: "placeholder"})
 			}
 		}
 	}

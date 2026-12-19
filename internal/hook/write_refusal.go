@@ -20,6 +20,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/gate"
 	"github.com/mp-pinheiro/substrate/internal/gitobj"
 	"github.com/mp-pinheiro/substrate/internal/policy"
+	"github.com/mp-pinheiro/substrate/internal/prose"
 	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -502,8 +503,20 @@ func writeRefusalMessage(cfg *config.Config, findings slop.Introduction) string 
 			message.WriteByte('\n')
 		}
 		message.WriteString(proseRemedy)
+		for _, remedy := range packRemedies {
+			if slices.ContainsFunc(proseFindings.Prose, func(f prose.Finding) bool { return f.Pack == remedy.pack }) {
+				message.WriteString(remedy.text)
+			}
+		}
 	}
 	return message.String()
+}
+
+var packRemedies = []struct{ pack, text string }{
+	{"volatile", "Drop figures, counts and line numbers that change with the code, or keep a reference value in a table.\n"},
+	{"identifiers", "Link the commit, release or run instead of quoting its ID.\n"},
+	{"timeless", "Describe the behavior as it is, without a point in time.\n"},
+	{"density", "Split long sentences and paragraphs, and split or cut long sections.\n"},
 }
 
 func writeMarkerQuestions(rel string, markers []slop.Marker) string {

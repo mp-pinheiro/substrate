@@ -70,6 +70,7 @@ type markdownScanner struct {
 	code       fence
 	html       htmlBlock
 	quote      quotedBlock
+	section    sectionState
 }
 
 var (
@@ -96,6 +97,7 @@ func ScanMarkdown(name string, content []byte, cfg *config.Config) FileScan {
 	for _, block := range s.blocks {
 		s.emit(block)
 	}
+	s.closeSection()
 	return s.result
 }
 

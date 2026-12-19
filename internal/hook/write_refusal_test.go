@@ -137,6 +137,11 @@ func TestWriteRefusalMessages(t *testing.T) {
 			"prose", `{"prose":{"include":["README.md"]}}`, "README.md", artifact + "\n",
 			"substrate: this edit adds sentences the prose policy refuses\nREADME.md:1: prose/artifacts: chat-citation: turn0search2\nRewrite these sentences in plain language.\n",
 		},
+		{
+			"blocked document pack", `{"prose":{"include":["README.md"],"block":["volatile"]}}`, "README.md", "The gate runs 17 checks.\n",
+			"substrate: this edit adds sentences the prose policy refuses\nREADME.md:1: prose/volatile: count: 17 checks\nRewrite these sentences in plain language.\n" +
+				"Drop figures, counts and line numbers that change with the code, or keep a reference value in a table.\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := writeFixture(t, &tc.cfg)

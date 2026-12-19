@@ -53,9 +53,11 @@ type FileScan struct {
 	Units    []Unit
 	Markers  []int
 
-	findingUnits []textRange
-	markerKeys   []string
-	marked       map[int]bool
+	findingUnits    []textRange
+	markerKeys      []string
+	marked          map[int]bool
+	sections        []sectionScan
+	sectionFindings map[int]int
 }
 
 var conventionalSubject = lazyre.MustCompile(`^[a-z][a-z0-9-]*(?:\([^\r\n)]+\))?!?:[ \t]+`)
@@ -83,10 +85,10 @@ func CheckText(name, text string, ctx Context, cfg *config.Config) []Finding {
 			if loc := atxHeading.FindStringIndex(headingText); loc != nil {
 				body := closingATX.ReplaceAllString(headingText[loc[1]:], "")
 				if titleCase.MatchString(body) {
-					found = append(found, match{start + pad + loc[1], start + pad + loc[1] + len(body), headingsPack, "title-case"})
+					found = append(found, match{start: start + pad + loc[1], end: start + pad + loc[1] + len(body), pack: headingsPack, rule: "title-case"})
 				}
 			} else if blank && isSolidThematic(headingText) {
-				found = append(found, match{start + pad, start + pad + len(headingText), headingsPack, "horizontal-rule"})
+				found = append(found, match{start: start + pad, end: start + pad + len(headingText), pack: headingsPack, rule: "horizontal-rule"})
 			}
 		}
 		blank = headingText == ""
@@ -100,6 +102,9 @@ func CheckText(name, text string, ctx Context, cfg *config.Config) []Finding {
 
 func (c checker) finding(name, text string, line int, m match) Finding {
 	excerpt := text[m.start:m.end]
+	if m.excerpt != "" {
+		excerpt = m.excerpt
+	}
 	if strings.ContainsRune(excerpt, hidden) {
 		excerpt = strings.ReplaceAll(excerpt, string(hidden), " ")
 	}
@@ -140,6 +145,7 @@ func (s *markdownScanner) emit(block markdownBlock) {
 	if len(units) == 0 {
 		return
 	}
+	s.density(kind, line, source.text, sourceLines, units, firstUnit, inline.markerLines)
 
 	text := inline.text
 	lines := sourceLines
@@ -151,12 +157,13 @@ func (s *markdownScanner) emit(block markdownBlock) {
 	}
 	var found []match
 	if kind == thematicBreak {
-		found = append(found, match{units[0].start, units[0].end, headingsPack, "horizontal-rule"})
+		found = append(found, match{start: units[0].start, end: units[0].end, pack: headingsPack, rule: "horizontal-rule"})
 	} else {
 		found = s.checker.matches(text, found, syntax{linkStarts: inline.linkStarts, listLabel: kind == listParagraph})
+		found = codeMatches(inline.codes, found)
 		if kind == heading && titleCase.MatchString(identity(text)) {
 			span := trimSpan(text, 0, len(text))
-			found = append(found, match{span.start, span.end, headingsPack, "title-case"})
+			found = append(found, match{start: span.start, end: span.end, pack: headingsPack, rule: "title-case"})
 		}
 	}
 	for _, m := range orderMatches(found) {
@@ -208,7 +215,8 @@ func (s *markdownScanner) emitTableRow(block markdownBlock) {
 			row.WriteString(" |")
 		}
 		if i < block.columns && !marked {
-			found = s.checker.matches(part.text, found[:0], syntax{linkStarts: part.linkStarts})
+			found = s.checker.matches(part.text, found[:0], syntax{linkStarts: part.linkStarts, table: true})
+			found = codeMatches(part.codes, found)
 			for _, m := range orderMatches(found) {
 				s.result.Findings = append(s.result.Findings, s.checker.finding(s.result.Name, part.text, line, m))
 			}

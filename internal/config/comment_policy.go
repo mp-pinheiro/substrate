@@ -44,6 +44,7 @@ var commentRuleBlocks = map[string]bool{
 
 var ProsePackIDs = []string{
 	PackArtifacts, PackChatbotVoice, "vocabulary", "cadence", "parallelism", "typography", "headings",
+	"volatile", "identifiers", "timeless", "density",
 }
 
 type CommentPolicy struct {
