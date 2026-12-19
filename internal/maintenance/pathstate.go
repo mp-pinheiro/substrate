@@ -125,6 +125,9 @@ func PreserveModes(candidate string) error {
 			continue
 		}
 		rel := strings.TrimPrefix(path, candidate+"/")
+		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+			continue
+		}
 		current := "./" + rel
 
 		pathInfo, err := os.Lstat(path)
@@ -142,6 +145,9 @@ func PreserveModes(candidate string) error {
 
 		if (pathInfo.Mode().IsRegular() && currentInfo.Mode().IsRegular()) ||
 			(pathInfo.IsDir() && currentInfo.IsDir()) {
+			if pathInfo.Mode() == currentInfo.Mode() {
+				continue
+			}
 			if _, err := xshell.Run(ctx, "chmod", "--reference="+current, path); err != nil {
 				return fmt.Errorf("preservemodes: chmod %s: %w", path, err)
 			}

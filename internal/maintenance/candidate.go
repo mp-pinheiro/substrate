@@ -109,6 +109,9 @@ func PrepareCandidate(ctx context.Context, candidateDir, base, archive string, d
 					return fmt.Errorf("prepare candidate: %w", err)
 				}
 				comparison = base
+				if err := PreserveModes(candidateDir); err != nil {
+					return fmt.Errorf("prepare candidate: %w", err)
+				}
 			} else {
 				if err := xshell.Check(xshell.Run(ctx, "git", "archive", "--format=tar", "--output="+archive, base)); err != nil {
 					return fmt.Errorf("prepare candidate: git archive %s: %w", base, err)

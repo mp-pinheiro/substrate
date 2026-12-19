@@ -39,8 +39,12 @@ chmod +x app.sh
 git add app.sh
 git commit -qm 'chore: seed app'
 git remote add origin "$T/remote.git"
+. "$KIT_ROOT/test/lib/legacy-kit.sh"
+LEGACY_KIT="$T/kit-legacy"
+legacy_kit_copy "$KIT_ROOT" "$LEGACY_KIT" || fail "prepare the 0.x kit fixture"
+export SUBSTRATE_ENGINE_BIN="$LEGACY_KIT/build/substrate-engine" PATH="$LEGACY_KIT/build:$PATH"
 
-"$KIT_ROOT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/git-init.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/git-init.out" 2>&1 \
     || { cat "$T/git-init.out" >&2; fail "clean Git kickstart failed"; }
 receipt=.git/substrate/maintenance-receipt.json
 jq -e '.operation == "bootstrap" and .repository.status == "committed" and .noPush == true' "$receipt" >/dev/null \
@@ -57,7 +61,7 @@ git commit -q --no-verify -m 'chore: add local check'
 printf 'dirty-user-work\n' >> app.sh
 dirty_hash=$(sha256sum app.sh)
 head_before=$(git rev-parse HEAD)
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/git-dirty.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/git-dirty.out" 2>&1 \
     || { cat "$T/git-dirty.out" >&2; fail "dirty-work maintenance failed"; }
 [ "$dirty_hash" = "$(sha256sum app.sh)" ] || fail "maintenance changed unrelated dirty work"
 [ "$(git status --porcelain=v1 -- app.sh)" = ' M app.sh' ] || fail "maintenance absorbed unrelated dirty work"
@@ -74,7 +78,7 @@ fi
 baseline_hash=$(sha256sum substrate-baseline.json)
 head_before=$(git rev-parse HEAD)
 printf ' ' >> substrate-baseline.json
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/overlap.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/overlap.out" 2>&1; then
     fail "maintenance accepted a dirty baseline"
 fi
 grep -q 'overlaps dirty managed paths: substrate-baseline.json' "$T/overlap.out" \
@@ -95,7 +99,7 @@ chmod +x "$T/drift.sh"
 head_before=$(git rev-parse HEAD)
 export SUBSTRATE_MAINTENANCE_TESTING=1
 export SUBSTRATE_MAINTENANCE_TEST_HOOK="$T/drift.sh"
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/concurrent.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/concurrent.out" 2>&1; then
     fail "maintenance accepted concurrent working-copy drift"
 fi
 unset SUBSTRATE_MAINTENANCE_TEST_HOOK SUBSTRATE_MAINTENANCE_TESTING
@@ -119,7 +123,7 @@ for state in prepared applying applied incomplete; do
         cp -a .substrate "$T/prepared-substrate" || fail "could not save the prepared preimage"
     fi
     if env SUBSTRATE_MAINTENANCE_TESTING=1 "$fail_at=1" \
-        "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/incomplete.out" 2>&1; then
+        "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/incomplete.out" 2>&1; then
         fail "$state: injected interruption unexpectedly passed"
     fi
     recovery_id=$(jq -er 'select(.repository.status == "incomplete") | .id' "$receipt") \
@@ -138,7 +142,7 @@ for state in prepared applying applied incomplete; do
             "$receipt" > "$T/resume.json" && mv "$T/resume.json" "$receipt" \
             || fail "$state: could not stage the recovery receipt"
     fi
-    "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/recovery.out" 2>&1 \
+    "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/recovery.out" 2>&1 \
         || { cat "$T/recovery.out" >&2; fail "$state: interrupted transaction did not resume"; }
     jq -e --arg id "$recovery_id" '.id == $id and .repository.status == "committed" and
         .repository.candidatePath == null and .repoRuntime.status == "passed"' "$receipt" >/dev/null \
@@ -148,7 +152,7 @@ for state in prepared applying applied incomplete; do
     printf 'maintenance-test: resumed %s from its retained candidate\n' "$state"
 done
 head_before=$(git rev-parse HEAD)
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/idempotent.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/idempotent.out" 2>&1 \
     || fail "idempotent maintenance rerun failed"
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "idempotent rerun created another commit"
 jq -e '.repository.status == "committed" and (.repository.changedPaths | length) == 0' "$receipt" >/dev/null \
@@ -161,7 +165,7 @@ git commit -q --no-verify -m 'chore: add commit recovery check'
 head_before=$(git rev-parse HEAD)
 export SUBSTRATE_MAINTENANCE_TESTING=1
 export SUBSTRATE_MAINTENANCE_FAIL_COMMIT=1
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/commit-fail.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/commit-fail.out" 2>&1; then
     fail "injected exact-commit failure unexpectedly passed"
 fi
 unset SUBSTRATE_MAINTENANCE_FAIL_COMMIT SUBSTRATE_MAINTENANCE_TESTING
@@ -170,7 +174,7 @@ jq -e '.repository.status == "incomplete"' "$receipt" >/dev/null \
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "failed exact commit advanced the repository"
 [ -e .substrate/checks.d/88-commit-recovery.sh ] \
     || fail "exact-commit failure did not occur after managed apply"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/commit-recovery.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/commit-recovery.out" 2>&1 \
     || { cat "$T/commit-recovery.out" >&2; fail "applied transaction did not resume its exact commit"; }
 jq -e '.repository.status == "committed"' "$receipt" >/dev/null \
     || fail "exact-commit recovery did not finish"
@@ -195,17 +199,17 @@ git commit -q --no-verify -m 'chore: add applied-state check'
 printf 'pending user draft\n' > pending-user.txt
 pending_hash=$(sha256sum pending-user.txt)
 head_before=$(git rev-parse HEAD)
-"$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/applied-first.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/applied-first.out" 2>&1 \
     || fail "non-checkpoint maintenance failed"
 first_id=$(assert_applied_retired "first non-checkpoint run" checks.d/89-applied.sh) || exit 1
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "non-checkpoint maintenance advanced the repository"
-"$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/applied-second.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/applied-second.out" 2>&1 \
     || fail "repeated non-checkpoint maintenance failed"
 second_id=$(assert_applied_retired "second non-checkpoint run" checks.d/89-applied.sh) || exit 1
 [ "$first_id" != "$second_id" ] || fail "repeated non-checkpoint maintenance reused transaction $first_id"
 [ ! -e ".git/substrate/maintenance/$first_id" ] || fail "repeated maintenance restored $first_id"
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "repeated non-checkpoint maintenance advanced the repository"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/applied-checkpoint.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/applied-checkpoint.out" 2>&1 \
     || fail "applied maintenance did not checkpoint on request"
 jq -e '.repository.status == "committed" and any(.repository.changedPaths[]; . == ".substrate/checks.d/89-applied.sh")' "$receipt" >/dev/null \
     || fail "applied maintenance checkpoint was not recorded"
@@ -222,7 +226,7 @@ git add checks.d/90-resume.sh
 git commit -q --no-verify -m 'chore: add non-checkpoint recovery check'
 head_before=$(git rev-parse HEAD)
 if env SUBSTRATE_MAINTENANCE_TESTING=1 SUBSTRATE_MAINTENANCE_FAIL_AFTER=1 \
-    "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-fail.out" 2>&1; then
+    "$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/apply-fail.out" 2>&1; then
     fail "injected non-checkpoint interruption unexpectedly passed"
 fi
 resume_id=$(jq -er 'select(.repository.status == "incomplete" and .repository.checkpointRequested == false) | .id' "$receipt") \
@@ -231,7 +235,7 @@ resume_candidate=$(jq -er '.repository.candidatePath' "$receipt") || fail "inter
 [ "$resume_candidate" = "$PWD/.git/substrate/maintenance/$resume_id/candidate" ] && [ -d "$resume_candidate/.git" ] \
     || fail "non-checkpoint interruption did not retain its own candidate"
 printf 'drift\n' > .substrate/drift.txt
-if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-drift.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/apply-drift.out" 2>&1; then
     fail "recovery accepted drift in a managed unit"
 fi
 grep -q 'maintenance recovery blocked by drift at .substrate$' "$T/apply-drift.out" \
@@ -242,7 +246,7 @@ sibling=".git/substrate/maintenance/$resume_id-sibling"
 mkdir -p "$sibling/candidate/.git"
 jq --arg path "$PWD/$sibling/candidate" '.repository.candidatePath = $path' "$receipt" > "$T/misdirected.json" \
     && cp "$receipt" "$T/resume-receipt.json" && mv "$T/misdirected.json" "$receipt" || fail "could not misdirect the receipt"
-if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-misdirected.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/apply-misdirected.out" 2>&1; then
     fail "recovery accepted a candidate outside its transaction"
 fi
 grep -q 'resume: incomplete transaction candidate path is invalid' "$T/apply-misdirected.out" \
@@ -250,7 +254,7 @@ grep -q 'resume: incomplete transaction candidate path is invalid' "$T/apply-mis
 [ -d "$sibling/candidate/.git" ] && [ -d "$resume_candidate/.git" ] || fail "misdirected recovery removed a transaction"
 rm -r "$sibling"
 mv "$T/resume-receipt.json" "$receipt"
-if "$KIT_ROOT/bin/substrate" bootstrap --repo-only > "$T/apply-resume.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --repo-only > "$T/apply-resume.out" 2>&1; then
     fail "0.x non-checkpoint recovery changed its exit status"
 fi
 jq -e --arg id "$resume_id" '.id == $id and .repository.status == "applied" and .repository.candidatePath == null' "$receipt" >/dev/null \
@@ -258,7 +262,7 @@ jq -e --arg id "$resume_id" '.id == $id and .repository.status == "applied" and 
 [ ! -e ".git/substrate/maintenance/$resume_id" ] || fail "non-checkpoint recovery kept its completed transaction"
 [ -x .substrate/checks.d/90-resume.sh ] || fail "non-checkpoint recovery did not apply the managed check"
 [ "$head_before" = "$(git rev-parse HEAD)" ] || fail "non-checkpoint recovery advanced the repository"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/apply-resume-checkpoint.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/apply-resume-checkpoint.out" 2>&1 \
     || fail "recovered maintenance did not checkpoint"
 [ "$(git status --porcelain=v1 --untracked-files=all)" = '?? pending-user.txt' ] \
     || fail "recovered maintenance checkpoint left managed paths pending"
@@ -269,7 +273,7 @@ git add app.sh
 git commit -q --no-verify -m 'chore: seed metric regression'
 baseline_hash=$(sha256sum substrate-baseline.json)
 head_before=$(git rev-parse HEAD)
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint --accept-baseline --repo-only > "$T/regression.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --accept-baseline --repo-only > "$T/regression.out" 2>&1; then
     fail "existing baseline regression was accepted implicitly"
 fi
 grep -q 'beyond their grandfathered baseline' "$T/regression.out" \
@@ -288,17 +292,17 @@ git add app.sh
 git commit -qm 'chore: seed external fixture'
 export SUBSTRATE_MAINTENANCE_TESTING=1
 export SUBSTRATE_MAINTENANCE_FAIL_PHASE=runtime
-if "$KIT_ROOT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/runtime-fail.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/runtime-fail.out" 2>&1; then
     fail "injected repository runtime failure unexpectedly passed"
 fi
 unset SUBSTRATE_MAINTENANCE_FAIL_PHASE SUBSTRATE_MAINTENANCE_TESTING
 external_receipt=.git/substrate/maintenance-receipt.json
 jq -e '.repository.status == "committed" and .repoRuntime.status == "failed"' "$external_receipt" >/dev/null \
     || fail "repository runtime failure corrupted the repository phase"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/runtime-stabilize.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/runtime-stabilize.out" 2>&1 \
     || fail "runtime repair stabilization failed"
 external_commit=$(git rev-parse HEAD)
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/runtime-repair.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/runtime-repair.out" 2>&1 \
     || fail "repository runtime repair failed"
 [ "$external_commit" = "$(git rev-parse HEAD)" ] || fail "runtime repair created another repository commit"
 jq -e '.repoRuntime.status == "passed"' "$external_receipt" >/dev/null \
@@ -307,13 +311,13 @@ jq -e '.repoRuntime.status == "passed"' "$external_receipt" >/dev/null \
 unset SUBSTRATE_NO_USER_HARNESS
 export SUBSTRATE_MAINTENANCE_TESTING=1
 export SUBSTRATE_MAINTENANCE_FAIL_PHASE=harness
-if "$KIT_ROOT/bin/substrate" bootstrap --checkpoint > "$T/harness-fail.out" 2>&1; then
+if "$LEGACY_KIT/bin/substrate" bootstrap --checkpoint > "$T/harness-fail.out" 2>&1; then
     fail "injected user harness failure unexpectedly passed"
 fi
 unset SUBSTRATE_MAINTENANCE_FAIL_PHASE SUBSTRATE_MAINTENANCE_TESTING
 jq -e '.repository.status == "committed" and .userHarness.status == "failed"' "$external_receipt" >/dev/null \
     || fail "user harness failure corrupted the repository phase"
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint > "$T/harness-repair.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint > "$T/harness-repair.out" 2>&1 \
     || fail "user harness repair failed"
 export SUBSTRATE_NO_USER_HARNESS=1
 [ "$external_commit" = "$(git rev-parse HEAD)" ] || fail "harness repair created another repository commit"
@@ -334,7 +338,7 @@ git commit -qm 'chore: seed jj app'
 jj git init --colocate >/dev/null 2>&1 || fail "Jujutsu fixture initialization failed"
 jj config set --repo user.name 'Substrate Test'
 jj config set --repo user.email substrate@localhost
-"$KIT_ROOT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/jj-init.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only > "$T/jj-init.out" 2>&1 \
     || { cat "$T/jj-init.out" >&2; fail "Jujutsu kickstart failed"; }
 mkdir -p checks.d
 printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/85-jj.sh
@@ -345,7 +349,7 @@ printf 'dirty-jj-work\n' >> app.sh
 jj_dirty_hash=$(sha256sum app.sh)
 mkdir -p 'src/routes/[...rest]'
 printf '#!/usr/bin/env bash\nprintf "rest\\n"\n' > 'src/routes/[...rest]/+page.sh'
-"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/jj-maintenance.out" 2>&1 \
+"$LEGACY_KIT/bin/substrate" bootstrap --checkpoint --repo-only > "$T/jj-maintenance.out" 2>&1 \
     || { cat "$T/jj-maintenance.out" >&2; fail "Jujutsu maintenance failed"; }
 jj_receipt=.git/substrate/maintenance-receipt.json
 jq -e '.repository.status == "committed" and .repository.vcs == "jj" and .noPush == true' "$jj_receipt" >/dev/null \
@@ -371,10 +375,15 @@ v1_maintenance() {
     configure_git
     printf '#!/usr/bin/env bash\nprintf "v1\\n"\n' > app.sh
     chmod +x app.sh
-    git add app.sh
+    mkdir .claude
+    printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash repo-hook.sh"}]}]}}\n' > .claude/settings.json
+    chmod 444 .claude/settings.json
+    git add app.sh .claude/settings.json
     git commit -qm 'chore: seed 1.x fixture'
     "$kit/bin/substrate" bootstrap --profile shell --checkpoint --accept-baseline --repo-only --from-worktree > "$T/v1-init.out" 2>&1 \
         || { cat "$T/v1-init.out" >&2; fail "1.x kickstart failed"; }
+    grep -q 'repo-hook.sh' .claude/settings.json || fail "1.x kickstart dropped the repository hook"
+    [ "$(stat -c '%a' .claude/settings.json)" = 444 ] || fail "1.x kickstart changed the mode of a repository-owned file"
 
     mkdir -p checks.d
     printf '#!/usr/bin/env bash\nexit 0\n' > checks.d/91-v1-resume.sh
