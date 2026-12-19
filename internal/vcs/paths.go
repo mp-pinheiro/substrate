@@ -36,6 +36,7 @@ func (r *Repo) OutsideWorktreeScan(ctx context.Context, path string) bool {
 			"check-ignore", "--no-index", "--quiet", "--", "./" + path}
 	}
 	res, err := xshell.RunInC(ctx, r.Root, "git", args...)
+	r.gitChecked = r.Kind == KindGit && err == nil && (res.Code == 0 || res.Code == 1 && len(res.Stderr) == 0)
 	if err == nil && res.Code == 128 && r.Kind == KindGit && r.underGitlink(ctx, path) {
 		return true
 	}

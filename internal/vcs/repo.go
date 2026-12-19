@@ -20,8 +20,13 @@ const (
 )
 
 type Repo struct {
-	Root string
-	Kind Kind
+	Root       string
+	Kind       Kind
+	gitChecked bool
+}
+
+func (r *Repo) GitUsable() bool {
+	return r.Kind == KindGit && r.gitChecked
 }
 
 func Detect(root string) (*Repo, error) {

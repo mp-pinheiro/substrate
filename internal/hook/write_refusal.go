@@ -18,6 +18,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/gate"
+	"github.com/mp-pinheiro/substrate/internal/gitobj"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 	"github.com/mp-pinheiro/substrate/internal/slop"
 	"github.com/mp-pinheiro/substrate/internal/vcs"
@@ -308,6 +309,9 @@ type writePolicyReader struct {
 	frames      *bufio.Reader
 	batchFailed bool
 	unborn      bool
+	unbornAsked bool
+	objects     *gitobj.Repo
+	objectsOpen bool
 }
 
 func loadWriteSlopPolicy(ctx context.Context, repo *vcs.Repo, rev string, cfg *config.Config, lm *config.LangMap) (gate.SlopPolicy, error) {
@@ -323,8 +327,26 @@ func loadWriteSlopPolicy(ctx context.Context, repo *vcs.Repo, rev string, cfg *c
 }
 
 func (r *writePolicyReader) committedWriteConfig(ctx context.Context, repo *vcs.Repo, rev, path string) ([]byte, bool, error) {
+	if !r.unbornAsked {
+		r.unbornAsked = true
+		r.unborn = repo.UnbornGitHead()
+	}
 	if r.unborn {
 		return nil, false, nil
+	}
+	if repo.GitUsable() {
+		if !r.objectsOpen {
+			r.objectsOpen = true
+			r.objects, _ = gitobj.Open(repo.Root)
+		}
+		if r.objects != nil {
+			switch data, status := r.objects.HeadBlob(path); status {
+			case gitobj.Found:
+				return data, true, nil
+			case gitobj.Absent:
+				return nil, false, nil
+			}
+		}
 	}
 	if repo.Kind != vcs.KindJJ && !r.batchFailed {
 		data, framed := r.batchBlob(ctx, repo.Root, path)
