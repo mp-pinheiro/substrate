@@ -48,7 +48,8 @@ ln -s substrate "$T/candidate/bin/substrate-engine" || fail 'could not link the 
 release_engine="$T/release/bin/substrate-engine"
 candidate_engine="$T/candidate/bin/substrate-engine"
 [[ $("$release_engine" version) == '0.4.7+release' ]] || fail 'wrong released engine identity'
-[[ $("$candidate_engine" version) == '1.0.0+release' ]] || fail 'expected the 1.0.0 release candidate binary'
+candidate_version=$(<"$KIT_ROOT/VERSION")
+[[ $("$candidate_engine" version) == "$candidate_version+release" ]] || fail "expected the $candidate_version release candidate binary"
 export release_engine
 cat > "$T/release-dispatch/substrate-engine" <<'SH'
 #!/usr/bin/env bash
@@ -231,4 +232,4 @@ for i in "${!jobs[@]}"; do
     cat "${logs[i]}"
 done
 [[ $overall_rc == 0 ]] || exit 1
-printf 'release-harness-compat-test: frozen v0.4.7 results and released Claude/omp behavior preserved by the 1.0.0 candidate\n'
+printf 'release-harness-compat-test: frozen v0.4.7 results and released Claude/omp behavior preserved by the %s candidate\n' "$candidate_version"

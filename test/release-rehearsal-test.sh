@@ -36,6 +36,10 @@ host_path="$PATH"
 host_pwd="$PWD"
 installed_before=$(installed_identities)
 version_before=$(<"$kit_root/VERSION")
+case "$version_before" in
+    1.*) candidate=$version_before ;;
+    *) fail "the rehearsal stamps a 1.x candidate, but VERSION is $version_before" ;;
+esac
 
 while IFS= read -r key; do
     case "$key" in
@@ -102,17 +106,17 @@ git -C "$kit_root" ls-files --cached --others --exclude-standard -z -- . ':!.wor
     done < "$work/paths" | tar --null --no-recursion -T - -cf -
 ) | tar -xf - -C "$kit"
 
-step 'Building and self-vendoring the scratch kit at 1.0.0'
+step "Building and self-vendoring the scratch kit at $candidate"
 (
     cd "$kit"
     init_git
-    printf '1.0.0\n' > VERSION
-    go build -trimpath -buildvcs=false -ldflags '-X main.version=1.0.0' -o build/substrate-engine ./cmd/substrate-engine
+    printf '%s\n' "$candidate" > VERSION
+    go build -trimpath -buildvcs=false -ldflags "-X main.version=$candidate" -o build/substrate-engine ./cmd/substrate-engine
     bin/substrate engine pin --bin "$kit/build/substrate-engine"
     git add -A
     git commit -qm 'chore: stage release rehearsal' --no-verify
     PATH="$kit/build:$kit/bin:$PATH" bin/substrate update --apply --from-worktree --repo-only --accept-baseline
-    vendor_is 1.0.0 worktree
+    vendor_is "$candidate" worktree
     jq -r '.metrics | to_entries[] | select(.key | startswith("skipped-tests:")) | "\(.key) = \(.value)"' substrate-baseline.json
     cmp engine.json .substrate/engine.json || fail 'scratch kit did not vendor its candidate pin'
     git add -A
@@ -122,11 +126,11 @@ step 'Building and self-vendoring the scratch kit at 1.0.0'
     no_release_refs
     revision=$(git rev-parse HEAD)
     CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-        -ldflags "-X main.version=1.0.0 -X main.channel=release -X main.kitRevision=$revision" \
+        -ldflags "-X main.version=$candidate -X main.channel=release -X main.kitRevision=$revision" \
         -o "$release/substrate" ./cmd/substrate
     ln -s substrate "$release/substrate-engine"
 )
-[ "$("$release/substrate-engine" version)" = 1.0.0+release ] || fail 'candidate release engine did not report 1.0.0+release'
+[ "$("$release/substrate-engine" version)" = "$candidate+release" ] || fail "candidate release engine did not report $candidate+release"
 export PATH="$release:$old:$PATH"
 
 expect_result() {
@@ -183,14 +187,14 @@ printf 'untracked draft\n' > draft.txt
 unstaged=$(git diff -- README.md)
 staged=$(git diff --cached -- notes.txt)
 
-step 'Previewing then deliberately updating the consumer to 1.0.0'
-expect_result 0 'kit 1.0.0' "$release/substrate" update
+step "Previewing then deliberately updating the consumer to $candidate"
+expect_result 0 "kit $candidate" "$release/substrate" update
 vendor_is 0.4.7 release
 git diff --quiet HEAD -- .substrate || fail 'preview changed the vendored kit'
 previous=$(git rev-parse HEAD)
 "$release/substrate" update --apply --repo-only
 [ "$(git rev-parse HEAD)" = "$previous" ] || fail 'update committed changes without being asked'
-vendor_is 1.0.0 release
+vendor_is "$candidate" release
 assert_user_work
 "$release/substrate" update --apply --repo-only --checkpoint --accept-baseline
 [ "$(git rev-parse HEAD^)" = "$previous" ] || fail 'upgrade did not make one local checkpoint'
@@ -276,4 +280,4 @@ else
     git -C "$cache/kit-v0.4.7.git" fetch -q --depth=1 "$remote" refs/tags/v0.4.7:refs/tags/v0.4.7
 fi
 PATH="$host_path" bash "$kit_root/test/release-harness-compat-test.sh" "$release/substrate" "$cache"
-step 'Green 1.0.0 kit gate, consumer upgrade and rollback; user work and installations intact'
+step "Green $candidate kit gate, consumer upgrade and rollback; user work and installations intact"
