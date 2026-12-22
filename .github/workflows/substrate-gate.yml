@@ -105,11 +105,9 @@ jobs:
         run: bash test/transaction-rollback-test.sh
       - name: Verify repository upgrade rules
         run: bash test/run.sh --only marker-scope-test,verifier-policy-test,upgrade-preview-test,advisory-reports-test,author-policy-test,blocked-outcome-test,checkpoint-scope-test,dependency-lock-test,docs-extras-test,docs-scan-test,governance-asks-test,owned-claim-test,vendor-drift-test
-      - name: Rehearse the 1.0 upgrade and rollback against released 0.4.7 harnesses
-        run: |
-          case "$(cat VERSION):$GITHUB_EVENT_NAME" in
-            1.*:*|*:schedule|*:workflow_dispatch) bash test/release-rehearsal-test.sh ;;
-          esac
+      - name: Maintenance A/B diff
+        if: ${{ !cancelled() }}
+        run: bash test/maintenance-ab-test.sh
   profile-matrix:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -150,12 +148,15 @@ jobs:
       - *build_engine
       - name: Maintenance rollback switch
         run: bash test/maintenance-rollback-test.sh
-      - name: Maintenance A/B diff
-        if: ${{ !cancelled() }}
-        run: bash test/maintenance-ab-test.sh
       - name: Receipt A/B comparison
         if: ${{ !cancelled() }}
         run: bash test/maintenance-receipt-ab-test.sh
+      - name: Rehearse the 1.0 upgrade and rollback against released 0.4.7 harnesses
+        if: ${{ !cancelled() }}
+        run: |
+          case "$(cat VERSION):$GITHUB_EVENT_NAME" in
+            1.*:*|*:schedule|*:workflow_dispatch) bash test/release-rehearsal-test.sh ;;
+          esac
   audit:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
