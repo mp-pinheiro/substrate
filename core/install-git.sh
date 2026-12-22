@@ -8,8 +8,8 @@ git_source="/tmp/git-${git_version}"
 prefix="${SUBSTRATE_GIT_PREFIX:-/opt/substrate-git}"
 
 git_recent() {
-    "${1:-git}" version 2>/dev/null \
-        | grep -Eq 'git version 2\.(4[2-9]|[5-9][0-9])|git version [3-9]\.'
+    grep -Eq 'git version 2\.(4[2-9]|[5-9][0-9])|git version [3-9]\.' \
+        < <("${1:-git}" version 2>/dev/null)
 }
 
 link_prefix() {

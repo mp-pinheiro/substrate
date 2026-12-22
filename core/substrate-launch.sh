@@ -84,9 +84,9 @@ failure_scan_enabled() {
     local root="$1" major='^[0-9]*[1-9][0-9]*[.]'
     kit_v1 "$root" && return 0
     if [ -d "$root/.jj" ]; then
-        (cd "$root" && jj --ignore-working-copy file show -r @- .substrate/VERSION) 2>/dev/null | grep -Eq "$major"
+        grep -Eq "$major" < <(cd "$root" && jj --ignore-working-copy file show -r @- .substrate/VERSION 2>/dev/null)
     elif [ -e "$root/.git" ]; then
-        git -C "$root" show HEAD:.substrate/VERSION 2>/dev/null | grep -Eq "$major"
+        grep -Eq "$major" < <(git -C "$root" show HEAD:.substrate/VERSION 2>/dev/null)
     else
         return 1
     fi

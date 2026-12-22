@@ -41,7 +41,7 @@ jobs:
                 exit 1
               } ;;
             trunk)
-              printf '%s\n' "$revision" | grep -Eq '^[0-9a-f]{40}$' || {
+              printf '%s\n' "$revision" | grep -E '^[0-9a-f]{40}$' >/dev/null || {
                 echo "::error::.substrate/vendor.json does not identify a published kit revision"
                 exit 1
               } ;;

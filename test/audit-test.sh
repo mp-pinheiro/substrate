@@ -149,7 +149,7 @@ printf 'audit-test: 13 cases green\n'
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 unset GITHUB_RUN_ID
 mkdir -p "$HOME" "$T/repo/.pi/plans"
-cp -r "$T/.substrate" "$T/repo/" || fail "copy audit script into fixture"
+cp -R "$T/.substrate" "$T/repo/" || fail "copy audit script into fixture"
 cd "$T/repo" || fail "enter evidence fixture"
 git init -q --template= || fail "init evidence fixture"
 git config user.name substrate
@@ -190,7 +190,7 @@ before=$(git status --porcelain)
 out=$(.substrate/audit.sh 2>&1) || fail "advisory comparison changed normal verdict: $out"
 grep -Fq 'parent pass (0); HEAD pass (0) — not shown to detect the change' <<< "$out" || fail "vacuous oracle: $out"
 grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' <<< "$out" || fail "firing oracle: $out"
-grep -A1 -Fx '  [ok] final item' <<< "$out" | grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' \
+grep -Fq 'parent fail (1); HEAD pass (0) — shown to detect the change' < <(grep -A1 -Fx '  [ok] final item' <<< "$out") \
     || fail "unterminated checked item not compared: $out"
 grep -Fq 'parent unavailable (127); HEAD pass (0) — comparison unavailable' <<< "$out" || fail "missing verifier: $out"
 grep -Eq 'parent unavailable \((126|127)\); HEAD pass \(0\) — comparison unavailable' <<< "$out" || fail "missing interpreter: $out"

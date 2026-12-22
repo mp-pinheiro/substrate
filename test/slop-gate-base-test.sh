@@ -361,7 +361,7 @@ export_ignored_checkpoint() (
     printf '\nThe driver reads its timeout from the environment.\n' >> guide.md
     printf 'printf "pending\\n"\n' > target.sh
     expect 0 'checkpoint complete:' checkpoint --path guide.md
-    git show HEAD:guide.md | grep -Fq 'from the environment' || fail 'the scoped checkpoint did not commit the guide'
+    grep -Fq 'from the environment' < <(git show HEAD:guide.md) || fail 'the scoped checkpoint did not commit the guide'
     [ "$(git diff --name-only)" = target.sh ] || fail 'the scoped checkpoint lost the unrelated edit'
 )
 

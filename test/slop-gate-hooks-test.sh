@@ -195,7 +195,7 @@ swap_findings
 jq '.prose.preset = "strict"' substrate.json > "$T/config.json"
 cp "$T/config.json" substrate.json
 expect 0 '' git commit -qm 'fix: commit only staged wording'
-git show HEAD:guide.md | grep -Fxq 'A useful alternate description.' || fail 'the indexed wording did not land'
+grep -Fxq 'A useful alternate description.' < <(git show HEAD:guide.md) || fail 'the indexed wording did not land'
 git restore -- source.sh guide.md substrate.json
 
 fixture "$T/config-exemptions"
