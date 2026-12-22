@@ -30,11 +30,12 @@ jobs:
           bun-version: 1.3.14
       - &install_core
         name: Install core toolchain
-        run: bun install -g @ast-grep/cli@0.45.0 jscpd@5.0.14
+        run: bun install -g --trust @ast-grep/cli@0.45.0 jscpd@5.0.14
       - &install_go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
+          cache-dependency-path: go.mod
       - &install_toolchain
         name: Install active profile toolchains
         run: test/ci-toolchain.sh --active
@@ -172,7 +173,7 @@ jobs:
       - *install_gitleaks
       - name: Install core + all profile toolchains
         run: |
-          bun install -g @ast-grep/cli@0.45.0 jscpd@5.0.14
+          bun install -g --trust @ast-grep/cli@0.45.0 jscpd@5.0.14
           test/ci-toolchain.sh
       - name: Install Git LFS for the battery
         run: |
@@ -187,4 +188,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SUBSTRATE_AUDIT_JOBS: '4'
           SUBSTRATE_AUDIT_SUITE_DIAGNOSTICS: '1'
+          SUBSTRATE_SUITE_RESULTS: ${{ runner.temp }}/suite-results
         run: bin/substrate audit
