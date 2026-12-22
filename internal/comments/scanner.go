@@ -3,10 +3,12 @@ package comments
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
@@ -20,6 +22,7 @@ type Scanner struct {
 	sgArgs      []string
 	allowTagsRe *regexp.Regexp
 	warming     bool
+	primed      map[primedKey][]sgMatch
 }
 
 func NewScanner(cfg *config.Config) *Scanner {
@@ -216,6 +219,11 @@ func (s *Scanner) checkPolicy() error {
 }
 
 func (s *Scanner) extractSourceAST(ctx context.Context, name string, content []byte, entry config.LangEntry, checkSyntax bool) ([]sgMatch, error) {
+	if s.primed != nil && checkSyntax {
+		if matches, ok := s.primed[primedKey{lang: entry.ASTLang, sum: sha256.Sum256(content)}]; ok {
+			return slices.Clone(matches), nil
+		}
+	}
 	path, err := stageSourceAST(name, content)
 	if err != nil {
 		return nil, err

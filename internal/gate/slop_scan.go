@@ -154,29 +154,47 @@ func (in *slopGateInputs) scanSlopFiles(ctx context.Context, root string, files 
 	var findings []string
 	var metrics []MetricRecord
 	var rules map[string]slopMetricRule
-	for _, rel := range files {
-		mayJudge := judgeEnabled && couldScanSlopClaim(cfg, lm, rel, kind)
-		mayOwn := inspectOwn && couldScanSlopClaim(in.ownConfig, in.ownMap, rel, kind)
-		mayTrack := inspectTracking && couldScanSlopClaim(trackConfig, trackMap, rel, kind)
+	claims := func(rel string) (bool, bool, bool) {
+		return judgeEnabled && couldScanSlopClaim(cfg, lm, rel, kind),
+			inspectOwn && couldScanSlopClaim(in.ownConfig, in.ownMap, rel, kind),
+			inspectTracking && couldScanSlopClaim(trackConfig, trackMap, rel, kind)
+	}
+	wanted := func(rel string) bool {
+		judge, own, track := claims(rel)
+		return judge || own || track
+	}
+	read := func(rel string) ([]byte, bool, error) {
+		if !strict {
+			return ReadWorktreeFile(root, rel)
+		}
+		data, err := blobs.read(ctx, in.candidate.git, in.snapshot.objects[rel])
+		if err != nil {
+			return nil, false, fmt.Errorf("read %q from %s: %w", rel, in.candidate.Description, err)
+		}
+		return data, true, nil
+	}
+	var batch slopBatch
+	for i, rel := range files {
+		if i%slopBatchFiles == 0 {
+			batch = readSlopBatch(files[i:min(i+slopBatchFiles, len(files))], wanted, read)
+			if kind == slop.KindSource && judgeEnabled {
+				batch.prime(ctx, &scanner, cfg, lm)
+			}
+			if kind == slop.KindSource && inspectOwn {
+				batch.prime(ctx, &ownScanner, in.ownConfig, in.ownMap)
+			}
+		}
+		mayJudge, mayOwn, mayTrack := claims(rel)
 		if !mayJudge && !mayOwn && !mayTrack {
 			continue
 		}
-		var data []byte
-		var err error
-		if strict {
-			data, err = blobs.read(ctx, in.candidate.git, in.snapshot.objects[rel])
-			if err != nil {
-				return 2, nil, fmt.Sprintf("read %q from %s: %v", rel, in.candidate.Description, err), nil
-			}
-		} else {
-			var found bool
-			data, found, err = ReadWorktreeFile(root, rel)
-			if err != nil {
-				return 2, nil, err.Error(), nil
-			}
-			if !found {
-				continue
-			}
+		source := batch[rel]
+		data, err := source.data, source.err
+		if err != nil {
+			return 2, nil, err.Error(), nil
+		}
+		if !source.found {
+			continue
 		}
 		in.renameOnce.Do(func() {
 			if strict {
