@@ -22,9 +22,9 @@ state: committed
 - Scenario path handling has double-prefix issues
 
 ## Acceptance
-- [x] rollback test passes 5/5 :: bash test/maintenance-rollback-test.sh
-- [x] AB test exits match, stdout diff limited to hook messages :: bash test/maintenance-ab-test.sh
-- [x] receipt test 7/10 green, 3 exit-code gaps :: bash test/maintenance-receipt-ab-test.sh
+- [x] rollback test passes 5/5 :: bash test/run.sh --only maintenance-rollback-test
+- [x] AB test exits match, stdout diff limited to hook messages :: bash test/run.sh --only maintenance-ab-test
+- [x] receipt test 7/10 green, 3 exit-code gaps :: bash test/run.sh --only maintenance-receipt-ab-test
 - Part B (P5 cutover): B.S0–B.S11
 
 ## Key Files

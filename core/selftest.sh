@@ -88,6 +88,13 @@ for chk in .substrate/checks.d/*.sh; do
 done
 [ "$all_ran" -eq 1 ] && ok "every check reported (no silent self-disable)"
 
+mapfile -t other_checks < <($GATE --list-checks | sed -n 's/^\[[a-z]*\] //p' | grep -vxF 10-comments.sh)
+[ "${#other_checks[@]}" -gt 0 ] || { bad "gate listed no checks besides 10-comments.sh"; exit 2; }
+jq '.checks.disabled += $ARGS.positional | .checks.disabled |= unique' substrate.json \
+    --args "${other_checks[@]}" > substrate.json.tmp && mv substrate.json.tmp substrate.json \
+    || { bad "cannot narrow the sandbox to the comment check"; exit 2; }
+note "sandbox: slop probes run 10-comments.sh only (the steady-state gate ran every check)"
+
 for pjson in .substrate/profiles/*/profile.json; do
     [ -f "$pjson" ] || continue
     pname=$(jq -r '.name' "$pjson")

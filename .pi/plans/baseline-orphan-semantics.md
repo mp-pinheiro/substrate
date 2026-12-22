@@ -40,8 +40,8 @@ Rejected: per-metric provenance in the baseline (retain only keys whose owning c
 - Per-file metrics (`comments:<path>`) keep prune-on-absence, which is correct for them: `10-comments.sh` defaults a missing ceiling to zero, so a returning comment is caught.
 
 ## Acceptance
-- [x] a lower-is-better orphan is pruned and reported while a higher-is-better orphan keeps its floor and direction :: bash test/baseline-test.sh
-- [x] the negative-test battery still holds, including corrupt-baseline hard-exit :: bash .substrate/selftest.sh
-- [x] frozen gate artifacts are unchanged by the new merge :: bash test/golden-vectors-test.sh
-- [x] checkpoint and maintenance tightening still pass :: bash -c 'bash test/checkpoint-test.sh && bash test/maintenance-test.sh'
+- [x] a lower-is-better orphan is pruned and reported while a higher-is-better orphan keeps its floor and direction :: bash test/run.sh --only baseline-test
+- [x] the negative-test battery still holds, including corrupt-baseline hard-exit :: bin/substrate selftest
+- [x] frozen gate artifacts are unchanged by the new merge :: bash test/run.sh --only golden-vectors-test
+- [x] checkpoint and maintenance tightening still pass :: bash test/run.sh --only checkpoint-test,maintenance-test
 - [x] gate green :: bin/substrate gate

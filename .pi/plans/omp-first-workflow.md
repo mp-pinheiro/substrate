@@ -39,15 +39,15 @@ Make a mutating OMP task mechanically converge through edit feedback, verificati
 - No rewrite of `.pi/plans/completion.md`; it remains frozen historical evidence.
 
 ## Acceptance
-- [x] installed CLI resolves its support root and doctor reports the actually loaded OMP path and expected content hash :: test/bootstrap-test.sh && test/user-harness-test.sh
-- [x] successful mutating tasks gate, tighten, checkpoint, and stop cleanly while red or forgotten checkpoints re-enter work :: test/checkpoint-test.sh && test/parity-test.sh
-- [x] dirty overlap, concurrent drift, direct jj commit, and Bash governance tampering fail without absorbing user work :: test/checkpoint-test.sh && test/user-harness-test.sh
-- [x] pending Gitleaks handles added, modified, renamed, deleted, working-copy, and add-then-remove secrets in Git and jj with one local invocation :: test/gitleaks-scope-test.sh
-- [x] deep-scan ownership and cache invalidation preserve full-history coverage without duplicate CI scans :: test/gitleaks-deep-test.sh
-- [x] automatic tightening is atomic and monotonic while initial debt and regressions remain explicit :: test/baseline-test.sh
+- [x] installed CLI resolves its support root and doctor reports the actually loaded OMP path and expected content hash :: bash test/run.sh --only bootstrap-test,user-harness-test
+- [x] successful mutating tasks gate, tighten, checkpoint, and stop cleanly while red or forgotten checkpoints re-enter work :: bash test/run.sh --only checkpoint-test,parity-test
+- [x] dirty overlap, concurrent drift, direct jj commit, and Bash governance tampering fail without absorbing user work :: bash test/run.sh --only checkpoint-test,user-harness-test
+- [x] pending Gitleaks handles added, modified, renamed, deleted, working-copy, and add-then-remove secrets in Git and jj with one local invocation :: bash test/run.sh --only gitleaks-scope-test
+- [x] deep-scan ownership and cache invalidation preserve full-history coverage without duplicate CI scans :: bash test/run.sh --only gitleaks-deep-test
+- [x] automatic tightening is atomic and monotonic while initial debt and regressions remain explicit :: bash test/run.sh --only baseline-test
 - [x] report maintenance refreshes automatically and never blocks the code gate :: remote: test/report-freshness-test.sh && test/report-e2e.sh
-- [x] push stays explicit, rejects stale receipts, and remains gated outside OMP :: test/receipt-test.sh && test/vcs-hooks-test.sh
-- [x] Claude and OMP lifecycle semantics remain mechanically equivalent :: test/parity-test.sh
+- [x] push stays explicit, rejects stale receipts, and remains gated outside OMP :: bash test/run.sh --only receipt-test,vcs-hooks-test
+- [x] Claude and OMP lifecycle semantics remain mechanically equivalent :: bash test/run.sh --only parity-test
 - [x] negative battery green :: bin/substrate selftest
-- [x] repository maintenance isolates candidate gating, preserves unrelated work, checkpoints exact Git/jj paths, recovers interrupted apply/commit states, separates external sync, and never pushes :: test/maintenance-test.sh
+- [x] repository maintenance isolates candidate gating, preserves unrelated work, checkpoints exact Git/jj paths, recovers interrupted apply/commit states, separates external sync, and never pushes :: bash test/run.sh --only maintenance-test
 - [x] gate green :: bin/substrate gate

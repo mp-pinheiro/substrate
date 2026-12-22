@@ -24,5 +24,5 @@ case "$source_kind" in
         GOBIN="$dest" go install -trimpath -ldflags "-X main.version=$identity" "github.com/mp-pinheiro/substrate/cmd/substrate-engine@$ref" ;;
     *) printf 'unsupported report kit source: %s\n' "$source_kind" >&2; exit 2 ;;
 esac
-bun install -g @ast-grep/cli@0.45.0 jscpd@5.0.14
+bun install -g --trust @ast-grep/cli@0.45.0 jscpd@5.0.14
 printf '%s\n' "$dest" >> "${GITHUB_PATH:?}"

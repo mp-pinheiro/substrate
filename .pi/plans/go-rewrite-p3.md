@@ -455,16 +455,16 @@ C13 is hygiene; if not, it is required. Either way the probes move now.
 - [x] the scheduler's retirement window and metric last-writer rule hold :: bash test/gate-scheduler-test.sh
 - [x] the gate's rollback switch is proven for the gate identity :: bash test/gate-rollback-test.sh
 - [x] the spawned-check environment is pass-through and complete :: bash test/gate-env-probe-test.sh
-- [x] the scoped-inventory guards fail closed and `--tighten` cannot erase a baseline :: bash test/gate-inventory-guard-test.sh
-- [x] a 0x1F path is rejected rather than forging a CLAIMS row :: bash test/claims-injectivity-test.sh
-- [x] the keyed accept-regression form works, ratchet and baseline agree, and floors survive :: bash test/baseline-test.sh
+- [x] the scoped-inventory guards fail closed and `--tighten` cannot erase a baseline :: bash test/run.sh --only gate-inventory-guard-test
+- [x] a 0x1F path is rejected rather than forging a CLAIMS row :: bash test/run.sh --only claims-injectivity-test
+- [x] the keyed accept-regression form works, ratchet and baseline agree, and floors survive :: bash test/run.sh --only baseline-test
 - [x] metric literals, null, and jq's tie asymmetry survive a round trip :: bash -c 'go test ./internal/canonjson/... ./internal/gate/...'
 - [x] the check registry matches the discovered checks.d contents :: SUBSTRATE_DIR="$PWD/.substrate" REPO_ROOT="$PWD" bash checks.d/82-check-registry.sh
-- [x] the frozen gate artefacts are unchanged, now including the metrics sink :: bash test/golden-vectors-test.sh
-- [x] the CLAIMS table is byte-identical across legs :: bash test/claims-table-test.sh
-- [x] selftest passes on both legs and enumerates through the registry :: bash core/selftest.sh
-- [x] every hook, the ledger and the receipts are untouched by P3 :: bash -c 'bash test/ab-hooks-test.sh && bash test/golden-ledger-test.sh && bash test/receipt-test.sh'
-- [x] harness parity and vendor integrity hold :: bash -c 'bash test/parity-test.sh && bash test/vendor-drift-test.sh'
+- [x] the frozen gate artefacts are unchanged, now including the metrics sink :: bash test/run.sh --only golden-vectors-test
+- [x] the CLAIMS table is byte-identical across legs :: bash test/run.sh --only claims-table-test
+- [x] selftest passes on both legs and enumerates through the registry :: bin/substrate selftest
+- [x] every hook, the ledger and the receipts are untouched by P3 :: bash test/run.sh --only ab-hooks-test,golden-ledger-test,receipt-test
+- [x] harness parity and vendor integrity hold :: bash test/run.sh --only parity-test,vendor-drift-test
 
 ## Exit criteria
 Every oracle checked, the full battery green SERIALLY on both forced legs, `substrate verify` green after an omp

@@ -26,7 +26,7 @@ jobs:
         run: .substrate/install-gitleaks.sh
       - name: Install substrate toolchain
         run: |
-          bun install -g @ast-grep/cli@0.45.0 jscpd@5.0.14
+          bun install -g --trust @ast-grep/cli@0.45.0 jscpd@5.0.14
           # substrate:profile-toolchain
       - name: Resolve Substrate kit revision
         id: substrate-kit

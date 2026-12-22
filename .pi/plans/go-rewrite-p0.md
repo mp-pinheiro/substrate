@@ -44,12 +44,12 @@ Cut the measured bash hot spots with no observable behavior change, and freeze t
 - The pre-existing `--tighten` and duration bugs are recorded, not fixed here.
 
 ## Acceptance
-- [x] stop-branch output stays byte-identical to the pre-batching engine and fork ceilings hold :: bash test/ab-stop-test.sh
-- [x] a same-size mtime-restored content edit is rescanned instead of memo-skipped :: bash test/changed-scan-test.sh
-- [x] the CLAIMS table is capturable byte-exactly via SUBSTRATE_CLAIMS_OUT :: bash test/claims-table-test.sh
-- [x] frozen gate artifacts reproduce byte-identically under the pinned toolchain :: bash test/golden-vectors-test.sh
-- [x] single-pass maintenance receipt loops and locale-pinned sorts preserve transactions and recovery :: bash test/maintenance-test.sh
-- [x] checkpoint, ownership, and stop lifecycle are unchanged :: bash test/checkpoint-test.sh
-- [x] receipt and restructure paths are unchanged :: bash -c 'bash test/receipt-test.sh && bash test/restructure-test.sh'
-- [x] the vendored engine matches core :: bash test/vendor-drift-test.sh
+- [x] stop-branch output stays byte-identical to the pre-batching engine and fork ceilings hold :: bash test/run.sh --only ab-stop-test
+- [x] a same-size mtime-restored content edit is rescanned instead of memo-skipped :: bash test/run.sh --only changed-scan-test
+- [x] the CLAIMS table is capturable byte-exactly via SUBSTRATE_CLAIMS_OUT :: bash test/run.sh --only claims-table-test
+- [x] frozen gate artifacts reproduce byte-identically under the pinned toolchain :: bash test/run.sh --only golden-vectors-test
+- [x] single-pass maintenance receipt loops and locale-pinned sorts preserve transactions and recovery :: bash test/run.sh --only maintenance-test
+- [x] checkpoint, ownership, and stop lifecycle are unchanged :: bash test/run.sh --only checkpoint-test
+- [x] receipt and restructure paths are unchanged :: bash test/run.sh --only receipt-test,restructure-test
+- [x] the vendored engine matches core :: bash test/run.sh --only vendor-drift-test
 - [x] gate green :: bin/substrate gate

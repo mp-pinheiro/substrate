@@ -21,17 +21,17 @@ Mechanism: `## Acceptance` items are `- [ ] claim :: verify-command`. A checked 
 - [x] jj workflow hooks ship with a firing battery :: test/jj-hooks-test.sh
 - [x] init wires jj tug and ships the workflow doc :: grep -q 'wire_jj' bin/substrate && grep -q 'enforce-jj' core/claude-hooks.json && test -f core/jj-workflow.md
 - [x] maintenance report vendored, scheduled, queue live :: remote: test -x core/report.sh || exit 1; grep -q 'schedule:' core/ci/github-report.yml || exit 1; n=$(.substrate/forge.sh open-issue substrate-report) || exit 69; [ -n "$n" ]
-- [x] init hooks merge is idempotent :: test/init-idempotent-test.sh
-- [x] bootstrap kickstarts and synchronizes managed scaffolds :: test/bootstrap-test.sh
-- [x] agents and skills synchronize without replacing repo-owned assets :: test/bootstrap-test.sh
-- [x] harness parity check fires on a stripped mirror :: test/parity-test.sh
-- [x] vendor drift check fires on mutation :: test/vendor-drift-test.sh
+- [x] init hooks merge is idempotent :: bash test/run.sh --only init-idempotent-test
+- [x] bootstrap kickstarts and synchronizes managed scaffolds :: bash test/run.sh --only bootstrap-test
+- [x] agents and skills synchronize without replacing repo-owned assets :: bash test/run.sh --only bootstrap-test
+- [x] harness parity check fires on a stripped mirror :: bash test/run.sh --only parity-test
+- [x] vendor drift check fires on mutation :: bash test/run.sh --only vendor-drift-test
 - [x] tracking check rejects committed-with-open-work plans :: test/matrix-oracle.sh base '15-tracking.sh rejected bad-plan.md'
 - [x] audit fails on regressed checked claims :: test/audit-test.sh
 - [x] audit wired into CI :: grep -q 'audit' .github/workflows/substrate-gate.yml
 
 ### Contracts pillar (complaint #2 — SSOT, drift-gated)
-- [x] contract drift check ships with negative oracle :: test/contract-drift-test.sh
+- [x] contract drift check ships with negative oracle :: bash test/run.sh --only contract-drift-test
 - [x] generated paths write-blocked in both harnesses :: go test ./internal/policy -run 'TestEnginePolicyParity(ProtectPaths|ProtectCommand)$' -count=1 && grep -q 'substrate-engine hook protect-paths' core/claude-hooks.json && grep -q '"hook", "protect-paths"' core/omp/substrate-quality.ts
 - [x] contracts schema documented :: grep -q '"contracts"' docs/contracts.md
 
@@ -60,20 +60,20 @@ Mechanism: `## Acceptance` items are `- [ ] claim :: verify-command`. A checked 
 - [x] guides ported kit-generic :: test -f guides/README.md && test -f guides/daily-workflow.md
 
 ### Offline-first enforcement (bash hole, user tier, cadence, VCS layer)
-- [x] tool-agnostic changed-files scan catches bash writes in git and jj :: test/changed-scan-test.sh
-- [x] user-level harness installs agents and skills, dispatches cross-repo, never touches profiles :: test/user-harness-test.sh
-- [x] git pre-commit/pre-push and gated jj push enforce offline :: test/vcs-hooks-test.sh
+- [x] tool-agnostic changed-files scan catches bash writes in git and jj :: bash test/run.sh --only changed-scan-test
+- [x] user-level harness installs agents and skills, dispatches cross-repo, never touches profiles :: bash test/run.sh --only user-harness-test
+- [x] git pre-commit/pre-push and gated jj push enforce offline :: bash test/run.sh --only vcs-hooks-test
 - [x] maintenance cadence recurs locally and opts out cleanly :: test/report-freshness-test.sh
 - [x] LSP config seeded absent-only with informational doctor hints :: test/lsp-config-test.sh
 - [x] audit reports unverifiable instead of silently green offline :: test/audit-test.sh
 
 ### Bootstrap safety and convergence
-- [x] bootstrap contains writes, canonicalizes internal asset roots, rejects escapes, and guards downgrades :: test/bootstrap-test.sh
-- [x] managed assets converge and retired marked assets are removed with rollback coverage :: test/bootstrap-test.sh
-- [x] Claude and omp user harnesses resolve cross-repo targets and reject settings symlinks :: test/user-harness-test.sh
-- [x] mixed hook groups preserve foreign commands and doctor validates registrations structurally :: test/bootstrap-test.sh && test/user-harness-test.sh
-- [x] consumer CI provisions jj for Jj-backed acceptance oracles :: test/bootstrap-test.sh
-- [x] custom Git hook collisions make bootstrap incomplete :: test/vcs-hooks-test.sh
+- [x] bootstrap contains writes, canonicalizes internal asset roots, rejects escapes, and guards downgrades :: bash test/run.sh --only bootstrap-test
+- [x] managed assets converge and retired marked assets are removed with rollback coverage :: bash test/run.sh --only bootstrap-test
+- [x] Claude and omp user harnesses resolve cross-repo targets and reject settings symlinks :: bash test/run.sh --only user-harness-test
+- [x] mixed hook groups preserve foreign commands and doctor validates registrations structurally :: bash test/run.sh --only bootstrap-test,user-harness-test
+- [x] consumer CI provisions jj for Jj-backed acceptance oracles :: bash test/run.sh --only bootstrap-test
+- [x] custom Git hook collisions make bootstrap incomplete :: bash test/run.sh --only vcs-hooks-test
 
 ### Proof on remote
 - [x] kit repo has a remote :: git remote get-url origin >/dev/null 2>&1

@@ -176,10 +176,10 @@ Merge gate: identical inventory SET under both backends (`comm` after sort), NOT
 
 ## Acceptance
 - [x] W0 plan landed :: bash -c 'grep -q "^state: committed" .pi/plans/go-rewrite-p3a.md && grep -q "^Parent:" .pi/plans/go-rewrite-p3a.md'
-- [x] W1 metrics sink verified :: bash test/golden-vectors-test.sh
+- [x] W1 metrics sink verified :: bash test/run.sh --only golden-vectors-test
 - [x] W1 oracle infra landed :: bash -c 'grep -q "SUBSTRATE_ENGINE" test/lib/golden-fixture.sh && grep -q "engine" test/golden/manifest.json'
-- [x] W1 all A31 defects RED :: bash test/gate-inventory-guard-test.sh && bash test/claims-injectivity-test.sh
+- [x] W1 all A31 defects RED :: bash test/run.sh --only gate-inventory-guard-test,claims-injectivity-test
 - [x] W3 inventory NUL-safe :: grep -q '"ls-files", "-z"' internal/gate/inventory.go && grep -q "func scanNUL" internal/gate/inventory.go
 - [x] Phase gate: full battery green :: bash test/run.sh
-- [x] Repo green :: substrate-engine gate
+- [x] Repo green :: bin/substrate gate
 - [x] Plan state committed :: bash -c 'grep -q "^state: committed" .pi/plans/go-rewrite-p3a.md'

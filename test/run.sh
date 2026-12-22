@@ -9,6 +9,8 @@ cd "$KIT_ROOT" || exit 2
 export SUBSTRATE_VENDOR_FROM_WORKTREE=1
 export SUBSTRATE_NO_USER_HARNESS=1
 unset GITHUB_EVENT_NAME GITHUB_EVENT_PATH
+shared_results=${SUBSTRATE_SUITE_RESULTS:-}
+unset SUBSTRATE_SUITE_RESULTS
 
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(
@@ -103,18 +105,37 @@ SH
 chmod +x "$shim/gitleaks"
 fixture_path="$shim:$fixture_path"
 
+run_suite() {
+    local s="$1" suite_path="$PATH" t0 t1 rc
+    case "$KEEP_GITLEAKS" in *" $s "*) ;; *) suite_path="$fixture_path" ;; esac
+    t0=$(date +%s%N)
+    env PATH="$suite_path" bash "test/$s.sh" > "$run_dir/$s.out" 2>&1
+    rc=$?
+    t1=$(date +%s%N)
+    printf '%s %s\n' "$rc" $(( (t1 - t0) / 1000000 )) > "$run_dir/$s.rc"
+}
+
+run_suite_once() {
+    local s="$1" lock
+    exec {lock}> "$shared_results/$s.lock" && flock "$lock" || return
+    if [ ! -s "$shared_results/$s.rc" ]; then
+        run_suite "$s" {lock}>&-
+        cp -- "$run_dir/$s.out" "$shared_results/$s.out" && cp -- "$run_dir/$s.rc" "$shared_results/$s.rc"
+        return
+    fi
+    cp -- "$shared_results/$s.out" "$run_dir/$s.out" && cp -- "$shared_results/$s.rc" "$run_dir/$s.rc"
+}
+
+runner=run_suite
+if [ -n "$shared_results" ]; then
+    mkdir -p "$shared_results" || exit 2
+    runner=run_suite_once
+fi
+
 started=$(date +%s%N)
 running=0
 for s in "${selected[@]}"; do
-    (
-        suite_path="$PATH"
-        case "$KEEP_GITLEAKS" in *" $s "*) ;; *) suite_path="$fixture_path" ;; esac
-        t0=$(date +%s%N)
-        env PATH="$suite_path" bash "test/$s.sh" > "$run_dir/$s.out" 2>&1
-        rc=$?
-        t1=$(date +%s%N)
-        printf '%s %s\n' "$rc" $(( (t1 - t0) / 1000000 )) > "$run_dir/$s.rc"
-    ) &
+    "$runner" "$s" &
     running=$((running + 1))
     if [ "$running" -ge "$jobs" ]; then wait -n 2>/dev/null || wait; running=$((running - 1)); fi
 done
