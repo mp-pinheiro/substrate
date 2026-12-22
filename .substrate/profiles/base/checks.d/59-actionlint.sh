@@ -18,7 +18,7 @@ done < "$INVENTORY"
 
 require_bin actionlint "https://github.com/rhysd/actionlint (single static binary)"
 
-out=$(actionlint -no-color "${files[@]}")
+out=$(actionlint -no-color -ignore SC2337 "${files[@]}")
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0

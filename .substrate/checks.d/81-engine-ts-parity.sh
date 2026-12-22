@@ -44,7 +44,7 @@ if grep -q '\.substrate/hooks/changed-files-scan' "$OMP_TS"; then
     printf '%s still references the deleted .substrate/hooks/changed-files-scan path\n' "$OMP_TS"
     rc=1
 fi
-if ! grep 'changed-files-scan' "$OMP_TS" | grep -qE 'substrate-engine|engineBaseCmd'; then
+if ! grep -qE 'substrate-engine|engineBaseCmd' < <(grep 'changed-files-scan' "$OMP_TS"); then
     printf '%s does not invoke changed-files-scan via substrate-engine\n' "$OMP_TS"
     rc=1
 fi
@@ -54,7 +54,7 @@ if [ -f "$OMP_POLICY" ] && grep -qE 'const HARD|function globToRegExp|function l
     printf '%s reimplements the protected-path policy in TypeScript (issue #12 consolidation)\n' "$OMP_POLICY"
     rc=1
 fi
-if ! grep 'protect-paths' "$OMP_TS" | grep -qE 'substrate-engine|engineBaseCmd'; then
+if ! grep -qE 'substrate-engine|engineBaseCmd' < <(grep 'protect-paths' "$OMP_TS"); then
     printf '%s does not invoke protect-paths via substrate-engine\n' "$OMP_TS"
     rc=1
 fi

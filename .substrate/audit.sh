@@ -54,7 +54,7 @@ launch() {
     : >"$results/$slot.out"
     (
         wd=$(mktemp -d) || { echo 2 >"$results/$slot.rc"; exit 0; }
-        cp -r "$REPO_ROOT/." "$wd/" 2>/dev/null
+        cp -R "$REPO_ROOT/." "$wd/" 2>/dev/null
         cd "$wd" && bash -c "$cmd" >"$results/$slot.out" 2>&1
         rc=$?
         cd / && rm -rf "$wd"
