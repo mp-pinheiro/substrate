@@ -6,7 +6,7 @@ var RegistryDigests = map[string]string{
 	"20-duplication.sh":            "323d0beec8dbc8e0f4b7577463e1fa545edcfd5b22f6ca0531e6e07570647e0e",
 	"45-contract-drift.sh":         "9932a92dbb6a2999e4d1401bcc939d1b19a3f83acddc9374bb12fd151647c898",
 	"50-gitleaks.sh":               "a9e76caa0df16005c43846f3f1e4d0fa81b1b05c2d304727eb95bb37b8ddb9de",
-	"59-actionlint.sh":             "49d85296e0f1cb30fe1d7c58fdf1a56fa0c0c0af7aa82ce9c4e6780a58c7e28b",
+	"59-actionlint.sh":             "e7efe8a0a9181da1e98b144d73e6841c4a5a8077968f833f1676f6d43e572db9",
 	"60-ruff.sh":                   "127d984763d53bee428da8911a7486021722c1cde64b39f2f43fb014f24529a4",
 	"60-shellcheck.sh":             "937f965abff42dbfb141d7bd4fae535e2748ddd8b07edffd6cbcce0eb35274ee",
 	"61-py-syntax.sh":              "bd781efa01551a88b7bfd5947e75be33501b3e6eefdae2d700de9a8c1c1c95bc",
@@ -17,6 +17,6 @@ var RegistryDigests = map[string]string{
 	"71-kit-tsc.sh":                "4a3546962ea4b88bb9a72c26c86702d13f0badf0e6668a4be8fcb83bf51d9bb4",
 	"75-go-build.sh":               "b1270dae0bd3edd89ead3231e3083906734d6a55ac9546ea9657d8e578ebcba9",
 	"76-golangci.sh":               "e019301eb8e525a8414c207606ef7c5e147cdedc02b4a8708c82e837e8032a10",
-	"81-engine-ts-parity.sh":       "c9031c40d9c238748979173b3eaaca48a4734ff5e2c29ebf66d97ec17e6ee38a",
+	"81-engine-ts-parity.sh":       "8882a2c4a94e7237911f219c301c1c9be8c919b3fdd424e09a73834d626a4493",
 	"82-check-registry.sh":         "82fa6275f2053a8aa3ad7b9a91c9cad97d44ab6e8ee7f39f1ba8481a022a3004",
 }
