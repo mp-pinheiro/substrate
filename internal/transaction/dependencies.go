@@ -1,4 +1,4 @@
-package maintenance
+package transaction
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-func provisionCandidateDependencies(sourceRoot, candidateDir string) ([]string, error) {
+func ProvisionCandidateDependencies(sourceRoot, candidateDir string) ([]string, error) {
 	links := make([]string, 0)
 	err := filepath.WalkDir(candidateDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -56,13 +56,13 @@ func provisionCandidateDependencies(sourceRoot, candidateDir string) ([]string, 
 		return nil
 	})
 	if err != nil {
-		_ = cleanupCandidateDependencies(links)
+		_ = CleanupCandidateDependencies(links)
 		return nil, fmt.Errorf("walk candidate dependencies: %w", err)
 	}
 	return links, nil
 }
 
-func cleanupCandidateDependencies(links []string) error {
+func CleanupCandidateDependencies(links []string) error {
 	for index := len(links) - 1; index >= 0; index-- {
 		if err := os.Remove(links[index]); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove candidate dependency %s: %w", links[index], err)

@@ -288,12 +288,12 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 	if err != nil {
 		return fmt.Errorf("gate candidate: get source root: %w", err)
 	}
-	dependencyLinks, err := provisionCandidateDependencies(sourceRoot, candidateDir)
+	dependencyLinks, err := transaction.ProvisionCandidateDependencies(sourceRoot, candidateDir)
 	if err != nil {
 		return fmt.Errorf("gate candidate: provision dependencies: %w", err)
 	}
 	defer func() {
-		if cleanupErr := cleanupCandidateDependencies(dependencyLinks); cleanupErr != nil && resultErr == nil {
+		if cleanupErr := transaction.CleanupCandidateDependencies(dependencyLinks); cleanupErr != nil && resultErr == nil {
 			resultErr = fmt.Errorf("gate candidate: cleanup dependencies: %w", cleanupErr)
 		}
 	}()

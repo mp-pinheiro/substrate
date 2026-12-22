@@ -38,6 +38,10 @@ func NewCandidate(ctx context.Context, repo *vcs.Repo, base string, ownedPaths [
 		c.Cleanup()
 		return nil, err
 	}
+	if _, err := ProvisionCandidateDependencies(repo.Root, dir); err != nil {
+		c.Cleanup()
+		return nil, fmt.Errorf("candidate: %w", err)
+	}
 	return c, nil
 }
 
