@@ -189,13 +189,19 @@ async function engineEnsureStarted(root: string, session: string, cwd?: string, 
 	startedLedgers.add(key);
 }
 
-type ToolPhase = { event: "PreToolUse" | "PostToolUse"; toolUseId: string };
+type ToolPhase = { event: "PreToolUse" | "PostToolUse"; toolUseId: string; paths?: string[] };
 
 async function engineObserve(root: string, session: string, phase?: ToolPhase, cwd?: string, modern?: boolean): Promise<void> {
 	const env = engineHookEnv(root, modern);
 	await runCommand(root, [...engineBaseCmd(root), "hook", "agent-lifecycle", "observe"], {
 		env,
-		stdin: JSON.stringify({ session_id: session, hook_event_name: phase?.event, tool_use_id: phase?.toolUseId, cwd: env ? cwd : undefined }),
+		stdin: JSON.stringify({
+			session_id: session,
+			hook_event_name: phase?.event,
+			tool_use_id: phase?.toolUseId,
+			tool_input: phase?.paths ? { paths: phase.paths } : undefined,
+			cwd: env ? cwd : undefined,
+		}),
 	});
 }
 

@@ -43,26 +43,26 @@ function editEvent(input: Record<string, unknown>) {
 	return { toolName: "edit", toolCallId: `edit-${++call}`, input, content: [], isError: false };
 }
 
-async function blocks(event: Record<string, unknown>): Promise<string[]> {
-	return (await probe.callAll("tool_call", event, ctx)).flatMap((result) =>
+async function blocks(event: Record<string, unknown>, who = ctx): Promise<string[]> {
+	return (await probe.callAll("tool_call", event, who)).flatMap((result) =>
 		result && typeof result === "object" && "block" in result && result.block === true && "reason" in result ? [String(result.reason)] : [],
 	);
 }
 
-async function use(event: Record<string, unknown>, effect: () => void): Promise<unknown> {
-	const denied = await blocks(event);
+async function use(event: Record<string, unknown>, effect: () => void, who = ctx): Promise<unknown> {
+	const denied = await blocks(event, who);
 	assert(denied.length === 0, denied.join("\n"));
 	effect();
-	return probe.resultAll(event, ctx);
+	return probe.resultAll(event, who);
 }
 
-function fileWrite(root: string, file: string, text: string) {
+function fileWrite(root: string, file: string, text: string, who = ctx) {
 	const path = join(root, file);
-	return use(probe.writeEvent(`write-${++call}`, path), () => appendFileSync(path, `${text}\n`));
+	return use(probe.writeEvent(`write-${++call}`, path), () => appendFileSync(path, `${text}\n`), who);
 }
 
-function bash(command: string) {
-	return use(bashEvent(command), () => run(main, ["/usr/bin/bash", "-c", command]));
+function bash(command: string, who = ctx) {
+	return use(bashEvent(command), () => run(main, ["/usr/bin/bash", "-c", command]), who);
 }
 
 async function invoke(toolName: string, params: Record<string, unknown>) {
@@ -87,12 +87,59 @@ async function prompt(systemPrompt: string[] = []): Promise<string[]> {
 	return first.systemPrompt;
 }
 
-function stop() {
-	return probe.callAll("session_stop", { stop_hook_active: false }, ctx);
+function stop(who = ctx) {
+	return probe.callAll("session_stop", { stop_hook_active: false }, who);
 }
 
 await probe.callAll("session_start", {}, ctx);
 const before = mainPosition();
+
+if (mode === "neighbors") {
+	const problems: string[] = [];
+	const session = (cwd: string, id: string) => probe.context(cwd, { hasUI: true, approve: true }, id);
+	const [peer, helper, visitor] = [session(main, "checkout/peer"), session(plain, "elsewhere/helper"), session(plain, "elsewhere/visitor")];
+	const expectPending = (step: string, want: string, replies: unknown[]) => {
+		const listed = jj ? run(main, ["jj", "diff", "--name-only"]) : run(main, ["git", "status", "--porcelain", "-uall"]).replace(/^.. /gm, "");
+		const got = listed.trim().split("\n").sort().join(" ");
+		if (got !== want) problems.push(`After ${step} the pending files are ${got}, expected ${want}`);
+		if (replies.length > 0) problems.push(`${step} answered ${JSON.stringify(replies)}`);
+	};
+	const lookIn = `cd '${main}' && true`;
+	await bash("true", peer);
+	await bash(lookIn, visitor);
+	await fileWrite(main, "second.txt", "helper edit", helper);
+
+	const unrelated = bashEvent("sleep 5");
+	await blocks(unrelated, helper);
+	const overlapping = bashEvent("sleep 1");
+	await blocks(overlapping, peer);
+	await fileWrite(main, "work.txt", "owner edit");
+	await probe.resultAll(overlapping, peer);
+	const failedEdit = { ...probe.writeEvent("failed-edit", join(main, "shared.txt")), isError: true };
+	await blocks(failedEdit);
+	await bash("printf 'peer\\n' > shared.txt", peer);
+	await probe.resultAll(failedEdit, ctx);
+	await bash("printf 'art\\n' > art.txt");
+	await fileWrite(main, "CLAUDE.md", "owner rule");
+	await probe.resultAll(unrelated, helper);
+	const saved = await checkpoint("fix: commit the files of this session");
+	expectPending("the owner checkpoint", "CLAUDE.md second.txt shared.txt", saved.isError ? [checkpointText(saved)] : []);
+
+	await fileWrite(main, "blocked.txt", "helper edit", helper);
+	await bash("true");
+	run(main, jj ? ["jj", "describe", "-r", "@-", "-m", "test: reword"] : ["git", "commit", "-q", "--allow-empty", "-m", "test: move"]);
+	await bash("true");
+	expectPending("the owner stop", "CLAUDE.md blocked.txt second.txt shared.txt", await stop());
+	await bash("true", peer);
+	expectPending("the peer stop", "CLAUDE.md blocked.txt second.txt shared.txt", await stop(peer));
+
+	writeFileSync(join(main, "hand.txt"), "typed by the user\n");
+	await bash(lookIn, visitor);
+	expectPending("the visitor stop", "CLAUDE.md blocked.txt hand.txt second.txt shared.txt", await stop(visitor));
+	expectPending("the helper stop", "CLAUDE.md hand.txt shared.txt", await stop(helper));
+	assert(problems.length === 0, problems.join("\n"));
+	process.exit(0);
+}
 
 if (mode === "mixed") {
 	assert(!blockedAtStartup && Boolean(probe.tools.substrate_blocked),

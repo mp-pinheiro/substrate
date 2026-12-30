@@ -9,10 +9,16 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/config"
 )
 
-func TestApplyToolPhaseClaimsOnlyChangesInsideTheToolWindow(t *testing.T) {
+func observeTool(state *canonjson.Object, event, id string, current *Snapshot) {
+	phase := toolPhase{event: event, id: id}
+	updateClaims(state, nil, closeToolWindow(state, phase, current), nil, current)
+	openToolWindow(state, phase, current)
+}
+
+func TestToolWindowClaimsOnlyChangesInsideIt(t *testing.T) {
 	state := canonjson.NewObject().Set("ownedPaths", stringsToValues([]string{"mine.sh", "theirs.sh"}))
-	applyToolPhase(state, "PreToolUse", "t1", snapshotFixture("rev", "fp1", "", map[string]string{"theirs.sh": "file:b1"}))
-	applyToolPhase(state, "PostToolUse", "t1", snapshotFixture("rev", "fp2", "", map[string]string{"mine.sh": "file:a1", "theirs.sh": "file:b1"}))
+	observeTool(state, "PreToolUse", "t1", snapshotFixture("rev", "fp1", "", map[string]string{"theirs.sh": "file:b1"}))
+	observeTool(state, "PostToolUse", "t1", snapshotFixture("rev", "fp2", "", map[string]string{"mine.sh": "file:a1", "theirs.sh": "file:b1"}))
 	if got := objStringArray(state, "claimedPaths"); !stringSliceEqual(got, []string{"mine.sh"}) {
 		t.Fatalf("claimedPaths = %v, want [mine.sh]: theirs.sh changed before the tool started", got)
 	}
@@ -21,16 +27,16 @@ func TestApplyToolPhaseClaimsOnlyChangesInsideTheToolWindow(t *testing.T) {
 	}
 }
 
-func TestApplyToolPhaseKeepsParallelToolWindowsApart(t *testing.T) {
+func TestParallelToolWindowsStayApart(t *testing.T) {
 	state := canonjson.NewObject().Set("ownedPaths", stringsToValues([]string{"a.sh", "b.sh"}))
 	empty := snapshotFixture("rev", "fp0", "", nil)
-	applyToolPhase(state, "PreToolUse", "t1", empty)
-	applyToolPhase(state, "PreToolUse", "t2", empty)
-	applyToolPhase(state, "PostToolUse", "t1", snapshotFixture("rev", "fp1", "", map[string]string{"a.sh": "file:a"}))
+	observeTool(state, "PreToolUse", "t1", empty)
+	observeTool(state, "PreToolUse", "t2", empty)
+	observeTool(state, "PostToolUse", "t1", snapshotFixture("rev", "fp1", "", map[string]string{"a.sh": "file:a"}))
 	if got := objStringArray(state, "claimedPaths"); !stringSliceEqual(got, []string{"a.sh"}) {
 		t.Fatalf("claimedPaths after t1 = %v, want [a.sh]", got)
 	}
-	applyToolPhase(state, "PostToolUse", "t2", snapshotFixture("rev", "fp2", "", map[string]string{"a.sh": "file:a", "b.sh": "file:b"}))
+	observeTool(state, "PostToolUse", "t2", snapshotFixture("rev", "fp2", "", map[string]string{"a.sh": "file:a", "b.sh": "file:b"}))
 	if got := objStringArray(state, "claimedPaths"); !stringSliceEqual(got, []string{"a.sh", "b.sh"}) {
 		t.Fatalf("claimedPaths after t2 = %v, want [a.sh b.sh]: closing t1 dropped the t2 window", got)
 	}

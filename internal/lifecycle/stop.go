@@ -196,7 +196,7 @@ func (e *Engine) stopCheckout(ctx context.Context, session string, stopActive bo
 	}
 	current := e.snapshot(ctx)
 	decision := evaluateStop(state, current, stopActive, e.foreignClaims(session, current))
-	if major >= 1 && decision.CleanExit {
+	if major >= 1 && len(decision.Pending) == 0 && decision.Tracking == "" && decision.CurrentError == "" {
 		return stopOutcome{}
 	}
 	cfg, _ := config.LoadConfig(e.paths.ConfigPath)

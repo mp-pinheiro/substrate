@@ -11,7 +11,7 @@ import (
 
 func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	session, _ := sessionFromPayload(payload)
-	event, toolUseID := toolPhaseFromPayload(payload)
+	phase := toolPhaseFromPayload(payload)
 	statePath := e.statePath(session)
 	defer lockLedger(statePath)()
 	current := e.snapshot(ctx)
@@ -28,11 +28,11 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 
 	if _, err := os.Stat(statePath); err != nil {
 		var trackingError canonjson.Value = "SessionStart ownership state missing"
-		if blockedEnabled && event == "PreToolUse" {
+		if blockedEnabled && phase.event == "PreToolUse" {
 			trackingError = nullable(current.Error)
 		}
 		state := newLedger(session, e.paths.RepoRoot, current, trackingError)
-		applyToolPhase(state, event, toolUseID, current)
+		openToolWindow(state, phase, current)
 		return e.writeLedgerResult(statePath, state)
 	}
 
@@ -49,23 +49,32 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 	changed := computeChanged(objObject(observed, "entries"), current.Entries)
 	beforeRevision := objString(observed, "revision")
 	currentRevision := current.Revision
+	during := closeToolWindow(state, phase, current)
+	credited := changed
+	if e.worksElsewhere(ctx, phase.cwd) {
+		credited = during
+	}
+	record := func(next *canonjson.Object) Result {
+		updateClaims(next, changed, during, e.editedFiles(phase), current)
+		openToolWindow(next, phase, current)
+		return e.writeLedgerResult(statePath, next)
+	}
 	if _, present := state.Get(redKey); present &&
 		(current.Fingerprint != objString(observed, "fingerprint") || current.Error != "") {
 		state.Delete(redKey)
 	}
 
 	if beforeRevision != currentRevision && e.maintenanceReconcileApplies(ctx, beforeRevision, currentRevision) {
-		next := reconcileLedger(state, current, changed)
+		next := reconcileLedger(state, current, credited)
 		next.Set("trackingError", nil)
 		next.Set("driftNotice", nil)
 		next.Set("stopBlocked", false)
 		next.Set("completedCommit", current.Revision)
-		applyToolPhase(next, event, toolUseID, current)
-		return e.writeLedgerResult(statePath, next)
+		return record(next)
 	}
 
 	ownedBeforeReconcile := objStringArray(state, "ownedPaths")
-	next := reconcileLedger(state, current, changed)
+	next := reconcileLedger(state, current, credited)
 	if len(changed) > 0 {
 		next.Set("stopBlocked", false)
 		next.Set("completedCommit", nil)
@@ -77,8 +86,7 @@ func (e *Engine) Observe(ctx context.Context, payload []byte) Result {
 		next.Set("driftNotice", "repository revision changed outside the checkpoint transaction; ownership re-baselined")
 	}
 
-	applyToolPhase(next, event, toolUseID, current)
-	return e.writeLedgerResult(statePath, next)
+	return record(next)
 }
 
 func computeChanged(before, after *canonjson.Object) []string {

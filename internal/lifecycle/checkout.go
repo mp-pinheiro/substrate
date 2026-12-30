@@ -105,6 +105,30 @@ func checkoutKey(s string) bool {
 	return err == nil
 }
 
+func (e *Engine) worksElsewhere(ctx context.Context, cwd string) bool {
+	if cwd == "" || !e.blockedEnabled() {
+		return false
+	}
+	root := checkout.Canonical(e.paths.RepoRoot)
+	for dir := checkout.Canonical(cwd); dir != root; dir = filepath.Dir(dir) {
+		for _, name := range []string{".jj", ".git"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+				continue
+			}
+			repo, err := vcs.Detect(dir)
+			if err != nil {
+				return true
+			}
+			metadata, err := repo.MetadataDir(ctx)
+			return err != nil || checkout.Canonical(metadata) != checkout.Canonical(e.metadataDir)
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) forCheckout(ctx context.Context, c SessionCheckout) (*Engine, error) {
 	if filepath.Clean(c.StatePath) != filepath.Join(StateDir(e.metadataDir, c.Root), c.Session+".json") {
 		return nil, errors.New("lifecycle: session ledger is stored under another checkout")

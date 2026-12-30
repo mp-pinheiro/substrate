@@ -561,7 +561,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		await settleWithin(Promise.all(targets.map(async (target) => {
 			const { root } = target;
 			if (kitV1(root)) target.ledger = rememberCheckout(ctx, root);
-			await observeToolPhase(root, ledgerSession(ctx, root), phase, ctx.cwd, target.modern);
+			await observeToolPhase(root, ledgerSession(ctx, root), target.primary ? phase : undefined, ctx.cwd, target.modern);
 			target.before = observedFingerprint(target.ledger);
 		})), handlerBudgetMs());
 	});
@@ -571,8 +571,9 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
 		const targets: ToolObservation[] = scans.get(key) ?? await trackingTargets(event, ctx);
 		if (targets.length === 0) return;
-		const phase = { event: "PostToolUse" as const, toolUseId: event.toolCallId };
 		await settleWithin(Promise.all(targets.map(async (target) => {
+			const paths = event.isError ? undefined : target.paths;
+			const phase = target.primary ? { event: "PostToolUse" as const, toolUseId: event.toolCallId, paths } : undefined;
 			await observeToolPhase(target.root, ledgerSession(ctx, target.root), phase, ctx.cwd, target.modern);
 			const after = observedFingerprint(target.ledger);
 			target.changed = Boolean(after && target.before && after !== target.before);

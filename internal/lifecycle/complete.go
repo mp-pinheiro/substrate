@@ -22,7 +22,8 @@ func (e *Engine) Complete(ctx context.Context, session, commit string, handoff [
 
 	current := e.snapshot(ctx)
 	owned := intersectPreserveOrder(current.Entries.Keys(), objStringArray(state, "ownedPaths"))
-	pending := subtractPreserveOrder(subtractPreserveOrder(owned, handoff), e.foreignClaims(session, current))
+	contested := e.foreignClaims(session, current)
+	pending := subtractPreserveOrder(subtractPreserveOrder(owned, handoff), contested)
 	if len(pending) != 0 {
 		return Result{Stderr: []byte("substrate lifecycle: checkpoint left owned paths pending\n"), Code: 2}
 	}
@@ -30,11 +31,21 @@ func (e *Engine) Complete(ctx context.Context, session, commit string, handoff [
 		return Result{Stderr: []byte("substrate lifecycle: checkpoint receipt does not match repository revision\n"), Code: 2}
 	}
 
+	claimed := standingPaths(state, "claimedPaths", current)
+	edited := standingPaths(state, "editedPaths", current)
+	kept := intersectPreserveOrder(owned, intersectPreserveOrder(contested, claimed))
+	baseline := canonjson.NewObject()
+	for _, path := range subtractPreserveOrder(current.Entries.Keys(), kept) {
+		entry, _ := current.Entries.Get(path)
+		baseline.Set(path, entry)
+	}
+
 	next := state
 	next.Set("observed", current.Doc())
-	next.Set("initial", current.Doc())
-	next.Set("ownedPaths", []canonjson.Value{})
-	next.Delete("claimedPaths")
+	next.Set("initial", current.Doc().Set("entries", baseline))
+	next.Set("ownedPaths", stringsToValues(kept))
+	setOptionalList(next, "claimedPaths", stringsToValues(claimed))
+	setOptionalList(next, "editedPaths", stringsToValues(edited))
 	next.Delete(redKey)
 	next.Set("trackingError", nil)
 	next.Set("driftNotice", nil)

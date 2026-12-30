@@ -29,16 +29,28 @@ func sessionFromPayload(payload []byte) (session string, malformed bool) {
 	}
 }
 
-func toolPhaseFromPayload(payload []byte) (event, toolUseID string) {
+type toolPhase struct {
+	event, id, cwd string
+	files          []string
+}
+
+func toolPhaseFromPayload(payload []byte) toolPhase {
 	val, err := canonjson.Unmarshal(payload)
 	if err != nil {
-		return "", ""
+		return toolPhase{}
 	}
 	obj, ok := val.(*canonjson.Object)
 	if !ok {
-		return "", ""
+		return toolPhase{}
 	}
-	return objString(obj, "hook_event_name"), objString(obj, "tool_use_id")
+	input := objObject(obj, "tool_input")
+	files := objStringArray(input, "paths")
+	for _, key := range []string{"file_path", "notebook_path"} {
+		if path := objString(input, key); path != "" {
+			files = append(files, path)
+		}
+	}
+	return toolPhase{event: objString(obj, "hook_event_name"), id: objString(obj, "tool_use_id"), cwd: objString(obj, "cwd"), files: files}
 }
 
 func jqRawSessionID(obj *canonjson.Object) string {

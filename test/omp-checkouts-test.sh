@@ -13,9 +13,9 @@ unset GIT_DIR GIT_WORK_TREE JJ_CONFIG REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIS
 mkdir -p "$HOME" "$T/plain"
 
 seed() {
-    local layout=$1 kit_version=$2 workspace=topic
-    mkdir -p "$T/$layout-$kit_version"
-    cd "$T/$layout-$kit_version"
+    local layout=$1 kit_version=$2 workspace=topic root="$T/${3:-$1-$2}"
+    mkdir -p "$root"
+    cd "$root"
     case "$layout" in
         git)
             git init -q -b main
@@ -87,6 +87,10 @@ for layout in git jj-noncolocated jj-colocated; do
     seed "$layout" 1.0.0 > "$T/seed.log" 2>&1 || fail "1.x $layout fixture: $(cat "$T/seed.log")"
     probe "$layout" 1.0.0 seed || fail "1.x $layout checkout routing"
     probe "$layout" 1.0.0 resume || fail "1.x $layout checkout recovery after restart"
+    if [ "$layout" != jj-noncolocated ]; then
+        seed "$layout" 1.0.0 "$layout-neighbors" > "$T/seed.log" 2>&1 || fail "neighbors $layout fixture: $(cat "$T/seed.log")"
+        probe "$layout" 1.0.0 neighbors || fail "1.x $layout credited work to the wrong session"
+    fi
     seed "$layout" 0.4.7 > "$T/seed.log" 2>&1 || fail "0.x $layout fixture: $(cat "$T/seed.log")"
     probe "$layout" 0.4.7 legacy || fail "0.x $layout changed checkout behavior"
     probe "$layout" 0.4.7 mixed "$T/$layout-1.0.0" || fail "mixed-kit $layout blocked outcome routing"

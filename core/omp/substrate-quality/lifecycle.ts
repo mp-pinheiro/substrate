@@ -9,7 +9,6 @@ import {
 	engineStatus,
 	handlerBudgetMs,
 	kitV1,
-	readRuntimeState,
 	ledgerSession,
 	settleWithin,
 	trackStop,
@@ -167,21 +166,9 @@ async function evaluateStop(
 		}
 		autoFailure = result.summary;
 	}
+	if (pendingOwned.length === 0 && (!trackingError || dirtyPaths.length === 0)) return;
 	const contested = status?.contestedPaths ?? [];
 	const unowned = dirtyPaths.filter((path) => !pendingOwned.includes(path) && !contested.includes(path)).sort();
-	const blockingOwnership =
-		pendingOwned.length > 0 || (Boolean(trackingError) && dirtyPaths.length > 0);
-	const revision = status?.revision ?? "";
-	const priorDrift = readRuntimeState(root).driftBlocked as
-		| { notice?: string; revision?: string }
-		| undefined;
-	const driftOnly = !blockingOwnership && Boolean(driftNotice);
-	const driftAlreadySurfaced =
-		driftOnly && priorDrift?.notice === driftNotice && priorDrift?.revision === revision;
-	if (!blockingOwnership && !driftNotice) {
-		if (priorDrift) writeRuntimeState(root, { driftBlocked: null });
-		return;
-	}
 	const details = [
 		pendingOwned.length > 0 ? `Agent-owned pending paths: ${pendingOwned.join(", ")}` : "",
 		fixableProtected.length > 0
@@ -201,11 +188,8 @@ async function evaluateStop(
 			? `Run the required direct verification, then call ${checkpointCall(root, "chore(agent): checkpoint owned work")}. Do not push.`
 			: "Run the required direct verification, then call substrate_checkpoint. Do not push.",
 	].join("\n"));
-	writeRuntimeState(root, {
-		lastCheckpoint: { status: "pending", at: new Date().toISOString() },
-		driftBlocked: driftOnly ? { notice: driftNotice, revision } : null,
-	});
-	if (stopHookActive || driftAlreadySurfaced) {
+	writeRuntimeState(root, { lastCheckpoint: { status: "pending", at: new Date().toISOString() } });
+	if (stopHookActive) {
 		ctx.ui.notify(reason, "warning");
 		return;
 	}
