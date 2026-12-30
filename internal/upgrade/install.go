@@ -14,9 +14,10 @@ import (
 )
 
 type installation struct {
-	path    string
-	version string
-	install func(ctx context.Context, version string) error
+	path      string
+	version   string
+	published bool
+	install   func(ctx context.Context, version string) error
 }
 
 func installed(running string) installation {
@@ -24,7 +25,7 @@ func installed(running string) installation {
 	kit := os.Getenv("SUBSTRATE_KIT_ROOT")
 	if engineselect.Published(os.Getenv("SUBSTRATE_KIT_SOURCE")) {
 		if exe, err := os.Executable(); err == nil {
-			return installation{path: exe, version: version, install: binary(exe).install}
+			return installation{path: exe, version: version, published: true, install: binary(exe).install}
 		}
 	}
 	if kit != "" && exists(filepath.Join(kit, ".git")) {

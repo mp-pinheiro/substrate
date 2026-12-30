@@ -177,7 +177,11 @@ func VersionOf(bin string) (string, error) {
 
 func CacheDir() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("SUBSTRATE_ENGINE_CACHE")); dir != "" {
-		return dir, nil
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", fmt.Errorf("resolve SUBSTRATE_ENGINE_CACHE: %w", err)
+		}
+		return abs, nil
 	}
 	base, err := os.UserCacheDir()
 	if err != nil {

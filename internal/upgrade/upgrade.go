@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/engineselect"
@@ -163,5 +164,14 @@ func (p plan) apply(ctx context.Context, flags []string) int {
 			return 0
 		}
 	}
-	return p.repo.sync(ctx, p.command.path, p.target, flags)
+	command := p.command.path
+	if !p.command.published && engineselect.Published(p.repo.source) {
+		engine, err := engineselect.Install(p.target)
+		if err != nil {
+			return refuse(fmt.Errorf("%s follows the published releases: %w", p.repo.root, err))
+		}
+		out.Infof("%s follows the published releases, so the published %s updates it", p.repo.root, p.target)
+		command = filepath.Join(filepath.Dir(engine), "substrate")
+	}
+	return p.repo.sync(ctx, command, p.target, flags)
 }

@@ -22,6 +22,7 @@ const maxSubject = 50
 type repository struct {
 	root    string
 	version string
+	source  string
 }
 
 type standing int
@@ -48,7 +49,7 @@ func governed() (repository, error) {
 	for {
 		version, err := os.ReadFile(filepath.Join(dir, ".substrate", "VERSION"))
 		if err == nil {
-			return repository{root: dir, version: vendored(dir, strings.TrimSpace(string(version)))}, nil
+			return vendored(dir, strings.TrimSpace(string(version))), nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return repository{}, fmt.Errorf("read the vendored kit: %w", err)
@@ -61,15 +62,16 @@ func governed() (repository, error) {
 	}
 }
 
-func vendored(root, fallback string) string {
+func vendored(root, fallback string) repository {
 	var identity struct {
 		Version string `json:"version"`
+		Source  string `json:"source"`
 	}
 	data, err := os.ReadFile(filepath.Join(root, ".substrate", "vendor.json"))
 	if err != nil || json.Unmarshal(data, &identity) != nil || identity.Version == "" {
-		return fallback
+		return repository{root: root, version: fallback}
 	}
-	return identity.Version
+	return repository{root: root, version: identity.Version, source: identity.Source}
 }
 
 func (r repository) against(target string) (standing, error) {

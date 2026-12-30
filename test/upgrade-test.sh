@@ -75,6 +75,7 @@ git add -A && git commit -q -m 'feat: add hello'
 substrate bootstrap --profile shell --repo-only --checkpoint --accept-baseline > "$T/out" 2>&1 \
     || fail "installing $old: $(tail -20 "$T/out")"
 [ "$(vendored)" = "release $old" ] || fail "the consumer vendors $(vendored), expected release $old"
+git clone -q "$T/repo" "$T/clone-user"
 printf 'notes in progress\n' > notes.txt
 printf 'printf "bye\\n"\n' >> src/hello.sh
 before=$(git rev-parse HEAD)
@@ -97,4 +98,20 @@ after=$(git rev-parse HEAD)
 substrate upgrade --check > "$T/out" 2>&1 || fail "--check after the upgrade: $(<"$T/out")"
 substrate upgrade > "$T/out" 2>&1 || fail "a repeated upgrade: $(<"$T/out")"
 [ "$(git rev-parse HEAD)" = "$after" ] || fail "a repeated upgrade committed again"
-printf 'upgrade-test: %s to %s replaced the command, moved the consumer in one commit and kept its pending work\n' "$old" "$new"
+
+kit="$T/kit-$new"
+git -C "$kit" init -q -b main
+git -C "$kit" config user.name substrate
+git -C "$kit" config user.email substrate@localhost
+git -C "$kit" add -A && git -C "$kit" commit -q -m 'chore: publish the kit'
+git clone -q --bare "$kit" "$T/kit.git"
+git -C "$kit" remote add origin "$T/kit.git" && git -C "$kit" fetch -q origin
+"$kit/core/build-engine.sh" "$new" "$kit/build/substrate-engine" || fail "building the clone's engine"
+cd "$T/clone-user" || fail "second consumer"
+git config user.name substrate
+git config user.email substrate@localhost
+PATH="$kit/bin:$kit/build:$PATH" substrate upgrade --repo-only > "$T/out" 2>&1 \
+    || fail "upgrade with a command built from a clone: $(tail -20 "$T/out")"
+[ "$(vendored)" = "release $new" ] || fail "a command built from a clone moved a release consumer to $(vendored)"
+substrate gate > "$T/out" 2>&1 || fail "the published engine rejects that consumer: $(tail -20 "$T/out")"
+printf 'upgrade-test: %s to %s replaced the command, moved the consumer in one commit, kept its pending work and kept a release consumer on the release from a clone\n' "$old" "$new"

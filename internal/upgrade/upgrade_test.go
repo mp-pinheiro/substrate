@@ -74,7 +74,7 @@ func newWorld(t *testing.T, kit string) world {
 }
 
 func (w world) run(args ...string) int {
-	return run(context.Background(), args, installation{path: w.exe, version: "1.0.0", install: binary(w.exe).install})
+	return run(context.Background(), args, installation{path: w.exe, version: "1.0.0", published: true, install: binary(w.exe).install})
 }
 
 func (w world) synced(t *testing.T) string {
@@ -186,6 +186,43 @@ func TestUpgradeDecidesByInstalledAndVendoredVersion(t *testing.T) {
 			}
 			if synced := w.synced(t) != ""; synced != c.synced {
 				t.Errorf("repository synced = %v, want %v", synced, c.synced)
+			}
+		})
+	}
+}
+
+func TestUpgradeFromACloneFollowsTheRepositorysSource(t *testing.T) {
+	cases := map[string]struct {
+		source string
+		assets []string
+		cache  string
+		code   int
+		runs   string
+	}{
+		"release":         {"release", []string{"1.1.0"}, "", 0, "release"},
+		"nightly":         {"nightly", []string{"1.1.0"}, "", 0, "release"},
+		"module":          {"module", []string{"1.1.0"}, "", 0, "release"},
+		"relative cache":  {"release", []string{"1.1.0"}, ".cache", 0, "release"},
+		"trunk":           {"trunk", []string{"1.1.0"}, "", 0, "clone"},
+		"worktree":        {"worktree", []string{"1.1.0"}, "", 0, "clone"},
+		"missing release": {"release", nil, "", exitRefused, ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, "1.0.0")
+			publish(t, "1.1.0", false, c.assets...)
+			if c.cache != "" {
+				t.Setenv("SUBSTRATE_ENGINE_CACHE", c.cache)
+			}
+			write(t, filepath.Join(w.repo, ".substrate", "vendor.json"), `{"source":"`+c.source+`","version":"1.0.0"}`, 0o644)
+			write(t, w.exe, "#!/bin/sh\nprintf clone > \"$CALLS\"\n", 0o755)
+			want := map[string]string{
+				"clone":   "clone",
+				"release": w.repo + "|unset|bootstrap|--checkpoint|--message|chore(substrate): kit 1.1.0|",
+			}[c.runs]
+			code := run(context.Background(), nil, installation{path: w.exe, version: "1.1.0"})
+			if got := w.synced(t); code != c.code || got != want {
+				t.Fatalf("exit %d with sync %q, want %d with %q", code, got, c.code, want)
 			}
 		})
 	}
