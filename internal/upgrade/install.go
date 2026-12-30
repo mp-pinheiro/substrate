@@ -62,6 +62,29 @@ func (c checkout) git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
+func (c checkout) published(ctx context.Context, version string) (string, error) {
+	if _, err := c.git(ctx, "fetch", "--quiet", "origin"); err != nil {
+		return "", err
+	}
+	if _, err := c.git(ctx, "fetch", "--quiet", "--no-tags", "origin", "refs/tags/v"+version); err != nil {
+		return "", fmt.Errorf("fetch v%s from the kit's origin: %w", version, err)
+	}
+	commit, err := c.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	for _, trunk := range []string{"origin/main", "origin/master"} {
+		if _, err := c.git(ctx, "rev-parse", "--verify", "--quiet", trunk); err != nil {
+			continue
+		}
+		if _, err := c.git(ctx, "merge-base", "--is-ancestor", commit, trunk); err != nil {
+			return "", fmt.Errorf("v%s is not on %s, so repositories cannot vendor it", version, trunk)
+		}
+		return commit, nil
+	}
+	return "", fmt.Errorf("the origin of %s has no main or master branch", c)
+}
+
 func (c checkout) install(ctx context.Context, version string) error {
 	if exists(filepath.Join(string(c), ".jj")) {
 		return fmt.Errorf("the command runs from the jj checkout at %s; move that checkout to v%s yourself", c, version)
@@ -73,12 +96,9 @@ func (c checkout) install(ctx context.Context, version string) error {
 	if dirty != "" {
 		return fmt.Errorf("the kit checkout at %s has local changes; commit or discard them first", c)
 	}
-	if _, err := c.git(ctx, "fetch", "--quiet", "--tags", "origin"); err != nil {
-		return err
-	}
-	commit, err := c.git(ctx, "rev-parse", "--verify", "--quiet", "refs/tags/v"+version+"^{commit}")
+	commit, err := c.published(ctx, version)
 	if err != nil {
-		return fmt.Errorf("the origin of %s has no tag v%s", c, version)
+		return err
 	}
 	if _, err := c.git(ctx, "merge-base", "--is-ancestor", "HEAD", commit); err != nil {
 		return fmt.Errorf("the kit checkout at %s has commits that v%s lacks; move it yourself", c, version)

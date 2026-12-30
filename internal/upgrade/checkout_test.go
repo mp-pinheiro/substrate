@@ -48,11 +48,12 @@ func TestCheckoutMovesToTheReleaseAndRebuilds(t *testing.T) {
 			git(t, clone, "switch", "-q", "main")
 		}
 		release("1.1.0", "1.1.0", goodBuild)
+		git(t, clone, "tag", "v1.1.0")
 		if err := checkout(clone).install(context.Background(), "1.1.0"); err != nil {
 			t.Fatalf("on a branch %v: %v", branch, err)
 		}
-		if head, tag := git(t, clone, "rev-parse", "HEAD"), git(t, clone, "rev-parse", "v1.1.0"); head != tag {
-			t.Errorf("on a branch %v: HEAD %s, want %s", branch, head, tag)
+		if head, want := git(t, clone, "rev-parse", "HEAD"), git(t, clone, "rev-parse", "origin/main"); head != want {
+			t.Errorf("on a branch %v: HEAD %s, want %s", branch, head, want)
 		}
 		if onMain := git(t, clone, "rev-parse", "--abbrev-ref", "HEAD") == "main"; onMain != branch {
 			t.Errorf("the checkout changed between a branch and a detached HEAD")
@@ -87,7 +88,17 @@ func TestCheckoutRefusalsChangeNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		"unpublished version": {"has no tag v1.1.0", func(*testing.T, string, func(string, string, string)) {}},
+		"unpublished version": {"fetch v1.1.0", func(*testing.T, string, func(string, string, string)) {}},
+		"tag only in the clone": {"fetch v1.1.0", func(t *testing.T, clone string, _ func(string, string, string)) {
+			write(t, filepath.Join(clone, "VERSION"), "1.1.0\n", 0o644)
+			git(t, clone, "commit", "-q", "-a", "-m", "local release")
+			git(t, clone, "tag", "v1.1.0")
+			git(t, clone, "switch", "-q", "--detach", "v1.0.0")
+		}},
+		"tag off the trunk": {"is not on origin/main", func(t *testing.T, clone string, release func(string, string, string)) {
+			release("1.1.0", "1.1.0", goodBuild)
+			git(t, git(t, clone, "remote", "get-url", "origin"), "reset", "-q", "--hard", "HEAD^")
+		}},
 		"nightly tag": {"stable releases", func(_ *testing.T, _ string, release func(string, string, string)) {
 			release("1.1.0", "1.0.0", goodBuild)
 		}},
