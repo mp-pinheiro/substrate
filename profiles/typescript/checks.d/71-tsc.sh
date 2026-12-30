@@ -10,7 +10,7 @@ fi
 
 override=$(cfg_check .command)
 if [ -n "$override" ]; then
-    if [ -z "$(find . -maxdepth 3 -type d -name node_modules -print -quit 2>/dev/null)" ]; then
+    if [ -z "$(find . -maxdepth 3 -name node_modules \( -type d -o -type l \) -print -quit 2>/dev/null)" ]; then
         die_infra "node_modules absent — install dependencies before running the gate"
     fi
     errf=$(mktemp)

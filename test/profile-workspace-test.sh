@@ -27,7 +27,7 @@ run_check() {
         LANGMAP="$T/langmap.json" INVENTORY="$T/inventory" METRICS="$T/metrics.jsonl" \
         BASELINE="$T/baseline.json" GOLANGCI_LOG="$T/golangci.log" \
         SUBSTRATE_CHECK_NAME="$name" PATH="$T/bin:$PATH" \
-        bash "$KIT_ROOT/profiles/go/checks.d/$name"
+        bash "$KIT_ROOT/profiles/${2:-go}/checks.d/$name"
 }
 
 run_check 75-go-build.sh || fail "nested go build/vet failed"
@@ -65,5 +65,15 @@ for bad in '/backend' '../backend' 'missing' 'empty'; do
         grep -q "$name" "$T/failure.out" || fail "$name did not name invalid directory $bad"
     done
 done
+
+printf '{}\n' > "$repo/tsconfig.json"
+printf '{"checks":{"config":{"71-tsc.sh":{"command":"true"}}}}\n' > "$repo/substrate.json"
+if (cd "$repo" && run_check 71-tsc.sh typescript) > "$T/failure.out" 2>&1; then
+    fail "71-tsc.sh ran its command without node_modules"
+fi
+grep -q 'node_modules absent' "$T/failure.out" || fail "71-tsc.sh did not report missing node_modules"
+mkdir "$T/node_modules"
+ln -s "$T/node_modules" "$repo/node_modules"
+(cd "$repo" && run_check 71-tsc.sh typescript) || fail "71-tsc.sh did not accept a linked node_modules"
 
 printf 'profile-workspace-test: nested module execution and path validation green\n'

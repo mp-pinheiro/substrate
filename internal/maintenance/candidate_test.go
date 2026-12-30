@@ -3,7 +3,9 @@ package maintenance
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,5 +78,41 @@ func TestPreserveModesCopiesSourceModesOutsideGit(t *testing.T) {
 		if got := info.Mode().Perm(); got != want {
 			t.Fatalf("%s mode = %o, want %o", name, got, want)
 		}
+	}
+}
+
+func TestCandidateChangesSkipsIgnoredToolOutput(t *testing.T) {
+	candidate := t.TempDir()
+	write := func(rel string) {
+		t.Helper()
+		path := filepath.Join(candidate, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(".turbo/\n.omp/\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore")
+	seed := exec.Command("sh", "-c", "git init -q && git add -A && git -c user.name=t -c user.email=t@localhost commit -qm base")
+	seed.Dir = candidate
+	if out, err := seed.CombinedOutput(); err != nil {
+		t.Fatalf("seed candidate: %v\n%s", err, out)
+	}
+	manifest := []string{".omp/agents", ".substrate", "absent"}
+	write(".omp/agents/enemy.md")
+	write(".substrate/VERSION")
+	write(".turbo/cache/entry.json")
+
+	changed, _, err := CandidateChanges(context.Background(), candidate, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".omp/agents/enemy.md", ".substrate/VERSION"}; !slices.Equal(changed, want) {
+		t.Fatalf("changed = %v, want %v", changed, want)
+	}
+	write("stray.txt")
+	if _, _, err := CandidateChanges(context.Background(), candidate, manifest); err == nil {
+		t.Fatal("a tracked path outside the manifest was accepted")
 	}
 }
