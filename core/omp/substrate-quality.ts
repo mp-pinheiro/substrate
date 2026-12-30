@@ -100,6 +100,7 @@ async function advertisedBashPolicy(cwd: string, engine: string): Promise<boolea
 			return result.stdout.split(/\r?\n/).includes("hook.bash-policy");
 		});
 		bashCapabilities.set(engine, supported);
+		supported.catch(() => bashCapabilities.delete(engine));
 	}
 	return supported;
 }
