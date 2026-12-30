@@ -62,6 +62,7 @@ trap 'kill %1 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 100); do [ ! -s "$T/port" ] || break; sleep 0.1; done
 [ -s "$T/port" ] || fail "the release server did not start"
 SUBSTRATE_RELEASE_BASE_URL="http://127.0.0.1:$(<"$T/port")/download"
+bare_path=$PATH
 export SUBSTRATE_RELEASE_BASE_URL PATH="$T/bin:$PATH"
 
 vendored() { jq -r '"\(.source) \(.version)"' .substrate/vendor.json; }
@@ -75,7 +76,7 @@ git add -A && git commit -q -m 'feat: add hello'
 substrate bootstrap --profile shell --repo-only --checkpoint --accept-baseline > "$T/out" 2>&1 \
     || fail "installing $old: $(tail -20 "$T/out")"
 [ "$(vendored)" = "release $old" ] || fail "the consumer vendors $(vendored), expected release $old"
-git clone -q "$T/repo" "$T/clone-user"
+cp -a "$T/repo" "$T/clone-user" || fail "copying the consumer with its hooks"
 printf 'notes in progress\n' > notes.txt
 printf 'printf "bye\\n"\n' >> src/hello.sh
 before=$(git rev-parse HEAD)
@@ -107,11 +108,13 @@ git -C "$kit" add -A && git -C "$kit" commit -q -m 'chore: publish the kit'
 git clone -q --bare "$kit" "$T/kit.git"
 git -C "$kit" remote add origin "$T/kit.git" && git -C "$kit" fetch -q origin
 "$kit/core/build-engine.sh" "$new" "$kit/build/substrate-engine" || fail "building the clone's engine"
-cd "$T/clone-user" || fail "second consumer"
+cd "$T/clone-user/src" || fail "second consumer"
 git config user.name substrate
 git config user.email substrate@localhost
-PATH="$kit/bin:$kit/build:$PATH" substrate upgrade --repo-only > "$T/out" 2>&1 \
+SUBSTRATE_ENGINE_CACHE=.cache PATH="$kit/bin:$kit/build:$bare_path" substrate upgrade --repo-only > "$T/out" 2>&1 \
     || fail "upgrade with a command built from a clone: $(tail -20 "$T/out")"
+cd .. || fail "second consumer root"
+[ "$(git status --porcelain)" = "?? src/.cache/" ] || fail "a relative engine cache left more than one folder: $(git status --porcelain)"
 [ "$(vendored)" = "release $new" ] || fail "a command built from a clone moved a release consumer to $(vendored)"
 substrate gate > "$T/out" 2>&1 || fail "the published engine rejects that consumer: $(tail -20 "$T/out")"
 printf 'upgrade-test: %s to %s replaced the command, moved the consumer in one commit, kept its pending work and kept a release consumer on the release from a clone\n' "$old" "$new"

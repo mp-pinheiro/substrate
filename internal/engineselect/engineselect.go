@@ -28,6 +28,7 @@ import (
 
 const (
 	GuardEnv       = "SUBSTRATE_ENGINE_SELECTED"
+	cacheEnv       = "SUBSTRATE_ENGINE_CACHE"
 	ExitNoEngine   = 12
 	defaultBaseURL = "https://github.com/mp-pinheiro/substrate/releases/download"
 	engineName     = "substrate-engine"
@@ -175,11 +176,25 @@ func VersionOf(bin string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+func AnchorCacheDir() error {
+	if strings.TrimSpace(os.Getenv(cacheEnv)) == "" {
+		return nil
+	}
+	dir, err := CacheDir()
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv(cacheEnv, dir); err != nil {
+		return fmt.Errorf("resolve %s: %w", cacheEnv, err)
+	}
+	return nil
+}
+
 func CacheDir() (string, error) {
-	if dir := strings.TrimSpace(os.Getenv("SUBSTRATE_ENGINE_CACHE")); dir != "" {
+	if dir := strings.TrimSpace(os.Getenv(cacheEnv)); dir != "" {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
-			return "", fmt.Errorf("resolve SUBSTRATE_ENGINE_CACHE: %w", err)
+			return "", fmt.Errorf("resolve %s: %w", cacheEnv, err)
 		}
 		return abs, nil
 	}

@@ -59,6 +59,9 @@ func run(ctx context.Context, args []string, command installation) int {
 		logx.Err().Line("%v", err)
 		return exitRefused
 	}
+	if err := engineselect.AnchorCacheDir(); err != nil {
+		return refuse(err)
+	}
 	p, err := newPlan(opts.version, command)
 	if err != nil {
 		return refuse(err)

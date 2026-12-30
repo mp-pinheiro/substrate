@@ -39,18 +39,19 @@ func read(t *testing.T, path string) string {
 
 func command(version string) string {
 	return "#!/bin/sh\nif [ \"$1\" = version ]; then echo " + version + "+release; exit; fi\n" +
-		"printf '%s|' \"$PWD\" \"${SUBSTRATE_KIT_ROOT-unset}\" \"$@\" > \"$CALLS\"\nexit \"${SYNC_EXIT:-0}\"\n"
+		"printf '%s|' \"$PWD\" \"${SUBSTRATE_KIT_ROOT-unset}\" \"$SUBSTRATE_ENGINE_CACHE\" \"$@\" > \"$CALLS\"\nexit \"${SYNC_EXIT:-0}\"\n"
 }
 
 type world struct {
 	exe   string
 	repo  string
 	calls string
+	cache string
 }
 
 func newWorld(t *testing.T, kit string) world {
 	t.Helper()
-	w := world{exe: filepath.Join(t.TempDir(), "substrate"), repo: t.TempDir(), calls: filepath.Join(t.TempDir(), "calls")}
+	w := world{exe: filepath.Join(t.TempDir(), "substrate"), repo: t.TempDir(), calls: filepath.Join(t.TempDir(), "calls"), cache: t.TempDir()}
 	write(t, w.exe, command("1.0.0"), 0o755)
 	if out, err := exec.Command("git", "init", "-q", w.repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
@@ -61,7 +62,7 @@ func newWorld(t *testing.T, kit string) world {
 	write(t, filepath.Join(w.repo, "src", "keep"), "", 0o644)
 	t.Setenv("CALLS", w.calls)
 	t.Setenv("SUBSTRATE_KIT_ROOT", "/stale/kit")
-	t.Setenv("SUBSTRATE_ENGINE_CACHE", t.TempDir())
+	t.Setenv("SUBSTRATE_ENGINE_CACHE", w.cache)
 	previous, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +146,7 @@ func TestUpgradeReplacesTheCommandAndSyncsTheRepository(t *testing.T) {
 	if info, err := os.Stat(w.exe); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("the command's mode changed: %v, %v", info.Mode(), err)
 	}
-	want := w.repo + "|unset|bootstrap|--checkpoint|--message|chore(substrate): kit 1.1.0|--repo-only|"
+	want := w.repo + "|unset|" + w.cache + "|bootstrap|--checkpoint|--message|chore(substrate): kit 1.1.0|--repo-only|"
 	if got := w.synced(t); got != want {
 		t.Fatalf("sync ran as %q, want %q", got, want)
 	}
@@ -212,13 +213,14 @@ func TestUpgradeFromACloneFollowsTheRepositorysSource(t *testing.T) {
 			w := newWorld(t, "1.0.0")
 			publish(t, "1.1.0", false, c.assets...)
 			if c.cache != "" {
+				w.cache = filepath.Join(w.repo, "src", c.cache)
 				t.Setenv("SUBSTRATE_ENGINE_CACHE", c.cache)
 			}
 			write(t, filepath.Join(w.repo, ".substrate", "vendor.json"), `{"source":"`+c.source+`","version":"1.0.0"}`, 0o644)
 			write(t, w.exe, "#!/bin/sh\nprintf clone > \"$CALLS\"\n", 0o755)
 			want := map[string]string{
 				"clone":   "clone",
-				"release": w.repo + "|unset|bootstrap|--checkpoint|--message|chore(substrate): kit 1.1.0|",
+				"release": w.repo + "|unset|" + w.cache + "|bootstrap|--checkpoint|--message|chore(substrate): kit 1.1.0|",
 			}[c.runs]
 			code := run(context.Background(), nil, installation{path: w.exe, version: "1.1.0"})
 			if got := w.synced(t); code != c.code || got != want {
