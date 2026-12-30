@@ -77,12 +77,28 @@ func RunRestructure(ctx context.Context, args []string) int {
 		return ExitPreflight
 	}
 
-	lockPath := filepath.Join(metadataDir, "substrate-restructure.lock")
-	if err := LockRepo(repoRoot, lockPath); err != nil {
+	stop := watchInterruption(ctx, repoRoot)
+	return stop.finish(runRestructure(ctx, stop, repo, metadataDir, targetChange, allowedChanges, opts))
+}
+
+func inspectDeadRestructure(ctx context.Context, dead deadLock) (string, []string) {
+	before, started := dead.note(lockBaseNote)
+	if !started {
+		return nothingChanged, nil
+	}
+	if now := jjOpID(ctx, &vcs.Repo{Root: dead.root, Kind: vcs.KindJJ}, "--ignore-working-copy"); now != before {
+		return "", []string{fmt.Sprintf("it started from jj operation %.12s and the repository is now at operation %.12s", before, now)}
+	}
+	return nothingChanged, nil
+}
+
+func runRestructure(ctx context.Context, stop interruption, repo *vcs.Repo, metadataDir, targetChange string, allowedChanges []string, opts restructureOpts) int {
+	lock, err := lockRepo(stop, repo.Root, filepath.Join(metadataDir, "substrate-restructure.lock"), inspectDeadRestructure)
+	if err != nil {
 		logx.Err().Line("restructure blocked: %v", err)
 		return ExitPreflight
 	}
-	defer Unlock(lockPath)
+	defer lock.release()
 
 	pendingBefore := sortedDiffNames(ctx, repo)
 	tipBefore := jjTip(ctx, repo)
@@ -91,8 +107,12 @@ func RunRestructure(ctx context.Context, args []string) int {
 		logx.Err().Line("restructure blocked: cannot capture the current operation state")
 		return ExitPreflight
 	}
+	if err := lock.note(lockBaseNote, []byte(opBefore)); err != nil {
+		logx.Err().Line("restructure blocked: %v", err)
+		return ExitPreflight
+	}
 
-	if err := executeRestructure(ctx, repo, repoRoot, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore, opBefore); err != nil {
+	if err := executeRestructure(ctx, repo, repo.Root, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore, opBefore); err != nil {
 		logx.Err().Line("restructure failed: %v; repository restored to operation %s", err, opBefore[:12])
 		return 1
 	}
@@ -367,8 +387,8 @@ func jjParentTip(ctx context.Context, repo *vcs.Repo) string {
 	return strings.TrimSpace(string(res.Stdout))
 }
 
-func jjOpID(ctx context.Context, repo *vcs.Repo) string {
-	res, err := xshell.RunIn(ctx, repo.Root, "jj", "op", "log", "-n", "1", "--no-graph", "-T", "id.short(64)")
+func jjOpID(ctx context.Context, repo *vcs.Repo, flags ...string) string {
+	res, err := xshell.RunIn(ctx, repo.Root, "jj", append(flags, "op", "log", "-n", "1", "--no-graph", "-T", "id.short(64)")...)
 	if err != nil || res.Code != 0 {
 		return ""
 	}

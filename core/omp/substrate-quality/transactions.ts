@@ -8,6 +8,8 @@ import type { ApprovalContext } from "./policy";
 import { engineBaseCmd, kitV1, ledgerSession, observeToolPhase, stopInFlight, withRootLock } from "./runtime";
 import type { SessionContext } from "./runtime";
 
+const STOP_GRACE_MS = 10_000;
+
 type CheckpointReceipt = {
 	commit: string;
 	vcs: string;
@@ -96,6 +98,18 @@ function protocolInvalid(output: string): RecoveryReport {
 		summary: "checkpoint returned no valid recovery envelope",
 		details: [output.trim() || "the checkpoint produced no output"],
 		next: "preserve pending work and hand this raw output to the user; do not retry automatically",
+	};
+}
+
+function checkpointKilled(output: string): RecoveryReport {
+	return {
+		status: "incomplete",
+		code: "checkpoint.interrupted",
+		owner: "user",
+		retry: "terminal",
+		summary: `checkpoint was interrupted and killed because it did not stop within ${STOP_GRACE_MS / 1000} seconds`,
+		details: [output.trim() || "the checkpoint produced no output"],
+		next: "rerun checkpoint; it clears the lock left behind or names what the killed one changed",
 	};
 }
 
@@ -451,7 +465,7 @@ async function spawnTransactionScript(
 				progress(recent.join("\n"));
 			}
 		: undefined;
-	const result = await runCommand(root, command, { onLine, signal: io.signal, env });
+	const result = await runCommand(root, command, { onLine, signal: io.signal, graceMs: STOP_GRACE_MS, env });
 	const stdout = result.stdout.trim();
 	const stderr = result.stderr.trim();
 	const summary = [stdout, stderr].filter(Boolean).join("\n").split("\n").slice(-tail).join("\n");
@@ -479,7 +493,8 @@ async function runCheckpointTransaction(
 	const result = await spawnTransactionScript(root, command, 40, io);
 	const report = checkpointReport(result.stdout + "\n" + result.summary);
 	if (result.exitCode !== 0) {
-		const terminal = report ?? protocolInvalid(result.stdout + "\n" + result.summary);
+		const failure = io.signal?.aborted ? checkpointKilled : protocolInvalid;
+		const terminal = report ?? failure(result.stdout + "\n" + result.summary);
 		return { receipt: null, report: terminal, ok: false, summary: renderRecovery(terminal) };
 	}
 	const receipt = checkpointReceipt(result.stdout);

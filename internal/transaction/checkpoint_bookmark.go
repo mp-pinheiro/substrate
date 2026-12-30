@@ -27,6 +27,7 @@ func finalizeCheckpointBookmark(opts *checkpointOpts, publicationBookmark, commi
 			Details: []string{fmt.Sprintf("commit: %s", commit), err.Error()}, Next: next,
 		}, 1)
 	}
+	_ = opts.lock.note(lockCommitNote, []byte(commit))
 	opts.publicationWarning = warning
 	if warning != "" {
 		logx.Err().Warnf("%s", warning)

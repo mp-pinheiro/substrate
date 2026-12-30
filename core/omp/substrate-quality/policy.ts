@@ -534,7 +534,13 @@ async function readStream(
 async function runCommand(
 	root: string,
 	command: string[],
-	options: { stdin?: string; onLine?: (line: string) => void; signal?: AbortSignal; env?: Record<string, string> } = {},
+	options: {
+		stdin?: string;
+		onLine?: (line: string) => void;
+		signal?: AbortSignal;
+		graceMs?: number;
+		env?: Record<string, string>;
+	} = {},
 ): Promise<CommandResult> {
 	const proc = Bun.spawn(command, {
 		cwd: root,
@@ -554,7 +560,15 @@ async function runCommand(
 			proc.kill();
 		}
 	};
-	options.signal?.addEventListener("abort", killTree, { once: true });
+	const onAbort = () => {
+		if (!options.graceMs) return killTree();
+		const deadline = setTimeout(killTree, options.graceMs);
+		void proc.exited.then(() => {
+			clearTimeout(deadline);
+			killTree();
+		});
+	};
+	options.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		// draining one pipe to completion first deadlocks a child that fills the other
 		const [stdout, stderr] = await Promise.all([
@@ -568,7 +582,7 @@ async function runCommand(
 		await proc.exited;
 		throw failure;
 	} finally {
-		options.signal?.removeEventListener("abort", killTree);
+		options.signal?.removeEventListener("abort", onAbort);
 	}
 }
 

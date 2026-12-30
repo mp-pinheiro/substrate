@@ -9,12 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -37,10 +34,7 @@ type checkpointIndexUndo struct {
 
 type checkpointIndexLock struct {
 	index, staged string
-	mu            sync.Mutex
 	file          *os.File
-	signals       chan os.Signal
-	watcherDone   chan struct{}
 }
 
 func copyCheckpointIndex(src string, dst *os.File) (bool, error) {
@@ -89,15 +83,6 @@ func lockCheckpointIndex(ctx context.Context, root, index string) (*checkpointIn
 }
 
 func (l *checkpointIndexLock) open() (*os.File, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	candidates := [...]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
-	if active := slices.DeleteFunc(candidates[:], signal.Ignored); len(active) > 0 {
-		l.signals = make(chan os.Signal, 1)
-		l.watcherDone = make(chan struct{})
-		signal.Notify(l.signals, active...)
-		go l.watchSignals()
-	}
 	held, err := os.OpenFile(l.index+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("create the Git index lock: %w", err)
@@ -115,19 +100,6 @@ func (l *checkpointIndexLock) open() (*os.File, error) {
 	return f, nil
 }
 
-func (l *checkpointIndexLock) watchSignals() {
-	defer close(l.watcherDone)
-	sig, ok := <-l.signals
-	if !ok {
-		return
-	}
-	l.mu.Lock()
-	l.release()
-	signal.Stop(l.signals)
-	l.mu.Unlock()
-	terminateCheckpointBySignal(sig.(syscall.Signal))
-}
-
 func (l *checkpointIndexLock) ownsLock() bool {
 	if l.file == nil {
 		return false
@@ -140,7 +112,7 @@ func (l *checkpointIndexLock) ownsLock() bool {
 	return err == nil && os.SameFile(held, current)
 }
 
-func (l *checkpointIndexLock) release() {
+func (l *checkpointIndexLock) close() {
 	if l.file == nil {
 		return
 	}
@@ -154,22 +126,7 @@ func (l *checkpointIndexLock) release() {
 	l.file = nil
 }
 
-func (l *checkpointIndexLock) close() {
-	l.mu.Lock()
-	l.release()
-	if l.signals == nil {
-		l.mu.Unlock()
-		return
-	}
-	signal.Stop(l.signals)
-	close(l.signals)
-	l.mu.Unlock()
-	<-l.watcherDone
-}
-
 func (l *checkpointIndexLock) publish() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if !l.ownsLock() {
 		return fmt.Errorf("the checkpoint no longer owns the Git index lock")
 	}

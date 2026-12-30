@@ -8,7 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
+
+const stopDelay = 2 * time.Second
 
 type Result struct {
 	Stdout []byte
@@ -25,6 +29,12 @@ type runOpts struct {
 
 func run(ctx context.Context, name string, args []string, opts runOpts) (Result, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			return fmt.Errorf("stop %s: %w", name, err)
+		}
+		return nil
+	}
 	cmd.Dir = opts.dir
 	if opts.stdin != nil {
 		cmd.Stdin = bytes.NewReader(opts.stdin)
@@ -44,7 +54,21 @@ func run(ctx context.Context, name string, args []string, opts runOpts) (Result,
 	cmd.Stderr = &stderr
 
 	result := Result{Code: -1}
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		finished := make(chan error, 1)
+		go func() { finished <- cmd.Wait() }()
+		select {
+		case err = <-finished:
+		case <-ctx.Done():
+			select {
+			case err = <-finished:
+			case <-time.After(stopDelay):
+				_ = cmd.Process.Kill()
+				return result, fmt.Errorf("xshell: run %s: %w", name, ctx.Err())
+			}
+		}
+	}
 	result.Stdout = stdout.Bytes()
 	result.Stderr = stderr.Bytes()
 

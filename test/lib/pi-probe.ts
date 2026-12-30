@@ -16,7 +16,7 @@ type ProbeTool = {
 	execute(
 		toolCallId: string,
 		params: Record<string, unknown>,
-		signal: undefined,
+		signal: AbortSignal | undefined,
 		onUpdate: ProbeUpdate | undefined,
 		ctx: ProbeContext,
 	): Promise<Record<string, unknown>>;

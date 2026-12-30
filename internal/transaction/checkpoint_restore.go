@@ -9,10 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/logx"
 	"github.com/mp-pinheiro/substrate/internal/recovery"
+	"github.com/mp-pinheiro/substrate/internal/vcs"
+	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 type checkpointFile struct {
@@ -60,6 +63,50 @@ func snapshotCheckpoint(baseline string) (*checkpointSnapshot, error) {
 		return nil, fmt.Errorf("checkpoint baseline %s is missing", baseline)
 	}
 	return &checkpointSnapshot{baseline: ledger}, nil
+}
+
+func inspectDeadCheckpoint(ctx context.Context, dead deadLock) (string, []string) {
+	if commit, made := dead.note(lockCommitNote); made {
+		return fmt.Sprintf("it had committed %s but did not finish verifying it", commit), nil
+	}
+	original, saved := dead.note(lockBaselineNote)
+	if !saved {
+		return nothingChanged, nil
+	}
+	var leftovers []string
+	if base, committing := dead.note(lockBaseNote); committing {
+		revision, staged, err := checkoutState(ctx, dead.root)
+		if err != nil {
+			return "", []string{fmt.Sprintf("it was committing on top of %s and the checkout cannot be read: %v", base, err)}
+		}
+		if revision != base {
+			return "", []string{fmt.Sprintf("it was committing on top of %s and the checkout is now at %s", base, revision)}
+		}
+		if len(staged) > 0 {
+			leftovers = append(leftovers, "these paths are staged: "+checkpointIndexPaths(staged))
+		}
+	}
+	baseline := filepath.Join(dead.root, "substrate-baseline.json")
+	if current, err := os.ReadFile(baseline); err != nil || string(current) != original {
+		leftovers = append(leftovers, fmt.Sprintf("%s differs from the copy it saved in %s", baseline, filepath.Join(dead.path, lockBaselineNote)))
+	}
+	return nothingChanged, leftovers
+}
+
+func checkoutState(ctx context.Context, root string) (string, []string, error) {
+	repo, err := DetectRepo(root)
+	if err != nil {
+		return "", nil, err
+	}
+	revision, err := checkpointRevision(ctx, repo)
+	if err != nil || repo.Kind == vcs.KindJJ {
+		return revision, nil, err
+	}
+	res, err := xshell.RunInC(ctx, root, "git", "diff", "--cached", "--name-only", "-z")
+	if err := xshell.Check(res, err); err != nil {
+		return "", nil, fmt.Errorf("list the staged paths: %w", err)
+	}
+	return revision, strings.FieldsFunc(string(res.Stdout), func(r rune) bool { return r == 0 }), nil
 }
 
 func (s *checkpointSnapshot) keep() {
@@ -176,6 +223,8 @@ func emitCommitFailure(ctx context.Context, opts checkpointOpts, err error, path
 			if authorErr.rollback == nil {
 				authorErr.rollback = opts.before.restore(ctx, nil)
 			}
+		} else if opts.stop.stopped(err) {
+			return emitInterrupted(ctx, opts)
 		} else if rollbackErr := opts.before.restore(ctx, nil); rollbackErr != nil {
 			return emitCheckpointFailure(opts, recovery.Report{
 				Status: "incomplete", Code: "checkpoint.rollback", Owner: "user", Retry: "terminal",

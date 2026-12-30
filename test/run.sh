@@ -30,7 +30,7 @@ SUITES=(
     slop-gate-base-test slop-gate-hooks-test
     upgrade-preview-test upgrade-test verifier-policy-test
     release-notes-test release-wait-gate-test restructure-test toolchain-parity-test transaction-ab-test vcs-hooks-test vendor-drift-test
-    advisory-reports-test author-policy-test blocked-outcome-test checkpoint-scope-test dependency-lock-test
+    advisory-reports-test author-policy-test blocked-outcome-test checkpoint-interrupt-test checkpoint-scope-test dependency-lock-test
     docs-extras-test docs-scan-test governance-asks-test owned-claim-test user-harness-test
     vendor-source-test
     workspace-test default-branch-test

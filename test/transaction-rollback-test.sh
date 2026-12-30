@@ -310,10 +310,12 @@ interrupted_git_checkpoint() (
 if [ "${1:-}" = --literal-pathspecs ] && [ "${2:-}" = add ]; then
     export CHECKPOINT_BLOCK_CLEAN_FILTER=1
     if [ "$CHECKPOINT_TRACK_GIT_ADD" = 1 ]; then
-        "$CHECKPOINT_REAL_GIT" "$@"
-        result=$?
-        printf '%s\n' "$result" > "$CHECKPOINT_STAGE_DONE"
-        exit "$result"
+        {
+            "$CHECKPOINT_REAL_GIT" "$@"
+            printf '%s\n' "$?" > "$CHECKPOINT_STAGE_DONE"
+        } &
+        wait "$!"
+        exit
     fi
 fi
 exec "$CHECKPOINT_REAL_GIT" "$@"
@@ -361,6 +363,7 @@ SH
     timer_pid=
     [ "$rc" -eq "$expected" ] || fail "checkpoint exited $rc after SIG$sig, expected $expected: $(<"$output")"
     [ ! -e "$index.lock" ] || fail "checkpoint left the Git index locked after SIG$sig"
+    [ ! -e .git/substrate-checkpoint.lock ] || fail "checkpoint left its own lock after SIG$sig"
     if [ "$track_add" = 1 ]; then
         timeout 10 bash -c 'printf "resume\n" > "$CHECKPOINT_STAGE_RESUME"; IFS= read -r result < "$CHECKPOINT_STAGE_DONE"' ||
             fail "Git did not leave the clean filter after SIG$sig"

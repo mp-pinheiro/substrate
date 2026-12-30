@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-func terminateCheckpointBySignal(sig syscall.Signal) {
+func terminateBySignal(sig syscall.Signal) {
 	runtime.LockOSThread()
 	const linuxSignalSetSize = 8
 	const linuxSignalUnblock = 1

@@ -44,8 +44,14 @@ func handleCheckpointAuthorFailure(opts checkpointOpts, err error, restore func(
 }
 
 func commitWithAuthorPolicy(ctx context.Context, repo *vcs.Repo, opts checkpointOpts, base string, paths []string) (string, string, error) {
+	if opts.stop.Err() != nil {
+		return "", "", fmt.Errorf("checkpoint interrupted: %w", context.Cause(opts.stop))
+	}
+	if err := opts.lock.note(lockBaseNote, []byte(base)); err != nil {
+		return "", "", err
+	}
 	if opts.authorPolicy == nil {
-		return commitPathsFn(ctx, repo, opts.message, paths, opts.before)
+		return commitPathsFn(ctx, repo, opts, base, paths)
 	}
 	var restore func(context.Context, string) error
 	if repo.Kind == vcs.KindJJ {
@@ -84,7 +90,7 @@ func commitWithAuthorPolicy(ctx context.Context, repo *vcs.Repo, opts checkpoint
 			})
 		}
 	}
-	commit, out, err := commitPathsFn(ctx, repo, opts.message, paths, opts.before)
+	commit, out, err := commitPathsFn(ctx, repo, opts, base, paths)
 	if err != nil {
 		return commit, out, err
 	}
