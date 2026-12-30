@@ -41,6 +41,10 @@ jq '.checks.config["76-golangci.sh"].timeout = "12m"' "$repo/substrate.json" > "
     && mv "$repo/substrate.json.tmp" "$repo/substrate.json"
 run_check 76-golangci.sh || fail "golangci-lint failed with a configured timeout"
 grep -q -- "--timeout 12m " "$T/golangci.log" || fail "golangci-lint ignored the configured timeout"
+jq '.checks.config["76-golangci.sh"].timeout = "1m30s"' "$repo/substrate.json" > "$repo/substrate.json.tmp" \
+    && mv "$repo/substrate.json.tmp" "$repo/substrate.json"
+run_check 76-golangci.sh || fail "golangci-lint failed with a compound timeout"
+grep -q -- "--timeout 1m30s " "$T/golangci.log" || fail "golangci-lint ignored a compound timeout"
 for bad in '0m' '10' '5 m' '1d' '$(true)'; do
     jq --arg t "$bad" '.checks.config["76-golangci.sh"].timeout = $t' "$repo/substrate.json" > "$repo/substrate.json.tmp" \
         && mv "$repo/substrate.json.tmp" "$repo/substrate.json"

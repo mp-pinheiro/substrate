@@ -19,8 +19,8 @@ timeout=3m
 if [ -n "$config_json" ]; then
     timeout=$(jq -r '.timeout // "3m"' <<< "$config_json")
 fi
-[[ "$timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]] \
-    || die_infra "76-golangci.sh timeout must be a positive duration in s, m or h such as 10m: $timeout"
+[[ "$timeout" =~ ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$ && "$timeout" =~ [1-9] ]] \
+    || die_infra "76-golangci.sh timeout must be a positive duration such as 10m or 1m30s: $timeout"
 
 out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --timeout "$timeout" --config "$REPO_ROOT/.golangci.yml" 2>&1)
 rc=$?
