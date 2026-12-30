@@ -104,7 +104,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash test/transaction-rollback-test.sh
       - name: Verify repository upgrade rules
-        run: bash test/run.sh --only marker-scope-test,verifier-policy-test,upgrade-preview-test,advisory-reports-test,author-policy-test,blocked-outcome-test,checkpoint-scope-test,dependency-lock-test,docs-extras-test,docs-scan-test,governance-asks-test,owned-claim-test,vendor-drift-test
+        run: bash test/run.sh --only marker-scope-test,verifier-policy-test,upgrade-preview-test,advisory-reports-test,author-policy-test,blocked-outcome-test,checkpoint-interrupt-test,checkpoint-scope-test,dependency-lock-test,docs-extras-test,docs-scan-test,governance-asks-test,owned-claim-test,vendor-drift-test
       - name: Maintenance A/B diff
         if: ${{ !cancelled() }}
         run: bash test/maintenance-ab-test.sh
