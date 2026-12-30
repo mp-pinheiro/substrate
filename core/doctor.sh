@@ -258,5 +258,12 @@ cmd_doctor() {
         fi
     done
     info "kit root $KIT_ROOT"
-    info "kit $(cat "$KIT_ROOT/VERSION"), vendored $(cat .substrate/VERSION 2>/dev/null || echo none)"
+    local kit_v vendored_v
+    kit_v=$(cat "$KIT_ROOT/VERSION")
+    vendored_v=$(cat .substrate/VERSION 2>/dev/null || echo none)
+    if [ "$kit_v" = "$vendored_v" ]; then
+        info "kit $kit_v, vendored $vendored_v"
+    else
+        warn "kit $kit_v, vendored $vendored_v; run: substrate upgrade"
+    fi
 }

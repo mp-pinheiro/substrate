@@ -9,6 +9,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/advisory"
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
 	"github.com/mp-pinheiro/substrate/internal/baselinemerge"
+	"github.com/mp-pinheiro/substrate/internal/completion"
 	"github.com/mp-pinheiro/substrate/internal/debt"
 	"github.com/mp-pinheiro/substrate/internal/enginepin"
 	"github.com/mp-pinheiro/substrate/internal/engineselect"
@@ -17,6 +18,7 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/maintenance"
 	"github.com/mp-pinheiro/substrate/internal/receipt"
 	"github.com/mp-pinheiro/substrate/internal/transaction"
+	"github.com/mp-pinheiro/substrate/internal/upgrade"
 	"github.com/mp-pinheiro/substrate/internal/workspace"
 )
 
@@ -44,6 +46,12 @@ func Run(args []string, version string) int {
 			return 2
 		}
 		return 0
+	case "upgrade":
+		return upgrade.Run(context.Background(), args[1:], version)
+	case "completion":
+		return completion.Script(args[1:])
+	case "__complete":
+		return completion.Complete(args[1:])
 	case "receipt":
 		return receipt.Dispatch(context.Background(), args[1:])
 	case "gitleaks-deep-key":

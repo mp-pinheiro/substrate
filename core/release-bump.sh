@@ -78,11 +78,7 @@ if [ "${#adopt[@]}" -gt 0 ] && [ -f "$root/substrate-baseline.json" ]; then
     cp "$root/substrate-baseline.json" "$work/baseline.old"
 fi
 printf '%s\n' "$next" > "$work/VERSION"
-(
-    cd "$root"
-    GOTOOLCHAIN=go1.27.1 CGO_ENABLED=1 go build -trimpath -buildvcs=false \
-        -ldflags "-X main.version=$next" -o "$work/substrate-engine" ./cmd/substrate-engine
-)
+"$root/core/build-engine.sh" "$next" "$work/substrate-engine"
 "$work/substrate-engine" pin emit > "$work/engine.json"
 mv "$work/VERSION" "$root/VERSION"
 mv "$work/engine.json" "$root/engine.json"

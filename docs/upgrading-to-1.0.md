@@ -1,6 +1,6 @@
 # Upgrading to Substrate 1.x
 
-This page covers previewing and applying a 1.x kit in a consumer repository and returning to the previous release. Installing a new CLI or user-level runtime alone does not change the repository's rules. Check `.substrate/vendor.json` for the active kit.
+This page covers previewing and applying a 1.x kit in a consumer repository and returning to the previous release. Installing a new CLI or user-level runtime alone does not change the repository's rules. `substrate upgrade` installs the new CLI and leaves a 0.x repository on its kit, so the steps below still apply. Check `.substrate/vendor.json` for the active kit.
 
 ## Preview the upgrade
 

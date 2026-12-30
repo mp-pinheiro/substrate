@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -57,7 +58,7 @@ func Maybe(args []string, running string) (int, bool) {
 		return 0, false
 	}
 	switch args[0] {
-	case "version", "pin", "capabilities", "maintenance", "advisory":
+	case "version", "pin", "capabilities", "maintenance", "advisory", "upgrade", "completion", "__complete":
 		return 0, false
 	}
 	comments := args[0] == "comments"
@@ -185,6 +186,41 @@ func CacheDir() (string, error) {
 	return filepath.Join(base, "substrate", "engines"), nil
 }
 
+func releaseBase() string {
+	if base := strings.TrimRight(os.Getenv("SUBSTRATE_RELEASE_BASE_URL"), "/"); base != "" {
+		return base
+	}
+	return defaultBaseURL
+}
+
+func Latest() (string, error) {
+	url := strings.TrimSuffix(releaseBase(), "/download") + "/latest"
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Head(url)
+	if err != nil {
+		return "", fmt.Errorf("look up the latest release: %w", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		return "", fmt.Errorf("look up the latest release: %w", err)
+	}
+	location, err := resp.Location()
+	if err != nil {
+		return "", fmt.Errorf("look up the latest release: %s answered HTTP %d without naming one", url, resp.StatusCode)
+	}
+	version := strings.TrimPrefix(path.Base(location.Path), "v")
+	if !kitver.Valid(version) {
+		return "", fmt.Errorf("look up the latest release: %s points to %s, which names no version", url, location)
+	}
+	return version, nil
+}
+
+func Install(version string) (string, error) {
+	return install(vendorIdentity{Source: "release", Version: version})
+}
+
 func install(vendor vendorIdentity) (string, error) {
 	cache, err := CacheDir()
 	if err != nil {
@@ -202,12 +238,8 @@ func install(vendor vendorIdentity) (string, error) {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return "", fmt.Errorf("no published engine for %s/%s; run go install github.com/mp-pinheiro/substrate/cmd/substrate@v%s and put it on PATH as %s", runtime.GOOS, runtime.GOARCH, vendor.Version, engineName)
 	}
-	base := strings.TrimRight(os.Getenv("SUBSTRATE_RELEASE_BASE_URL"), "/")
-	if base == "" {
-		base = defaultBaseURL
-	}
 	asset := fmt.Sprintf("substrate_%s_linux_%s.tar.gz", vendor.Version, runtime.GOARCH)
-	release := base + "/v" + vendor.Version
+	release := releaseBase() + "/v" + vendor.Version
 	fmt.Fprintf(os.Stderr, "substrate-engine: installing published engine %s into %s\n", vendor.Version, dir)
 
 	sums, err := fetch(release + "/SHA256SUMS")

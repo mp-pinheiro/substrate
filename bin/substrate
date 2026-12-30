@@ -27,6 +27,7 @@ usage: substrate <command> [args]
   version                                   print the engine/kit version and channel
   verify                                    active OMP runtime + bounded local gate
   update [--apply] [--force] [--from-worktree]  inspect or re-vendor the engine only
+  upgrade [<version>] [--check] [--repo-only]  install the latest release and move this repository to its kit
   engine pin [--bin PATH]                    RELEASE ACTION: pin .substrate/engine.json to a built binary (not for dev rebuilds)
   maintenance flags: --checkpoint [--message <message>] [--accept-baseline] [--repo-only] [--json]
                      [--accept-regression=<metric>[,<metric>] --reason <text>]  move a ratcheted metric that a core change moved
@@ -36,6 +37,7 @@ usage: substrate <command> [args]
   audit [plan.md ...]                       execute plan acceptance oracles
   report [--write|--refresh]                advisory maintenance queue (always exits 0)
   comments [--summary] [path...]            list comment and prose findings
+  completion bash|zsh|fish                  print a shell completion script
 EOF
     exit 2
 }
@@ -477,6 +479,7 @@ case "${1:-}" in
     doctor)   shift; cmd_doctor "$@" ;;
     verify)   shift; cmd_verify "$@" ;;
     update)   shift; cmd_update "$@" ;;
+    upgrade|completion|__complete) export SUBSTRATE_KIT_ROOT="$KIT_ROOT"; exec "$(engine_bin)" "$@" ;;
     engine)   shift; cmd_engine "$@" ;;
     selftest) shift; [ -x .substrate/selftest.sh ] || die "no .substrate here — run: substrate init"; exec .substrate/selftest.sh "$@" ;;
     audit)    shift; [ -x .substrate/audit.sh ] || die "no .substrate here — run: substrate init"; exec .substrate/audit.sh "$@" ;;

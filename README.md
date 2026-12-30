@@ -17,6 +17,11 @@ Substrate installs quality checks in Git and Jujutsu repositories on Linux. Deve
 
 3. For a module install, let the first invocation unpack its embedded kit. It adds a `substrate-engine` symlink beside the binary when it does not find an engine on `PATH`. A kit clone is not required. If the cache is on a mount that disallows execution, point `SUBSTRATE_KIT_CACHE` to a directory where execution is allowed.
 
+4. Turn on tab completion for commands, flags, profiles, metrics, workspaces and paths. The scripts ask the installed command for candidates, so they stay correct after an upgrade.
+   - For bash, add `source <(substrate completion bash)` to `~/.bashrc`.
+   - For zsh, add `source <(substrate completion zsh)` to `~/.zshrc` after `compinit`, or save the output as `_substrate` in a directory on your `fpath`.
+   - For fish, run `substrate completion fish > ~/.config/fish/completions/substrate.fish`.
+
 Nightly tags and archives can be pruned under `RELEASE_KEEP_DAYS` in `core/release-publish.sh`. Save a checksum-verified local archive if you need a particular nightly for rollback.
 
 ## Set up a repository
@@ -57,6 +62,8 @@ Nightly tags and archives can be pruned under `RELEASE_KEEP_DAYS` in `core/relea
 | `substrate doctor` | Diagnoses missing tools and stale or invalid configuration. |
 | `substrate checkpoint --message 'fix: handle empty input' --path path/to/file` | Gates and commits the selected work locally. |
 | `substrate bootstrap --checkpoint` | Synchronizes the repository scaffold and commits the managed changes. |
+| `substrate upgrade` | Installs the latest release of the command and moves the current repository to its kit in one gated local commit. |
+| `substrate upgrade --check` | Changes nothing and exits `1` when the command or the repository's kit is behind the latest release. |
 | `substrate update` | Previews the installed kit's differences from the vendored kit. |
 | `substrate update --apply --checkpoint` | Re-vendors the engine and checks and commits that update. |
 | `substrate report` | Lists maintenance candidates without changing the gate verdict. |

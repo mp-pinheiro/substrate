@@ -17,7 +17,7 @@ SUITES=(
     ab-hooks-test ab-stop-test ast-grep-checks-test baseline-floor-test baseline-merge-test baseline-test battery-path-test bootstrap-test bunx-lock-test
     changed-scan-test
     checkout-receipts-test checkpoint-test claims-table-test claude-checkouts-test comment-colon-test commit-forms-test contract-drift-test doctor-attestation-test
-    comment-debt-test
+    comment-debt-test completion-test
     duplication-report-test engine-rollback-test forge-run-state-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test
     golden-ledger-test
     golden-vectors-test governed-scan-test import-linter-packaging-test init-idempotent-test kit-embed-test maintenance-test
@@ -28,7 +28,7 @@ SUITES=(
     read-note-test
     release-lane-test
     slop-gate-base-test slop-gate-hooks-test
-    upgrade-preview-test verifier-policy-test
+    upgrade-preview-test upgrade-test verifier-policy-test
     release-notes-test release-wait-gate-test restructure-test toolchain-parity-test transaction-ab-test vcs-hooks-test vendor-drift-test
     advisory-reports-test author-policy-test blocked-outcome-test checkpoint-scope-test dependency-lock-test
     docs-extras-test docs-scan-test governance-asks-test owned-claim-test user-harness-test

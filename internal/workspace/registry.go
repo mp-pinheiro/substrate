@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +127,22 @@ func readRecord(path string) (Record, bool, error) {
 		return r, false, fmt.Errorf("invalid workspace record at %s", path)
 	}
 	return r, true, nil
+}
+
+func Names(ctx context.Context, dir string) ([]string, error) {
+	r, err := open(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := records(r.meta)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(recorded))
+	for i, rec := range recorded {
+		names[i] = rec.Name
+	}
+	return names, nil
 }
 
 func records(meta string) ([]Record, error) {

@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,37 @@ func MetadataDir() (string, error) {
 		return absPath(dir)
 	}
 	return "", fmt.Errorf("repository metadata is unavailable")
+}
+
+func (r Receipt) resumable() bool {
+	switch r.Repository.Status {
+	case StatusPrepared, StatusApplying, StatusIncomplete:
+		return true
+	case StatusApplied:
+		return r.Repository.CheckpointRequested
+	}
+	return false
+}
+
+func Pending() bool {
+	dir, err := MetadataDir()
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "substrate", "maintenance-receipt.json"))
+	if err != nil {
+		return false
+	}
+	var last Receipt
+	if json.Unmarshal(data, &last) != nil {
+		return false
+	}
+	for _, phase := range []PhaseSection{last.RepoRuntime, last.UserHarness} {
+		if phase.Status == PhasePending || phase.Status == PhaseFailed {
+			return true
+		}
+	}
+	return last.resumable()
 }
 
 func Revision(ctx context.Context) (string, error) {

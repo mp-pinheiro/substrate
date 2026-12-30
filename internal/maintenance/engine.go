@@ -59,16 +59,7 @@ func RunMaintenance(ctx context.Context, args []string) int {
 	if data, err := os.ReadFile(c.StablePath); err == nil {
 		var receipt Receipt
 		if err := json.Unmarshal(data, &receipt); err == nil {
-			recover := false
-			switch receipt.Repository.Status {
-			case StatusPrepared, StatusApplying, StatusIncomplete:
-				recover = true
-			case StatusApplied:
-				if receipt.Repository.CheckpointRequested {
-					recover = true
-				}
-			}
-			if recover {
+			if receipt.resumable() {
 				ok, err := ResumeIncomplete(ctx, c.StablePath, c)
 				if err == nil && ok {
 					externalRC := 0

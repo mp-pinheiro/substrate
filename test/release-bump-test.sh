@@ -15,7 +15,7 @@ fail() {
 new_repo() {
     local root="$1" version="$2" vcs="${3:-git}"
     mkdir -p "$root/core" "$root/bin" "$root/cmd/substrate-engine" "$root/.substrate" "$root/fake-bin"
-    cp "$KIT_ROOT/core/release-bump.sh" "$root/core/release-bump.sh"
+    cp "$KIT_ROOT/core/release-bump.sh" "$KIT_ROOT/core/build-engine.sh" "$root/core/"
     printf '%s\n' "$version" > "$root/VERSION"
     printf '{"version":"%s","binary_sha256":"old"}\n' "$version" > "$root/engine.json"
     cp "$root/VERSION" "$root/.substrate/VERSION"
