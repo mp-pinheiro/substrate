@@ -104,6 +104,8 @@ if command -v jj > /dev/null 2>&1; then
     doctor_out=$(cd "$V1/jj-work" && v1_run doctor 2>&1)
     grep -q 'jj trunk auto-advance configured (work)' <<< "$doctor_out" && grep -q 'jj local trunk bookmark exists (work)' <<< "$doctor_out" \
         || fail "doctor did not check the 1.x jj default branch: $doctor_out"
+    grep -q 'jj trunk tracks origin (work@origin)' <<< "$doctor_out" || fail "doctor missed the tracked trunk: $doctor_out"
+    grep -q 'jj workflow hooks wired' <<< "$doctor_out" || fail "doctor missed the wired jj hook: $doctor_out"
     jq '.jj.auto_advance_trunk = false' "$V1/jj-work/substrate.json" > "$T/jj-substrate.json" && mv "$T/jj-substrate.json" "$V1/jj-work/substrate.json"
     v1_rebootstrap "$V1/jj-work"
     [ "$(v1_jj config get experimental-advance-branches.enabled-branches)" = '[]' ] \

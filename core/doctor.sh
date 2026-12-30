@@ -193,13 +193,13 @@ cmd_doctor() {
         else
             warn "jj local trunk bookmark missing ($trunk) — create it after the first commit"
         fi
-        remotes=$(jj bookmark list --all-remotes 2>/dev/null) || remotes=""
-        if grep -q "^$trunk@origin:" <<< "$remotes"; then
+        remotes=$(jj bookmark list --tracked "exact:$trunk" -T 'if(self.remote(), self.remote() ++ "\n")' 2>/dev/null) || remotes=""
+        if grep -qx origin <<< "$remotes"; then
             success "jj trunk tracks origin ($trunk@origin)"
         else
             warn "jj trunk tracking is missing ($trunk@origin)"
         fi
-        if grep -q 'enforce-jj.sh' .claude/settings.json 2>/dev/null; then
+        if grep -q 'enforce-jj' .claude/settings.json 2>/dev/null; then
             success "jj workflow hooks wired"
         else
             warn "jj repo but enforce-jj not in .claude/settings.json — rerun init"
