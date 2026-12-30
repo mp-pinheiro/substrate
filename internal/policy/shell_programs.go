@@ -3,6 +3,7 @@ package policy
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -51,19 +52,19 @@ func wordSet(words string) func() map[string]bool {
 }
 
 var (
-	shReadOnly = wordSet(`cat tac head tail wc stat file diff cmp grep egrep fgrep zgrep jq less more bat nl cut tr
+	shReadOnly = wordSet(`cat tac head tail wc stat file diff cmp grep egrep fgrep zgrep jq more nl cut tr
 		column od hexdump strings sha256sum sha1sum sha512sum md5sum cksum b2sum du df test [ [[ true false :
-		pwd tree date env printenv which type hash whoami id uname hostname nproc ps pgrep sleep seq expr fold
-		expand paste join comm rev numfmt shellcheck actionlint yamllint tokei cloc scc delta difft zcat bzcat
+		pwd date env printenv which type hash whoami id uname hostname nproc ps pgrep sleep seq expr fold
+		expand paste join comm rev numfmt shellcheck actionlint yamllint tokei difft zcat bzcat
 		xzcat free uptime locale tty getconf nm objdump readelf ldd wait jobs set shopt unset return exit break
-		continue shift getopts let alias unalias umask ulimit command help compgen mktemp lsof man`)
+		continue shift getopts let alias unalias umask ulimit command help compgen mktemp lsof`)
 	shNameProducers = wordSet("echo printf ls realpath readlink basename dirname")
 	shShells        = wordSet("bash sh zsh dash ksh")
 	shAssignWords   = wordSet("export local declare typeset readonly")
 	shFileOperands  = wordSet(`rm rmdir unlink shred mv chmod chown chgrp touch truncate mkdir mkfifo mknod tee sponge
 		patch ed ex vi vim nvim nano emacs gzip gunzip bzip2 xz zstd unzip`)
 	shDestinations = wordSet("cp install ln rsync scp")
-	shOutputFlags  = wordSet("-o -O -out -output -outfile --output --out --outfile --out-file --output-file --dest --destination")
+	shOutputFlags  = wordSet("-o -O -out -output -outfile --output --out --outfile --out-file --output-file --report-file --dest --destination")
 	shInlineCode   = map[string][]string{
 		"python": {"-c"}, "python3": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "nodejs": {"-e", "--eval", "-p", "--print"},
 		"bun": {"-e", "--eval", "-p", "--print"}, "deno": {"eval"}, "perl": {"-e", "-E"}, "ruby": {"-e"}, "php": {"-r"}, "lua": {"-e"},
@@ -78,6 +79,10 @@ var (
 		config/get config/path workspace/list workspace/root git/remote util`)
 	jjTreeSafe = wordSet(`describe commit git/fetch git/push git/export git/import bookmark/set bookmark/create bookmark/move
 		bookmark/delete bookmark/track bookmark/untrack file/track file/untrack split`)
+	shOutputOperandFlags = map[string]func() map[string]bool{
+		"uniq": wordSet("-f -s -w --skip-fields --skip-chars --check-chars"),
+		"xxd":  wordSet("-c -cols -g -groupsize -l -len -n -name -o -offset -R -s -seek"),
+	}
 	findActions   = wordSet("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls")
 	findNameTests = wordSet("-name -iname -path -ipath -wholename -iwholename -lname -ilname")
 	reSedPrint    = lazyre.MustCompile(`^[0-9,$ ]*[pP=]$`)
@@ -127,6 +132,9 @@ func unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
 					val = &argv[i].val
 					value = val.first()
 				}
+				if name == "env" && envSplitsString(arg) {
+					return envSplitCommand(value, argv[i+1:]), scope
+				}
 				if chdir {
 					dir, dirArg = value, val
 				}
@@ -162,11 +170,41 @@ func unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
 	return argv, scope
 }
 
+func longFlagMatches(arg, flag string) bool {
+	return arg == flag || len(arg) > 2 && strings.HasPrefix(flag, arg)
+}
+
+func envSplitsString(arg string) bool {
+	if strings.HasPrefix(arg, "--") {
+		name, _, _ := strings.Cut(arg, "=")
+		return longFlagMatches(name, "--split-string")
+	}
+	first := strings.IndexAny(arg, "aCSu")
+	return first > 0 && arg[first] == 'S'
+}
+
+func envSplitCommand(script string, rest []shArg) []shArg {
+	var command strings.Builder
+	command.WriteString(script)
+	for _, a := range rest {
+		command.WriteByte(' ')
+		if word := a.val.first(); a.val.static {
+			command.WriteString("'" + strings.ReplaceAll(word, "'", `'\''`) + "'")
+		} else {
+			command.WriteString(word)
+		}
+	}
+	literal := func(value string) shArg {
+		return shArg{val: wordValue{values: []string{value}, text: value, static: true}}
+	}
+	return []shArg{literal("sh"), literal("-c"), literal(command.String())}
+}
+
 func (s wrapperSpec) option(arg string) (value string, separate, chdir bool) {
 	if strings.HasPrefix(arg, "--") {
 		name, value, attached := strings.Cut(arg, "=")
-		chdir = s.dirFlag != 0 && name == "--chdir"
-		return value, !attached && (chdir || containsString(s.longValues, name)), chdir
+		chdir = s.dirFlag != 0 && longFlagMatches(name, "--chdir")
+		return value, !attached && (chdir || slices.ContainsFunc(s.longValues, func(flag string) bool { return longFlagMatches(name, flag) })), chdir
 	}
 	for i := 1; i < len(arg); i++ {
 		chdir = arg[i] == s.dirFlag
@@ -219,7 +257,7 @@ func hasShortFlag(args []string, letter byte) bool {
 func hasLongFlag(args []string, names ...string) bool {
 	for _, a := range args {
 		for _, name := range names {
-			if a == name || strings.HasPrefix(a, name+"=") {
+			if flag, _, _ := strings.Cut(a, "="); longFlagMatches(flag, name) {
 				return true
 			}
 		}
@@ -251,14 +289,22 @@ func readOnlyProgram(name string, args []string) bool {
 		return true
 	}
 	switch name {
-	case "sort":
+	case "sort", "scc":
 		return !hasShortFlag(args, 'o') && !hasLongFlag(args, "--output")
+	case "tree":
+		return !hasShortFlag(args, 'o')
+	case "cloc":
+		return !hasLongFlag(args, "--out", "--report-file")
+	case "less":
+		return !hasShortFlag(args, 'o') && !hasShortFlag(args, 'O') && !hasLongFlag(args, "--log-file", "--LOG-FILE")
+	case "man", "bat", "delta":
+		return len(pagerCommands(name, args)) == 0
 	case "uniq":
-		return len(operandsOf(args)) < 2
+		return outputOperand(name, args) < 0
 	case "rg", "ag":
 		return !hasLongFlag(args, "--pre")
 	case "xxd":
-		return !hasShortFlag(args, 'r')
+		return !hasShortFlag(args, 'r') && outputOperand(name, args) < 0
 	case "yq":
 		return !hasShortFlag(args, 'i') && !hasLongFlag(args, "--inplace", "--in-place")
 	case "shfmt", "gofmt":
@@ -268,6 +314,42 @@ func readOnlyProgram(name string, args []string) bool {
 		return len(ops) > 0 && wordSet("version list doc vet help")()[ops[0]]
 	}
 	return false
+}
+
+func pagerCommands(name string, args []string) []string {
+	var pagers []string
+	for i, a := range args {
+		flag, value, attached := strings.Cut(a, "=")
+		switch {
+		case attached && len(flag) > 2 && longFlagMatches(flag, "--pager"):
+			pagers = append(pagers, value)
+		case (name == "man" && a == "-P" || len(a) > 2 && longFlagMatches(a, "--pager")) && i+1 < len(args):
+			pagers = append(pagers, args[i+1])
+		case name == "man" && len(a) > 2 && strings.HasPrefix(a, "-P"):
+			pagers = append(pagers, a[2:])
+		}
+	}
+	return pagers
+}
+
+func outputOperand(name string, args []string) int {
+	valueFlags := shOutputOperandFlags[name]
+	if valueFlags == nil {
+		return -1
+	}
+	seen := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case valueFlags()[a]:
+			i++
+		case a == "-" || !strings.HasPrefix(a, "-"):
+			if seen {
+				return i
+			}
+			seen = true
+		}
+	}
+	return -1
 }
 
 func sedInPlace(args []string) bool {

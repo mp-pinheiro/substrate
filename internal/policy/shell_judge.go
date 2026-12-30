@@ -159,7 +159,7 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		text.WriteByte(' ')
 	}
 	unwrapped, scope := unwrapCommand(argv, env)
-	if len(c.assigns) > 0 || len(unwrapped) != len(argv) {
+	if len(c.assigns) > 0 || len(unwrapped) != len(argv) || &unwrapped[0] != &argv[0] {
 		j.unsafe++
 	} else if !helpSafeProgram(argv, func() bool { return j.gitStatusHere(env) }) {
 		j.unsafe++
@@ -352,6 +352,13 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		}
 		return produced
 	case readOnlyProgram(name, flat):
+	case name == "man" || name == "bat" || name == "delta":
+		for _, pager := range pagerCommands(name, flat) {
+			j.nested(pager, env.clone())
+		}
+	case outputOperand(name, flat) >= 0:
+		at := outputOperand(name, flat)
+		j.operands(args[at:at+1], env, false)
 	case shDestinations()[name]:
 		j.destination(args, flat, env)
 	default:
@@ -420,7 +427,7 @@ func (j *judge) firstGoverned(args []shArg, env *shEnv, splitWords bool) *findin
 
 func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
 	for i, a := range args {
-		isOutput := (i > 0 && shOutputFlags()[args[i-1].val.first()]) || outputAssignment(a.val.first())
+		isOutput := (i > 0 && outputFlag(args[i-1].val.first())) || outputAssignment(a.val.first())
 		if outputOnly && !isOutput {
 			continue
 		}
@@ -437,9 +444,13 @@ func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
 	}
 }
 
+func outputFlag(name string) bool {
+	return shOutputFlags()[name] || longFlagMatches(name, "--output")
+}
+
 func outputAssignment(arg string) bool {
 	eq := strings.IndexByte(arg, '=')
-	return eq > 0 && shOutputFlags()[arg[:eq]]
+	return eq > 0 && outputFlag(arg[:eq])
 }
 
 func (j *judge) operandFinding(value string, glob bool, env *shEnv) *finding {

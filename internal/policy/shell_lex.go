@@ -279,8 +279,8 @@ func (lx *shLexer) word() shWord {
 		case c == '$':
 			lx.dollar(&w, false)
 		default:
+			w.add(partLiteral, lx.src[lx.pos:lx.pos+1], false)
 			lx.pos++
-			w.add(partLiteral, string(c), false)
 		}
 	}
 	return w
@@ -292,7 +292,7 @@ func (lx *shLexer) escape(w *shWord) {
 		return
 	}
 	if lx.src[lx.pos+1] != '\n' {
-		w.add(partLiteral, string(lx.src[lx.pos+1]), true)
+		w.add(partLiteral, lx.src[lx.pos+1:lx.pos+2], true)
 	}
 	lx.pos += 2
 }
@@ -325,7 +325,7 @@ func (lx *shLexer) doubleQuoted(w *shWord) {
 			return
 		case c == '\\' && lx.pos+1 < len(lx.src) && strings.IndexByte("$`\"\\\n", lx.src[lx.pos+1]) >= 0:
 			if lx.src[lx.pos+1] != '\n' {
-				w.add(partLiteral, string(lx.src[lx.pos+1]), true)
+				w.add(partLiteral, lx.src[lx.pos+1:lx.pos+2], true)
 			}
 			lx.pos += 2
 		case c == '`':
@@ -334,8 +334,8 @@ func (lx *shLexer) doubleQuoted(w *shWord) {
 		case c == '$':
 			lx.dollar(w, true)
 		default:
+			w.add(partLiteral, lx.src[lx.pos:lx.pos+1], true)
 			lx.pos++
-			w.add(partLiteral, string(c), true)
 		}
 	}
 	lx.failed = true

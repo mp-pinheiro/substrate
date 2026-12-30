@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -106,6 +107,23 @@ func TestWholeCommandGuardAllowsReads(t *testing.T) {
 		"cat <<'EOF' > /tmp/note.txt\nrm substrate-baseline.json\nEOF",
 		"echo 'the baseline is substrate-baseline.json'",
 		"make build && cat .substrate/VERSION",
+		"env -S 'cat .substrate/VERSION'",
+		"env -i FOO=1 cat .substrate/VERSION",
+		"cat {*,substrate-baseline.json}",
+		"sort --reverse .substrate/VERSION",
+		"xxd -l 64 .substrate/VERSION",
+		"xxd .substrate/VERSION /tmp/out",
+		"uniq -f 1 .substrate/VERSION",
+		"tree .substrate",
+		"tree -a -L 2 .substrate",
+		"less .substrate/VERSION",
+		"man -P cat ls",
+		"bat -P .substrate/VERSION",
+		"bat --paging=never .substrate/VERSION",
+		"scc .substrate",
+		"cloc .substrate --out=/tmp/out",
+		"uniq .substrate/VERSION /tmp/out",
+		"xxd -s 4 -c 8 .substrate/VERSION",
 	}
 	cases := map[string]Level{}
 	for _, cmd := range reads {
@@ -120,6 +138,33 @@ func TestWholeCommandGuardBlocksWrites(t *testing.T) {
 		"git checkout HEAD -- .substrate/gate.sh",
 		"echo x | tee .substrate/VERSION",
 		"mv substrate-baseline.json /tmp/",
+		"env -S 'rm .substrate/VERSION'",
+		"env -S'rm .substrate/VERSION'",
+		"env -iS 'rm .substrate/VERSION'",
+		"env --split-string='rm .substrate/VERSION'",
+		"env --split 'rm .substrate/VERSION'",
+		"env -S rm .substrate/VERSION",
+		"env -S 'sh -c' 'rm .substrate/VERSION'",
+		"find . -name x -exec env -S 'rm .substrate/VERSION' ;",
+		"sort a -o .substrate/VERSION",
+		"xxd a .substrate/VERSION",
+		"xxd -r a .substrate/VERSION",
+		"uniq a .substrate/VERSION",
+		"tree -o .substrate/VERSION",
+		"scc -o .substrate/VERSION",
+		"cloc . --out=.substrate/VERSION",
+		"cloc . --report-file=.substrate/VERSION",
+		"bat --pager='rm .substrate/VERSION' a",
+		"cat a | less -o .substrate/VERSION",
+		"man -P 'rm .substrate/VERSION' ls",
+		"man --pager='rm .substrate/VERSION' ls",
+		"man -P'rm .substrate/VERSION' ls",
+		"uniq -f 1 a .substrate/VERSION",
+		"xxd -l 64 a .substrate/VERSION",
+		"sort a --outp=.substrate/VERSION",
+		"sort a --o .substrate/VERSION",
+		"rm {b*,.substrate/VERSION}",
+		"rm {.substrate/VERSION,b*}",
 		"chmod -x .substrate/gate.sh",
 		"find .substrate -name '*.sh' -exec chmod +x {} +",
 		"find . -name '*.json' -delete",
@@ -217,4 +262,23 @@ func TestWholeCommandGuardReplayShapes(t *testing.T) {
 		"ls substrate-baseline.json | xargs -n1 rm -f":                                            LevelBlock,
 		"jj restore CLAUDE.md":                                                                    LevelAsk,
 	}, sessionPayload)
+}
+
+func TestWholeCommandGuardMatchesNonASCIIPaths(t *testing.T) {
+	cases := map[string]Level{"cat segurança/s.txt": LevelAllow, "rm seguranca/s.txt": LevelAllow}
+	for _, cmd := range []string{"rm segurança/s.txt", `rm "segurança/s.txt"`, "rm 'segurança/s.txt'", `rm seguran\ça/s.txt`, "echo x > segurança/s.txt", "rm {b,segurança/s.txt}"} {
+		cases[cmd] = LevelBlock
+	}
+	guardCases(t, "kit 1.x", `{"protected_paths":["segurança/*"]}`, "1.0.0", cases, sessionPayload)
+}
+
+func TestBraceExpandStaysBounded(t *testing.T) {
+	for _, word := range []string{strings.Repeat("{a,b}", 200), "{" + strings.Repeat("a,", 5000) + "a}"} {
+		if n := len(braceExpand(word)); n > maxWordValues {
+			t.Errorf("%d values from %d bytes, limit %d", n, len(word), maxWordValues)
+		}
+	}
+	if got := strings.Join(braceExpand("x{a,b{c,d}}{e,f}"), " "); got != "xae xaf xbce xbde xbcf xbdf" {
+		t.Errorf("unexpected expansion: %s", got)
+	}
 }

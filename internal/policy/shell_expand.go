@@ -176,18 +176,23 @@ func braceExpand(lit string) []string {
 	if closeAt < 0 || len(commas) == 0 {
 		return []string{lit}
 	}
+	if len(commas) >= maxWordValues {
+		return []string{lit}
+	}
 	var out []string
 	start := open + 1
+	tails := braceExpand(lit[closeAt+1:])
 	for _, end := range append(commas, closeAt) {
-		for _, tail := range braceExpand(lit[closeAt+1:]) {
-			for _, mid := range braceExpand(lit[start:end]) {
+		mids := braceExpand(lit[start:end])
+		if len(out)+len(tails)*len(mids) > maxWordValues {
+			return []string{lit}
+		}
+		for _, tail := range tails {
+			for _, mid := range mids {
 				out = append(out, lit[:open]+mid+tail)
 			}
 		}
 		start = end + 1
-	}
-	if len(out) > maxWordValues {
-		return []string{lit}
 	}
 	return out
 }
@@ -224,7 +229,7 @@ func (j *judge) classifyValue(value string, glob bool, env *shEnv) *finding {
 	default:
 		return j.classifyText(value)
 	}
-	if !glob {
+	if !glob || !strings.ContainsAny(abs, "*?[") {
 		return j.classifyAbs(abs, strings.HasSuffix(value, "/"))
 	}
 	pattern := strings.ReplaceAll(abs, "**", "*")
