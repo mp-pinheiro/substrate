@@ -549,13 +549,16 @@ try {
 	process.env.PATH = [dirname(engine), modernPin, originalPath].join(":");
 	await bash(green, "git push", pinnedReport);
 
-	for (const supported of [false, true]) {
-		const bin = join(dir, supported ? "modern-engine" : "legacy-engine");
+	const useEngine = (name: string, ...lines: string[]) => {
+		const bin = join(dir, name);
 		mkdirSync(bin);
-		const executable = join(bin, "substrate-engine");
+		writeFileSync(join(bin, "substrate-engine"), ["#!/bin/sh", ...lines, `exec ${shell(engine)} "$@"`, ""].join("\n"), { mode: 0o755 });
+		process.env.PATH = `${bin}:${originalPath ?? ""}`;
+	};
+	for (const supported of [false, true]) {
+		const name = supported ? "modern-engine" : "legacy-engine";
 		const report = "BLOCKED: advertised Bash guard refused";
-		writeFileSync(executable, [
-			"#!/bin/sh",
+		useEngine(name,
 			`if [ "$1" = capabilities ]; then printf '%s\\n' '${supported ? "hook.bash-policy" : "hook"}'; exit 0; fi`,
 			supported ? "" : `case "$PWD" in ${shell(git)} | ${shell(jj)}) exec ${shell(engine)} "$@" ;; esac`,
 			`if [ "$1 $2" = "hook bash-policy" ]; then ${
@@ -571,18 +574,13 @@ try {
     esac
     printf '%s' "$payload" | ${shell(engine)} "$@"
     exit "$?"
-fi`,
-			`exec ${shell(engine)} "$@"`,
-			"",
-		].join("\n"));
-		chmodSync(executable, 0o755);
-		process.env.PATH = `${bin}:${originalPath ?? ""}`;
+fi`);
 		const env = process.env;
 		const input = { command: "ls" };
 		const payload = JSON.stringify({ ...session, tool_name: "Bash", cwd: plain, tool_input: input });
-		assertSame(`Claude with ${basename(bin)}`, user(plain, "protect-command", payload, env),
+		assertSame(`Claude with ${name}`, user(plain, "protect-command", payload, env),
 			supported ? { rc: 2, stdout: "", stderr: `${report}\n` } : { rc: 0, stdout: "", stderr: "" });
-		assertSame(`omp with ${basename(bin)}`, await omp(plain, "bash", input), supported ? [{ block: true, reason: report }] : []);
+		assertSame(`omp with ${name}`, await omp(plain, "bash", input), supported ? [{ block: true, reason: report }] : []);
 		if (!supported) {
 			const input = { command: "git commit -m x" };
 			const payload = JSON.stringify({ ...session, tool_name: "Bash", cwd: zeroGit, tool_input: input });
@@ -616,6 +614,19 @@ fi`,
 				assertSame(`uninstalled omp session on old PATH: ${command}`, await omp(plain, "bash", input), []);
 			}
 		}
+	}
+
+	for (const [check, cwd, capability, failure] of [
+		["capabilities", plain, "hook.bash-policy", "exit 1"],
+		["hook bash-policy --targets", git, "hook", "printf '['; exit 0"],
+	] as const) {
+		const failed = shell(join(dir, `failed ${check}`));
+		useEngine(`flaky ${check}`,
+			`if [ "$*" = ${shell(check)} ] && [ ! -e ${failed} ]; then : > ${failed}; ${failure}; fi`,
+			`if [ "$1" = capabilities ]; then printf '%s\\n' ${capability}; exit 0; fi`);
+		const listing = () => omp(cwd, "bash", { command: "ls" });
+		assertSame(`omp reports a failed ${check}`, await listing().then(() => "answered", () => "failed"), "failed");
+		assertSame(`omp retries a failed ${check}`, await listing(), []);
 	}
 } finally {
 	if (originalPath === undefined) delete process.env.PATH;

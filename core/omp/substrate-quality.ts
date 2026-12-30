@@ -128,6 +128,7 @@ async function bashPolicyEngine(cwd: string): Promise<string | null> {
 			return Array.isArray(roots) && roots.includes(root);
 		});
 		pinnedBashCapabilities.set(key, pinned);
+		pinned.catch(() => pinnedBashCapabilities.delete(key));
 	}
 	return await pinned ? engine : null;
 }
