@@ -386,8 +386,20 @@ func GateCandidate(ctx context.Context, candidateDir, output, callerHome string,
 }
 
 func CandidateChanges(ctx context.Context, candidateDir string, manifest []string) ([]string, []string, error) {
-	if err := xshell.Check(xshell.Run(ctx, "git", "-C", candidateDir, "add", "-f", "-A")); err != nil {
+	if err := xshell.Check(xshell.Run(ctx, "git", "-C", candidateDir, "add", "-A")); err != nil {
 		return nil, nil, fmt.Errorf("candidate changes: git add: %w", err)
+	}
+	managed := []string{"--literal-pathspecs", "-C", candidateDir, "add", "-f", "--"}
+	flags := len(managed)
+	for _, unit := range manifest {
+		if _, err := os.Lstat(filepath.Join(candidateDir, unit)); unit != "" && err == nil {
+			managed = append(managed, unit)
+		}
+	}
+	if len(managed) > flags {
+		if err := xshell.Check(xshell.Run(ctx, "git", managed...)); err != nil {
+			return nil, nil, fmt.Errorf("candidate changes: git add managed paths: %w", err)
+		}
 	}
 
 	diffRes, diffErr := xshell.RunC(ctx, "git", "-C", candidateDir, "diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD")

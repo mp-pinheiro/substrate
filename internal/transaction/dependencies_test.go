@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/mp-pinheiro/substrate/internal/vcs"
@@ -50,21 +51,28 @@ func TestProvisionCandidateDependencies(t *testing.T) {
 
 	source, candidate := dependencyRoots(t)
 	sourceModules := filepath.Join(source, "frontend", "node_modules")
-	if err := os.Mkdir(sourceModules, 0o755); err != nil {
+	for _, modules := range []string{filepath.Join(source, "node_modules"), sourceModules, filepath.Join(source, "absent", "node_modules")} {
+		if err := os.MkdirAll(modules, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(candidate, "agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sourceModules, "marker"), []byte("ready"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{filepath.Join(sourceModules, "marker"), filepath.Join(source, "agents")} {
+		if err := os.WriteFile(file, []byte("ready"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	links, err := ProvisionCandidateDependencies(source, candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(links) != 1 {
-		t.Fatalf("links = %v, want one", links)
-	}
 	target := filepath.Join(candidate, "frontend", "node_modules")
+	if want := []string{filepath.Join(candidate, "node_modules"), target}; !slices.Equal(links, want) {
+		t.Fatalf("links = %v, want %v", links, want)
+	}
 	info, err := os.Lstat(target)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +128,7 @@ func dependencyRoots(t *testing.T) (string, string) {
 		if err := os.MkdirAll(filepath.Join(root, "frontend"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "frontend", "bun.lock"), []byte("lock"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "frontend", "package.json"), []byte("{}"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

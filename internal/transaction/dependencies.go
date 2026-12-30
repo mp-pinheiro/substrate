@@ -1,10 +1,12 @@
 package transaction
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 func ProvisionCandidateDependencies(sourceRoot, candidateDir string) ([]string, error) {
@@ -13,31 +15,24 @@ func ProvisionCandidateDependencies(sourceRoot, candidateDir string) ([]string, 
 		if walkErr != nil {
 			return fmt.Errorf("walk %s: %w", path, walkErr)
 		}
-		if entry.IsDir() {
-			switch entry.Name() {
-			case ".git", ".substrate", "node_modules":
-				return filepath.SkipDir
-			default:
-				return nil
-			}
-		}
-		if entry.Name() != "bun.lock" {
+		if !entry.IsDir() {
 			return nil
 		}
-		relDir, err := filepath.Rel(candidateDir, filepath.Dir(path))
+		switch entry.Name() {
+		case ".git", ".substrate", "node_modules":
+			return filepath.SkipDir
+		}
+		relDir, err := filepath.Rel(candidateDir, path)
 		if err != nil {
 			return fmt.Errorf("resolve candidate dependency path: %w", err)
 		}
 		source := filepath.Join(sourceRoot, relDir, "node_modules")
 		info, err := os.Stat(source)
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && !info.IsDir() {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("stat dependency %s: %w", source, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("dependency path is not a directory: %s", source)
 		}
 		source, err = filepath.EvalSymlinks(source)
 		if err != nil {
