@@ -14,6 +14,7 @@ import (
 
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/logx"
+	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 const (
@@ -173,6 +174,13 @@ func (l *repoLock) note(name string, data []byte) error {
 		return fmt.Errorf("record the transaction state: %w", err)
 	}
 	return nil
+}
+
+func (l *repoLock) shared(ctx context.Context) context.Context {
+	if l.dir == nil {
+		return ctx
+	}
+	return xshell.Inherit(ctx, l.dir)
 }
 
 func (l *repoLock) owned() bool {

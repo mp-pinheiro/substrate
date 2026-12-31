@@ -15,23 +15,32 @@ unset REPO_ROOT SUBSTRATE_DIR SUBSTRATE_FILE_LIST CI
 
 cat > "$T/bin/git" <<'SH'
 #!/usr/bin/env bash
-env PATH="$REAL_PATH" "${0##*/}" "$@"
-rc=$?
-if [ -e "$HOLD" ] && [[ "$(<"$HOLD")" = @(commit|describe|op) && " $* " = *" $(<"$HOLD") "* ]]; then
+hold=
+[ ! -e "$HOLD" ] || hold=$(<"$HOLD")
+pause() {
     printf 'ready\n' > "$READY"
     read -r _ < "$RESUME"
+}
+survive_a_dead_reader() { exec > /dev/null 2>&1; }
+if [[ "$hold" = before-* && " $* " = *" ${hold#before-} "* ]]; then
+    pause
+    survive_a_dead_reader
 fi
+env PATH="$REAL_PATH" "${0##*/}" "$@"
+rc=$?
+[[ "$hold" != @(add|commit|describe|op) || " $* " != *" $hold "* ]] || pause
 exit "$rc"
 SH
 chmod +x "$T/bin/git"
 cp "$T/bin/git" "$T/bin/jj"
 
-seed='test: seed' change='fix: change the work'
-pid='' reader='' rc=0 lock='' reshape=()
+seed='test: seed' settled='fix: settle the baseline' change='fix: change the work'
+pid='' reader='' waiter='' rc=0 lock='' reshape=()
 
 stop_held() {
     [ -z "$pid" ] || kill -KILL -- "-$pid" 2>/dev/null || :
     [ -z "$reader" ] || kill "$reader" 2>/dev/null || :
+    [ -z "$waiter" ] || kill "$waiter" 2>/dev/null || :
 }
 
 seed_repo() {
@@ -65,6 +74,12 @@ SH
     lock="$PWD/.git/substrate-checkpoint.lock"
 }
 
+seed_settled() {
+    seed_repo "$1" "$2"
+    substrate-engine checkpoint --message "$settled" --path work.txt > "$T/out" 2>&1 || fail "$1 fixture: $(<"$T/out")"
+    printf 'three\n' >> work.txt
+}
+
 subject() { git log -1 --format=%s; }
 receipt_commit() { jq -r .commit .git/substrate/gate-receipt.json; }
 resume() { timeout 10 bash -c 'printf "resume\n" > "$RESUME"' || fail "$1: nothing waited to be resumed"; }
@@ -83,8 +98,7 @@ hold_at() {
 hold_checkpoint_at() { hold_at "$1" "$2" checkpoint --message "$change" --path work.txt --json; }
 
 seed_reshape() {
-    seed_repo jj "$1"
-    substrate-engine checkpoint --message "$change" --path work.txt > "$T/out" 2>&1 || fail "reshape fixture: $(<"$T/out")"
+    seed_settled jj "$1"
     local id
     id=$(jj log --no-graph -r @- -T change_id)
     lock="$PWD/.git/substrate-restructure.lock"
@@ -108,6 +122,30 @@ ended() {
     [ "$rc" != running ] || fail "the checkpoint was still running after $1 s"
     kill -KILL -- "-$pid" 2>/dev/null || :
     pid=''
+}
+
+kill_engine_alone() {
+    kill -KILL "$pid"
+    wait "$pid" 2>/dev/null || :
+}
+
+next_one_waits() {
+    local name="$1"
+    shift
+    substrate-engine "$@" > "$T/next" 2>&1 &
+    waiter=$!
+    for _ in {1..100}; do
+        ! grep -q 'waiting for another substrate transaction' "$T/next" || return 0
+        sleep 0.1
+    done
+    fail "$name: the next $1 did not wait: $(<"$T/next")"
+}
+
+next_one_ended() {
+    rc=0
+    wait "$waiter" || rc=$?
+    waiter=''
+    return "$rc"
 }
 
 released() { [ ! -e "$lock" ] || fail "$1 left its lock (exit $rc): $(<"$T/out")"; }
@@ -270,6 +308,34 @@ for vcs in git jj; do
     )
 
     (
+        name="$vcs: a checkpoint killed alone while its commit goes on"
+        seed_settled "$vcs" "$T/$vcs-orphan-commit"
+        hold_checkpoint_at before-commit "$T/out"
+        kill_engine_alone
+        next_one_waits "$name" checkpoint --message 'fix: run over it' --path work.txt --json
+        resume "$name"
+        ! next_one_ended || fail "$name was run over"
+        [ "$(subject)" = "$change" ] || fail "$name: the commit that went on is not the last one: $(subject)"
+        grep -q '"code":"checkpoint.lock"' "$T/next" && grep -q "$(git rev-parse HEAD)" "$T/next" ||
+            fail "$name: the refusal did not name the commit that went on: $(<"$T/next")"
+    )
+
+    (
+        name="$vcs: a checkpoint killed alone during its gate"
+        seed_settled "$vcs" "$T/$vcs-orphan-gate"
+        hold_checkpoint_at "$settled" "$T/out"
+        pgrep -g "$pid" -f 'substrate-engine gate' > /dev/null || fail "$name: the test cannot see its gate"
+        kill_engine_alone
+        for _ in {1..50}; do
+            pgrep -g "$pid" -f 'substrate-engine gate' > /dev/null || break
+            sleep 0.1
+        done
+        ! pgrep -g "$pid" -f 'substrate-engine gate' > /dev/null || fail "$name left its gate running"
+        next_checkpoint_commits "$name"
+        grep -q 'cleared the lock .* it had changed nothing' "$T/out" || fail "$name was cleared without a word: $(<"$T/out")"
+    )
+
+    (
         name="$vcs: a killed checkpoint whose baseline changed"
         seed_repo "$vcs" "$T/$vcs-killed-baseline"
         hold_checkpoint_at "$seed" "$T/out"
@@ -284,6 +350,19 @@ for vcs in git jj; do
                 fail "$name: the refusal in $checkout did not name the baseline: $(<"$T/out")"
         done
         cp "$lock/substrate-baseline.json" substrate-baseline.json
+        next_checkpoint_commits "$name"
+    )
+
+    [ "$vcs" != git ] || (
+        name='git: a checkpoint killed while it staged its paths'
+        seed_settled git "$T/git-killed-staging"
+        hold_checkpoint_at add "$T/out"
+        interrupt KILL
+        ended 10
+        [ -e .git/index.lock ] || fail "$name did not leave the Git index locked"
+        ! substrate-engine checkpoint --message 'fix: run over it' --path work.txt --json > "$T/out" 2>&1 || fail "$name was run over"
+        grep -qF "the Git index is locked by $PWD/.git/index.lock" "$T/out" || fail "$name: the refusal did not name the Git index lock: $(<"$T/out")"
+        rm .git/index.lock
         next_checkpoint_commits "$name"
     )
     [ "$vcs" = jj ] || continue
@@ -310,6 +389,18 @@ for vcs in git jj; do
         grep -q 'cleared the lock .* it had changed nothing' "$T/out" || fail "$name was cleared without a word: $(<"$T/out")"
         [ "$(subject)" = 'fix: say more' ] || fail "$name: the next reshape did nothing"
         released "$name: the next reshape"
+    )
+
+    (
+        name='a reshape killed alone while its jj command goes on'
+        seed_reshape "$T/reshape-orphan"
+        hold_at before-describe "$T/out" "${reshape[@]}"
+        kill_engine_alone
+        next_one_waits "$name" "${reshape[@]}"
+        resume "$name"
+        ! next_one_ended || fail "$name was run over"
+        [ "$(subject)" = 'fix: say more' ] || fail "$name: the jj command that went on did not finish"
+        grep -q 'it started from jj operation' "$T/next" || fail "$name: the refusal did not name the operation: $(<"$T/next")"
     )
 
     (

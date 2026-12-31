@@ -63,6 +63,7 @@ func runCheckpoint(ctx context.Context, repoRoot string, opts checkpointOpts) in
 		return emitLockFailure(ctx, opts, major, err)
 	}
 	defer opts.lock.release()
+	ctx = opts.lock.shared(ctx)
 	if major >= 1 {
 		opts.before, err = snapshotCheckpoint(baselinePath)
 		if err == nil {

@@ -138,16 +138,24 @@ func (l *checkpointIndexLock) publish() error {
 
 func checkpointIndexEnv(index string) []string { return []string{"GIT_INDEX_FILE=" + index} }
 
-func stageCheckpointIndex(ctx context.Context, root string, paths []string) (*checkpointIndexUndo, string, error) {
+func locateCheckpointIndex(ctx context.Context, root string) (string, error) {
 	res, err := xshell.RunInC(ctx, root, "git", "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err := xshell.Check(res, err); err != nil {
-		return nil, "", fmt.Errorf("locate the Git index: %w", err)
+		return "", fmt.Errorf("locate the Git index: %w", err)
 	}
 	index := strings.TrimSuffix(string(res.Stdout), "\n")
 	if resolved, err := filepath.EvalSymlinks(index); err == nil {
 		index = resolved
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, "", fmt.Errorf("resolve the Git index: %w", err)
+		return "", fmt.Errorf("resolve the Git index: %w", err)
+	}
+	return index, nil
+}
+
+func stageCheckpointIndex(ctx context.Context, root string, paths []string) (*checkpointIndexUndo, string, error) {
+	index, err := locateCheckpointIndex(ctx, root)
+	if err != nil {
+		return nil, "", err
 	}
 	tree, err := xshell.RunInC(ctx, root, "git", "hash-object", "-t", "tree", "--stdin")
 	if err := xshell.Check(tree, err); err != nil {
@@ -167,7 +175,7 @@ func stageCheckpointIndex(ctx context.Context, root string, paths []string) (*ch
 	if err != nil {
 		return nil, "", err
 	}
-	res, err = xshell.RunInEnv(ctx, root, checkpointIndexEnv(lock.staged), "git", append([]string{"--literal-pathspecs", "add", "--"}, paths...)...)
+	res, err := xshell.RunInEnv(ctx, root, checkpointIndexEnv(lock.staged), "git", append([]string{"--literal-pathspecs", "add", "--"}, paths...)...)
 	if err := xshell.ExitErr(res, err); err != nil {
 		return nil, string(res.Stderr), fmt.Errorf("git could not stage the owned paths: %w", err)
 	}

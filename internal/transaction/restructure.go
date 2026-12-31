@@ -99,6 +99,7 @@ func runRestructure(ctx context.Context, stop interruption, repo *vcs.Repo, meta
 		return ExitPreflight
 	}
 	defer lock.release()
+	ctx = lock.shared(ctx)
 
 	pendingBefore := sortedDiffNames(ctx, repo)
 	tipBefore := jjTip(ctx, repo)

@@ -27,6 +27,12 @@ type runOpts struct {
 	extraEnv []string
 }
 
+type inheritedFile struct{}
+
+func Inherit(ctx context.Context, file *os.File) context.Context {
+	return context.WithValue(ctx, inheritedFile{}, file)
+}
+
 func run(ctx context.Context, name string, args []string, opts runOpts) (Result, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Cancel = func() error {
@@ -34,6 +40,12 @@ func run(ctx context.Context, name string, args []string, opts runOpts) (Result,
 			return fmt.Errorf("stop %s: %w", name, err)
 		}
 		return nil
+	}
+	if ctx.Done() != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	}
+	if file, ok := ctx.Value(inheritedFile{}).(*os.File); ok {
+		cmd.ExtraFiles = []*os.File{file}
 	}
 	cmd.Dir = opts.dir
 	if opts.stdin != nil {

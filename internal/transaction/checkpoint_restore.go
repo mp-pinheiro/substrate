@@ -75,16 +75,14 @@ func inspectDeadCheckpoint(ctx context.Context, dead deadLock) (string, []string
 	}
 	var leftovers []string
 	if base, committing := dead.note(lockBaseNote); committing {
-		revision, staged, err := checkoutState(ctx, dead.root)
+		revision, index, err := checkoutState(ctx, dead.root)
 		if err != nil {
 			return "", []string{fmt.Sprintf("it was committing on top of %s and the checkout cannot be read: %v", base, err)}
 		}
 		if revision != base {
 			return "", []string{fmt.Sprintf("it was committing on top of %s and the checkout is now at %s", base, revision)}
 		}
-		if len(staged) > 0 {
-			leftovers = append(leftovers, "these paths are staged: "+checkpointIndexPaths(staged))
-		}
+		leftovers = index
 	}
 	baseline := filepath.Join(dead.root, "substrate-baseline.json")
 	if current, err := os.ReadFile(baseline); err != nil || string(current) != original {
@@ -93,12 +91,12 @@ func inspectDeadCheckpoint(ctx context.Context, dead deadLock) (string, []string
 	return nothingChanged, leftovers
 }
 
-func checkoutState(ctx context.Context, root string) (string, []string, error) {
+func checkoutState(ctx context.Context, root string) (revision string, index []string, err error) {
 	repo, err := DetectRepo(root)
 	if err != nil {
 		return "", nil, err
 	}
-	revision, err := checkpointRevision(ctx, repo)
+	revision, err = checkpointRevision(ctx, repo)
 	if err != nil || repo.Kind == vcs.KindJJ {
 		return revision, nil, err
 	}
@@ -106,7 +104,17 @@ func checkoutState(ctx context.Context, root string) (string, []string, error) {
 	if err := xshell.Check(res, err); err != nil {
 		return "", nil, fmt.Errorf("list the staged paths: %w", err)
 	}
-	return revision, strings.FieldsFunc(string(res.Stdout), func(r rune) bool { return r == 0 }), nil
+	if staged := strings.FieldsFunc(string(res.Stdout), func(r rune) bool { return r == 0 }); len(staged) > 0 {
+		index = append(index, "these paths are staged: "+checkpointIndexPaths(staged))
+	}
+	path, err := locateCheckpointIndex(ctx, root)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := os.Lstat(path + ".lock"); err == nil {
+		index = append(index, fmt.Sprintf("the Git index is locked by %s.lock", path))
+	}
+	return revision, index, nil
 }
 
 func (s *checkpointSnapshot) keep() {
