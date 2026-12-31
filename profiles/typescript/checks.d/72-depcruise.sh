@@ -34,7 +34,8 @@ if (at > 0) {
     process.argv = [...process.argv.slice(0, at), ...files];
 }
 JS
-    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$work/arguments.cjs\""
+    preload=$(cd "$work" && pwd)/arguments.cjs
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$preload\""
     scan=("@substrate-files:$work/files")
 fi
 out=$(depcruise --config "$REPO_ROOT/.dependency-cruiser.cjs" --output-type json "${scan[@]}" 2>"$work/errors")

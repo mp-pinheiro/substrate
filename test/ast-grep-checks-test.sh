@@ -55,6 +55,12 @@ for check in "${CHECKS[@]}"; do
     grep -q 'ast-grep 0.45.0 is required' <<< "$CHECK_OUT" || fail "$name did not name the missing detector: $CHECK_OUT"
 done
 
+mkdir -p "$T/custom/nested"
+printf 'eval(text)\n' > "$T/custom/nested/found.py"
+out=$(cd "$T/custom" && SUBSTRATE_DIR="$KIT_ROOT/core" bash -c 'source "$SUBSTRATE_DIR/gate-lib.sh"; sg_scan python "eval(\$X)"') \
+    || fail "sg_scan without paths found nothing in the current directory: $out"
+grep -q 'nested/found.py' <<< "$out" || fail "sg_scan without paths did not name the file: $out"
+
 cp "$TS/fixtures/bad-as-any.ts" "$tree/-any.ts"
 cp "$TS/fixtures/bad-inline-sql.ts" "$tree/-query.ts"
 cp "$PY/fixtures/bad-constructs.py" "$tree/-constructs.py"
@@ -71,4 +77,4 @@ for pair in "74-no-as-any.sh:-any.ts" "75-no-inline-sql.sh:-query.ts" "64-constr
     done
 done
 
-printf 'ast-grep-checks-test: clean green, failing or missing ast-grep red, findings named, leading-dash names scanned\n'
+printf 'ast-grep-checks-test: clean green, failing or missing ast-grep red, findings named, leading-dash names scanned, sg_scan without paths scans the directory\n'

@@ -129,7 +129,8 @@ printf 'module.exports = { forbidden: [{ name: "used", severity: "error", from: 
 run_check "$PATH" typescript/checks.d/72-depcruise.sh
 expect 0
 printf 'export const last = 1;\n' > "${deep}z_bad.ts"
-run_check "$PATH" typescript/checks.d/72-depcruise.sh
+mkdir relative
+TMPDIR=relative run_check "$PATH" typescript/checks.d/72-depcruise.sh
 expect 1 a_bad.ts z_bad.ts
 
 start_tree .lua 'return 1'

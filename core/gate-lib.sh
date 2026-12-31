@@ -354,10 +354,13 @@ sg_json_batched() {
 sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     resolve_sg
-    # shellcheck disable=SC2034 # sg_json_batched reads the array by name
-    local sg_paths=("$@")
+    local sg_paths=("$@") sg_query=(run --lang "$lang" --pattern "$pattern" --json=compact)
     protect_dash_paths sg_paths
-    sg_json_batched sg_paths run --lang "$lang" --pattern "$pattern" --json=compact
+    if [ "${#sg_paths[@]}" -eq 0 ]; then
+        sg_json "${sg_query[@]}"
+    else
+        sg_json_batched sg_paths "${sg_query[@]}"
+    fi
     jq -e 'length > 0' <<< "$SG_JSON" >/dev/null || return 1
     jq -c '.[]' <<< "$SG_JSON"
 }
