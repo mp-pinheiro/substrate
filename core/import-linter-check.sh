@@ -4,8 +4,9 @@ source "$SUBSTRATE_DIR/gate-lib.sh"
 
 [ -n "$(profile_files python | head -n 1)" ] || exit 0
 [ -e "$REPO_ROOT/.importlinter" ] || [ -L "$REPO_ROOT/.importlinter" ] || exit 0
-config=$(tr '\r' '\n' < "$REPO_ROOT/.importlinter") || die_infra "could not read .importlinter: the gate cannot pass blind"
-grep -Eq '^[[:space:]]*[^#;[:space:]]' <<< "${config#$'\xef\xbb\xbf'}" || exit 0
+config=$([ -f "$REPO_ROOT/.importlinter" ] && tr '\r' '\n' < "$REPO_ROOT/.importlinter") || die_infra "could not read .importlinter: the gate cannot pass blind"
+active=$'\n[[:space:]]*[^#;[:space:]]'
+[[ $'\n'${config#$'\xef\xbb\xbf'} =~ $active ]] || exit 0
 
 require_bin lint-imports "pipx install import-linter"
 require_bin python3 "import-linter needs Python"

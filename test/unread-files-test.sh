@@ -129,8 +129,10 @@ expect 3 "$imports" 'could not read the root packages from .importlinter: set ro
 expect 0 "$imports"
 { printf '# contracts\r'; tr '\n' '\r' < "$T/importlinter"; } > .importlinter
 expect 1 "$imports" '-   lib.values -> dags.daily'
-ln -sf missing .importlinter
-expect 3 "$imports" 'could not read .importlinter: the gate cannot pass blind'
+for target in missing /dev/null; do
+    ln -sfn "$target" .importlinter
+    expect 3 "$imports" 'could not read .importlinter: the gate cannot pass blind'
+done
 rm .importlinter
 expect 0 "$imports"
 mv "$T/importlinter" .importlinter
