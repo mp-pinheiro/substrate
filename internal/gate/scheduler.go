@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mp-pinheiro/substrate/internal/logx"
+	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 type RunContext struct {
@@ -297,7 +298,11 @@ func runCheck(spec checkSpec, baseEnv []string, claimsData []byte, ctx *RunConte
 	outFile.Close()
 	rc := resolveRC(cmd)
 	outData, _ := os.ReadFile(outPath)
-	return CheckResult{Name: spec.Name, RC: rc, Output: string(outData)}
+	output := string(outData)
+	if signal := xshell.KillSignal(cmd.ProcessState); signal != 0 {
+		output += fmt.Sprintf("%s: %v\n", spec.Name, xshell.ExitErr(xshell.Result{Signal: signal}, nil))
+	}
+	return CheckResult{Name: spec.Name, RC: rc, Output: output}
 }
 
 func splitEq(s string) (string, string) {

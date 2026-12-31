@@ -75,11 +75,8 @@ func sortUniqueLines(s string) []string {
 // WHY: bash's outer $(...) around that pipe also silently discards any NUL byte in the captured stream, so stripCRLFAndNUL deletes '\x00' too or the legs' keys diverge (A28).
 func gitleaksVersion(ctx context.Context, repoRoot string) (string, error) {
 	res, err := xshell.RunIn(ctx, repoRoot, "gitleaks", "version")
-	if err != nil {
-		return "", fmt.Errorf("receipt: run gitleaks version: %w", err)
-	}
-	if res.Code != 0 {
-		return "", fmt.Errorf("receipt: gitleaks version exited %d", res.Code)
+	if err := xshell.ExitErr(res, err); err != nil {
+		return "", fmt.Errorf("receipt: gitleaks version: %w", err)
 	}
 	return stripCRLFAndNUL(string(res.Stdout)), nil
 }

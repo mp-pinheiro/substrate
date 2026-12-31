@@ -2,11 +2,15 @@ package comments
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 func scanCommentFixture(t *testing.T, scanner *Scanner, lm *config.LangMap, name, source string) FileScan {
@@ -48,6 +52,68 @@ func TestScanReportsMalformedAST(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSyntaxRuleReportsAFileOnce(t *testing.T) {
+	scanner, _, _ := profileScanner(t, "typescript")
+	for lang, broken := range map[string]string{
+		"bash":       "a() { )\n}}\nb ) (\n",
+		"javascript": strings.Repeat("a=1;)(;b=2;", 50),
+		"typescript": strings.Repeat("a=1;)(;b=2;", 50),
+		"tsx":        strings.Repeat("a=1;)(;b=2;", 50),
+		"go":         "package a\nfunc ) {\n)(\nvar = ]\n",
+		"python":     "a = )\nb = (]\n",
+		"c":          "int a = );\nint b = ];\n",
+		"cpp":        "int a = );\nint b = ];\n",
+		"lua":        "local = )\nend )\nx = ]\n",
+		"yaml":       "a: [1\nb: }\n",
+	} {
+		t.Run(lang, func(t *testing.T) {
+			ext, _, _ := strings.Cut(astExtensions(lang), " ")
+			path := filepath.Join(t.TempDir(), "broken"+ext)
+			if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}" + syntaxRule(lang)
+			res, err := xshell.Run(context.Background(), scanner.sgArgs[0], append(scanner.sgArgs[1:], "scan", "--inline-rules", rule, "--json=compact", path)...)
+			if err := xshell.Check(res, err); err != nil {
+				t.Fatal(err)
+			}
+			var matches []sgMatch
+			if err := json.Unmarshal(res.Stdout, &matches); err != nil {
+				t.Fatal(err)
+			}
+			if len(matches) != 1 || matches[0].Rule != syntaxRuleID {
+				t.Fatalf("ast-grep printed %d matches, want one syntax match", len(matches))
+			}
+		})
+	}
+}
+
+func TestDecodeMatchesKeepsOneSyntaxMatchPerFile(t *testing.T) {
+	matches, err := decodeMatches(strings.NewReader(`[{"file":"a","ruleId":"syntax","text":"("},{"file":"a","ruleId":"c","text":"note"},` +
+		`{"file":"a","ruleId":"syntax","text":")"},{"file":"b","ruleId":"syntax"},{"file":"a","ruleId":"c","text":"note"}]` + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, match := range matches {
+		got = append(got, match.File+" "+match.Rule+" "+match.Text)
+	}
+	if want := []string{"a syntax ", "a c note", "b syntax ", "a c note"}; !slices.Equal(got, want) {
+		t.Fatalf("matches = %q, want %q", got, want)
+	}
+}
+
+func TestDecodeMatchesRefusesABrokenDetector(t *testing.T) {
+	for _, output := range []string{"", "\n", "[", `[{"file":"a"}`, `[{"file":"a"},`, `[{"file":"a"},]`, `[{"file":"a"`, "{}", "null", `"[]"`, "[1]", "[]]", "[][]", "[] error"} {
+		if matches, err := decodeMatches(strings.NewReader(output)); err == nil {
+			t.Errorf("%q was accepted as %d matches", output, len(matches))
+		}
+	}
+	if matches, err := decodeMatches(strings.NewReader("[]\n")); err != nil || len(matches) != 0 {
+		t.Errorf("an empty list was refused: %v", err)
 	}
 }
 

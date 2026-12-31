@@ -23,20 +23,14 @@ func computeRepositoryHash(ctx context.Context, repo *vcs.Repo) (string, error) 
 func listRepositoryPaths(ctx context.Context, repo *vcs.Repo) ([]string, error) {
 	if repo.Kind == vcs.KindJJ {
 		res, err := xshell.RunInC(ctx, repo.Root, "jj", "file", "list", "-T", `path ++ "\0"`)
-		if err != nil {
-			return nil, fmt.Errorf("receipt: run jj file list: %w", err)
-		}
-		if res.Code != 0 {
-			return nil, fmt.Errorf("receipt: jj file list exited %d", res.Code)
+		if err := xshell.ExitErr(res, err); err != nil {
+			return nil, fmt.Errorf("receipt: jj file list: %w", err)
 		}
 		return splitNUL(res.Stdout), nil
 	}
 	res, err := xshell.RunInC(ctx, repo.Root, "git", "ls-files", "-z", "--cached")
-	if err != nil {
-		return nil, fmt.Errorf("receipt: run git ls-files: %w", err)
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("receipt: git ls-files exited %d", res.Code)
+	if err := xshell.ExitErr(res, err); err != nil {
+		return nil, fmt.Errorf("receipt: git ls-files: %w", err)
 	}
 	return splitNUL(res.Stdout), nil
 }

@@ -3,6 +3,7 @@ package xshell
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 )
@@ -26,6 +27,26 @@ func TestRunLetsACancelledCommandCleanUp(t *testing.T) {
 	res, err := Run(ctx, "bash", "-c", "trap 'echo cleaned; exit' TERM; while :; do sleep 0.05; done")
 	if !errors.Is(err, context.Canceled) || string(res.Stdout) != "cleaned\n" {
 		t.Fatalf("Run = %q, %v, want the output of the cleanup and the cancellation", res.Stdout, err)
+	}
+}
+
+func TestRunPipeBlamesAFailedCommandBeforeItsOutput(t *testing.T) {
+	unreadable := errors.New("unreadable output")
+	read := func(out io.Reader) error {
+		if _, err := io.ReadFull(out, make([]byte, 4)); err != nil {
+			t.Errorf("the command printed nothing: %v", err)
+		}
+		return unreadable
+	}
+	const flood = "yes | head -c 1000000; "
+	for script, want := range map[string]string{
+		flood + "exit 0":        "unreadable output",
+		flood + "exit 3":        "exited 3",
+		flood + "kill -KILL $$": "killed by signal 9 (killed)",
+	} {
+		if err := ExitErr(RunPipe(context.Background(), read, "bash", "-c", script)); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", script, err, want)
+		}
 	}
 }
 

@@ -3,7 +3,9 @@ package comments
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -430,16 +432,47 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, c
 	}
 	args = append(args, files...)
 
-	res, err := xshell.Run(ctx, s.sgArgs[0], args...)
-	if err != nil {
+	var matches []sgMatch
+	res, err := xshell.RunPipe(ctx, func(out io.Reader) error {
+		var err error
+		matches, err = decodeMatches(out)
+		return err
+	}, s.sgArgs[0], args...)
+	if err := xshell.Check(res, err); err != nil {
 		return nil, infraErrf("comment gate: ast-grep extraction failed for %s — refusing to scan blind: %w", lang, err)
 	}
-	if res.Code != 0 {
-		return nil, infraErrf("comment gate: ast-grep extraction failed for %s — refusing to scan blind", lang)
+	return matches, nil
+}
+
+func decodeMatches(out io.Reader) ([]sgMatch, error) {
+	dec := json.NewDecoder(out)
+	switch open, err := dec.Token(); {
+	case err != nil:
+		return nil, fmt.Errorf("read ast-grep matches: %w", err)
+	case open != json.Delim('['):
+		return nil, errors.New("read ast-grep matches: the output is not a list")
 	}
 	var matches []sgMatch
-	if err := json.Unmarshal(res.Stdout, &matches); err != nil {
-		return nil, infraErrf("comment gate: ast-grep extraction failed for %s — refusing to scan blind", lang)
+	malformed := map[string]bool{}
+	for dec.More() {
+		var match sgMatch
+		if err := dec.Decode(&match); err != nil {
+			return nil, fmt.Errorf("read ast-grep matches: %w", err)
+		}
+		if match.Rule == syntaxRuleID {
+			if malformed[match.File] {
+				continue
+			}
+			malformed[match.File] = true
+			match = sgMatch{File: match.File, Rule: match.Rule}
+		}
+		matches = append(matches, match)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("read ast-grep matches: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("read ast-grep matches: the output continues after the list")
 	}
 	return matches, nil
 }
@@ -467,11 +500,13 @@ func syntaxRule(lang string) string {
 	default:
 		return prefix + "rule: {kind: ERROR}"
 	}
-	rule := prefix + "rule:\n  any:\n    - kind: ERROR\n    - kind: " + root + "\n      has:\n        stopBy: end\n        regex: '^$'"
+	missing := "{regex: '^$'}"
 	if allowedEmpty != "" {
-		rule += "\n        not: " + allowedEmpty
+		missing = "{regex: '^$', not: " + allowedEmpty + "}"
 	}
-	return rule
+	return prefix + "rule:\n  any:\n" +
+		"    - kind: ERROR\n      not: {inside: {stopBy: end, any: [{kind: ERROR}, {kind: " + root + "}]}}\n" +
+		"    - kind: " + root + "\n      has: {stopBy: end, any: [{kind: ERROR}, " + missing + "]}"
 }
 
 func isPythonAST(lang string) bool {

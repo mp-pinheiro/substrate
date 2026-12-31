@@ -258,11 +258,8 @@ func (c *Candidate) RunGate(ctx context.Context, args ...string) (string, error)
 		return "", fmt.Errorf("candidate gate: %w", err)
 	}
 	res, err := xshell.RunInEnv(ctx, c.Dir, env, bin, append([]string{"gate"}, args...)...)
-	if err != nil {
+	if err := xshell.ExitErr(res, err); err != nil {
 		return string(res.Stdout) + string(res.Stderr), fmt.Errorf("candidate gate: %w", err)
-	}
-	if res.Code != 0 {
-		return string(res.Stdout) + string(res.Stderr), fmt.Errorf("candidate gate failed with code %d", res.Code)
 	}
 	return string(res.Stdout), nil
 }

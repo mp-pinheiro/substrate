@@ -49,11 +49,8 @@ func computeRefsHash(ctx context.Context, repo *vcs.Repo) (string, error) {
 func gitRefRecords(ctx context.Context, root string) ([][]byte, error) {
 	res, err := xshell.RunInC(ctx, root, "git", "for-each-ref",
 		"--format=%(refname) %(objectname)", "refs/heads", "refs/tags", "refs/remotes")
-	if err != nil {
-		return nil, fmt.Errorf("receipt: run git for-each-ref: %w", err)
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("receipt: git for-each-ref exited %d", res.Code)
+	if err := xshell.ExitErr(res, err); err != nil {
+		return nil, fmt.Errorf("receipt: git for-each-ref: %w", err)
 	}
 	var records [][]byte
 	for _, line := range linesOf(res.Stdout) {
@@ -82,11 +79,8 @@ func gitHeadRecord(ctx context.Context, root string) ([]byte, error) {
 
 func jjBookmarkRecords(ctx context.Context, root string) ([][]byte, error) {
 	res, err := xshell.RunInC(ctx, root, "jj", "bookmark", "list", "--all-remotes", "-T", jjBookmarkTemplate)
-	if err != nil {
-		return nil, fmt.Errorf("receipt: run jj bookmark list: %w", err)
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("receipt: jj bookmark list exited %d", res.Code)
+	if err := xshell.ExitErr(res, err); err != nil {
+		return nil, fmt.Errorf("receipt: jj bookmark list: %w", err)
 	}
 	var records [][]byte
 	for _, line := range linesOf(res.Stdout) {

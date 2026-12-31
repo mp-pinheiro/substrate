@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,12 +78,12 @@ func UpdateReceipt(txReceiptPath, stablePath, filter string) error {
 		return fmt.Errorf("update receipt: read: %w", err)
 	}
 	result, err := xshell.RunStdin(context.Background(), "", raw, "jq", "-c", filter)
-	if err != nil {
+	if err := xshell.ExitErr(result, err); err != nil {
 		return fmt.Errorf("update receipt: jq: %w", err)
 	}
 	next := strings.TrimSpace(string(result.Stdout))
-	if result.Code != 0 || !json.Valid([]byte(next)) || !strings.HasPrefix(next, "{") {
-		return fmt.Errorf("update receipt: jq exited %d without a receipt", result.Code)
+	if !json.Valid([]byte(next)) || !strings.HasPrefix(next, "{") {
+		return errors.New("update receipt: jq printed no receipt")
 	}
 	if txReceiptPath != stablePath {
 		if err := WriteJSON(txReceiptPath, next); err != nil {

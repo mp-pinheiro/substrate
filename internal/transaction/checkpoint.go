@@ -588,7 +588,7 @@ func runGate(ctx context.Context, repoRoot string, env []string, args ...string)
 		if report, ok := parseRecoveryReport(output); ok {
 			return output, gateReportError{report: report, code: res.Code}
 		}
-		return output, fmt.Errorf("gate failed with code %d", res.Code)
+		return output, fmt.Errorf("gate: %w", xshell.ExitErr(res, nil))
 	}
 	return output, nil
 }

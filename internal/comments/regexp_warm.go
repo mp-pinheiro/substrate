@@ -43,7 +43,7 @@ func warmRegexps(langs map[string][]string) func() {
 	go func() {
 		licenseStarts()
 		templateVerbs()
-		_ = json.Unmarshal([]byte("[]"), new([]sgMatch))
+		_ = json.Unmarshal([]byte("{}"), new(sgMatch))
 		for _, group := range set {
 			for _, re := range group {
 				if stopped.Load() {
