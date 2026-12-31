@@ -1,12 +1,14 @@
 package comments
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/config"
+	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
 
 type shellKind uint8
@@ -68,6 +70,14 @@ func lexShellComments(name, source string, entry config.LangEntry) ([]sourceToke
 	}
 	x.run()
 	return x.tokens, entry.Mode != "ast" || x.finished()
+}
+
+func parsesInBash(ctx context.Context, name string, content []byte, entry config.LangEntry) bool {
+	if _, lexed := lexShellComments(name, string(content), entry); !lexed {
+		return false
+	}
+	res, err := xshell.RunStdin(ctx, "", content, "bash", "-p", "-n", "-O", "extglob")
+	return err == nil && res.Code == 0
 }
 
 func (x *shellLexer) finished() bool {

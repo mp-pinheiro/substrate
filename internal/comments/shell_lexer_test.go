@@ -71,6 +71,7 @@ func TestHeredocsHideNoLaterComments(t *testing.T) {
 			{"closed before a parenthesis", "x=$(cat <<EOF;\n" + body + "EOF) " + note + note, []int{3, 4}},
 			{"substitution as the delimiter", "cat <<$(a b)\n" + body + "$(a b)\n" + note, []int{4}},
 			{"regular expression", "cat <<EOF;\nEOF\n[[ $x =~ ^(#|a)# ]] " + note, []int{3}},
+			{"extended pattern", "shopt -s extglob\ncat <<EOF>out\n" + body + "EOF\necho +(#|a)\n" + note, []int{6}},
 			{"shift in an array subscript", "x=([1<<0]=a [1<<1]=b)\n" + note, []int{2}},
 			{"space in an array subscript", "cat <<EOF;\nEOF\nx=([a #b]=c)\n" + note, []int{4}},
 			{"brackets in an array", "cat <<EOF;\nEOF\nx=([a #b]* " + note + ")\n" + note, []int{3, 5}},
@@ -85,7 +86,11 @@ func TestHeredocsHideNoLaterComments(t *testing.T) {
 				scanner, lm, root := profileScanner(t, "shell")
 				scanner.cfg.Comment.Policy = config.PolicyDirectives
 				for _, file := range strings.Fields(files) {
-					assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, file, tc.source), tc.want...)
+					got := scanCommentFixture(t, scanner, lm, file, tc.source)
+					if got.Malformed {
+						t.Errorf("%s was marked malformed", file)
+					}
+					assertAuthoredLines(t, got, tc.want...)
 					path := filepath.Join(root, file)
 					if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
 						t.Fatal(err)

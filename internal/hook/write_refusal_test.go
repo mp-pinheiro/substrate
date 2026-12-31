@@ -351,18 +351,20 @@ func TestWriteRefusalUncertainAllows(t *testing.T) {
 	}
 	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json", `{".sh":{"mode":"ast","ast_lang":"bash","markers":["#"]}}`)
 	const name = "job.sh"
-	const open = "cat <<EOF\nx\nEOF\nif true; then\n  echo a\n"
-	const complete = open + "fi\n"
-	writeReadNoteFixture(t, e.repoRoot, name, complete)
-	if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelBlock {
-		t.Fatalf("fixture was not refused on a parseable script: %v", d)
-	}
-	if d := writeFixtureDecision(t, e, name, open+writeTestComment+"\n"); d.Level != policy.LevelAllow {
-		t.Errorf("a script without its closing word was judged as exact: %v", d)
-	}
-	writeReadNoteFixture(t, e.repoRoot, name, open)
-	if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelAllow {
-		t.Errorf("a base without its closing word was judged as exact: %v", d)
+	for _, heredoc := range []string{"cat <<EOF\nx\nEOF\n", "cat <<EOF>out\nx\nEOF\n", "cat <<E\"OF\"\nx\nEOF\n", "cat <<END\nENDPOINT=x\nEND\n"} {
+		open := heredoc + "if true; then\n  echo a\n"
+		complete := open + "fi\n"
+		writeReadNoteFixture(t, e.repoRoot, name, complete)
+		if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelBlock {
+			t.Errorf("%q hid a new comment from the hook: %v", heredoc, d)
+		}
+		if d := writeFixtureDecision(t, e, name, open+writeTestComment+"\n"); d.Level != policy.LevelAllow {
+			t.Errorf("%q without fi was judged as exact: %v", heredoc, d)
+		}
+		writeReadNoteFixture(t, e.repoRoot, name, open)
+		if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelAllow {
+			t.Errorf("a base with %q and no fi was judged as exact: %v", heredoc, d)
+		}
 	}
 }
 

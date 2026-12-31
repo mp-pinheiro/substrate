@@ -143,7 +143,7 @@ func (s *Scanner) ScanWithBase(ctx context.Context, lm *config.LangMap, name str
 			return result, err
 		}
 	}
-	return s.scanSourceMatches(name, entry, content, matches, bundle)
+	return s.scanSourceMatches(ctx, name, entry, content, matches, bundle)
 }
 
 func (s *Scanner) ScanPair(ctx context.Context, lm *config.LangMap, name string, before, after, claimBase []byte) (FileScan, FileScan, error) {
@@ -190,7 +190,7 @@ func (s *Scanner) scanASTPair(ctx context.Context, name string, contents [2][]by
 		if err != nil {
 			return FileScan{}, FileScan{}, err
 		}
-		scans[i], err = s.scanSourceMatches(name, job.entry, contents[i], astSet[job.path], bundle)
+		scans[i], err = s.scanSourceMatches(ctx, name, job.entry, contents[i], astSet[job.path], bundle)
 		if err != nil {
 			return FileScan{}, FileScan{}, err
 		}
@@ -201,10 +201,11 @@ func (s *Scanner) scanASTPair(ctx context.Context, name string, contents [2][]by
 	return scans[0], scans[1], nil
 }
 
-func (s *Scanner) scanSourceMatches(name string, entry config.LangEntry, content []byte, matches []sgMatch, bundle *regexBundle) (FileScan, error) {
+func (s *Scanner) scanSourceMatches(ctx context.Context, name string, entry config.LangEntry, content []byte, matches []sgMatch, bundle *regexBundle) (FileScan, error) {
 	var malformed bool
 	if s.Scoped && entry.Mode == "ast" {
 		matches, malformed = splitSyntaxMatches(matches)
+		malformed = malformed && !parsesInBash(ctx, name, content, entry)
 	}
 	scanned, err := s.scanContent(name, entry, content, matches, bundle, true)
 	scanned.Malformed = malformed
