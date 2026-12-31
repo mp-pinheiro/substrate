@@ -20,7 +20,7 @@ fail_fn() {
     fail=$((fail + 1))
 }
 
-engine=$(engine_build fail_fn "gate-env-probe") || exit 2
+engine=$(engine_build fail_fn "gate-env-probe" "$WORK") || exit 2
 REPO="$WORK/repo"
 scratch_repo_init "$REPO" shell || fail_fn "scratch repo init"
 

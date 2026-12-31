@@ -18,7 +18,7 @@ trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 mkdir -p "$HOME" || exit 9
 
-real_bin=$(engine_build bad "transaction-rollback") || exit 2
+real_bin=$(engine_build bad "transaction-rollback" "$T") || exit 2
 
 mk_git_checkpoint_fixture() {
     local d="$1"

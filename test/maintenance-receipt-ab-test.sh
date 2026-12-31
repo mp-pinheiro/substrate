@@ -23,7 +23,7 @@ fail_fn() {
     fail=$((fail + 1))
 }
 
-BIN=$(mf_engine_build fail_fn "maintenance-receipt-ab") || exit 2
+BIN=$(mf_engine_build fail_fn "maintenance-receipt-ab" "$T") || exit 2
 
 run_verb() {
     local out="$1" err="$2"; shift 2

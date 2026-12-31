@@ -19,7 +19,7 @@ fail_fn() {
     fail=$((fail + 1))
 }
 
-engine=$(engine_build fail_fn "gate-ab-test") || exit 2
+engine=$(engine_build fail_fn "gate-ab-test" "$WORK") || exit 2
 
 printf 'gate-ab: go-only gate verification\n'
 

@@ -102,7 +102,7 @@ if grep -Fq 'gitleaks/gitleaks-action' "$KIT_ROOT/core/ci/github-gate.yml"; then
     fail "consumer CI still carries a second full-history scanner"
 fi
 
-ENGINE_BIN=$(engine_build fail go "$(cat VERSION)") || exit 1
+ENGINE_BIN=$(engine_build fail go "$T" "$(cat VERSION)") || exit 1
 
 assert_key_parity() {
     local repo="$1" label="$2" bash_key go_key

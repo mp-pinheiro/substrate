@@ -21,7 +21,7 @@ assert_refuses() {
 }
 
 command -v go >/dev/null 2>&1 || fail "go is required for the go-leg replay"
-SUBSTRATE_ENGINE_BIN=$(engine_build fail go "$(cat VERSION)") || exit 1
+SUBSTRATE_ENGINE_BIN=$(engine_build fail go "$T" "$(cat VERSION)") || exit 1
 export SUBSTRATE_ENGINE_BIN
 
 source "$KIT_ROOT/core/receipt-lib.sh"

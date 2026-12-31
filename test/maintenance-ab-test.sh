@@ -40,7 +40,7 @@ run_maint_go() {
         bash "$KIT_ROOT/bin/substrate" bootstrap --from-worktree "$@" > "$out" 2> "$err"
 }
 
-BIN=$(mf_engine_build fail_fn "maintenance-ab") || exit 2
+BIN=$(mf_engine_build fail_fn "maintenance-ab" "$T") || exit 2
 
 printf 'maintenance-ab: go-only maintenance transactions\n'
 

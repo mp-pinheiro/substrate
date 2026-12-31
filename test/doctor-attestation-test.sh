@@ -12,10 +12,10 @@ fail() { printf 'doctor-attestation-test FAIL: %s\n' "$1" >&2; exit 1; }
 command -v go >/dev/null 2>&1 || fail "go is required for the doctor attestation oracle"
 KIT_VERSION=$(cat "$KIT_ROOT/VERSION")
 
-STAMPED_BIN=$(engine_build fail stamped "$KIT_VERSION") || exit 1
+STAMPED_BIN=$(engine_build fail stamped "$T" "$KIT_VERSION") || exit 1
 STAMPED_SHA=$(sha256sum "$STAMPED_BIN" | cut -d ' ' -f 1)
 
-DEV_BIN=$(engine_build fail dev "0.0.0-dev") || exit 1
+DEV_BIN=$(engine_build fail dev "$T" "0.0.0-dev") || exit 1
 DEV_VERSION=$("$DEV_BIN" version)
 case "$DEV_VERSION" in
     0.0.0-*) ;;

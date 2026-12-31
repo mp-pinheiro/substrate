@@ -21,7 +21,7 @@ fail_fn() {
     fail=$((fail + 1))
 }
 
-engine_bin=$(engine_build fail_fn "transaction-ab") || exit 2
+engine_bin=$(engine_build fail_fn "transaction-ab" "$WORK") || exit 2
 
 run_checkpoint() {
     local out="$1" err="$2"; shift 2

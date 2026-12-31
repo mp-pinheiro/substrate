@@ -19,7 +19,7 @@ fail_fn() {
     fail=$((fail + 1))
 }
 
-engine_bin=$(engine_build fail_fn "gate-rollback") || exit 2
+engine_bin=$(engine_build fail_fn "gate-rollback" "$WORK") || exit 2
 
 printf 'gate-rollback: go-only gate invocation\n'
 

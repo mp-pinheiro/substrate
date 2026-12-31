@@ -28,7 +28,7 @@ SCRATCH=$(mktemp -d) || ledger_fail "scratch dir"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 
-SUBSTRATE_ENGINE_BIN=$(engine_build ledger_fail go) || exit 1
+SUBSTRATE_ENGINE_BIN=$(engine_build ledger_fail go "$SCRATCH") || exit 1
 export SUBSTRATE_ENGINE_BIN
 export SUBSTRATE_KIT_ROOT="$KIT_ROOT"
 

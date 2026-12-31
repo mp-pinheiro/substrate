@@ -22,7 +22,7 @@ _engine_fixture_sdk_root "$T"
 export XDG_CONFIG_HOME="$T/xdg-config"
 mkdir -p "$XDG_CONFIG_HOME"
 
-real_bin=$(engine_build bad "maintenance-rollback") || exit 2
+real_bin=$(engine_build bad "maintenance-rollback" "$T") || exit 2
 
 mk_git_maintenance_fixture() {
     local d="$1"
