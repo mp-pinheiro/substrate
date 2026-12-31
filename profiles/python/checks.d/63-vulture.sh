@@ -23,7 +23,7 @@ if ! paths_fit_arguments files; then
     write_path_list files "$work/files" vulture
     settings='{}'
     if grep -qs vulture pyproject.toml; then
-        settings=$(python3 -c '
+        settings=$(python3 -I -c '
 import json, tomllib
 with open("pyproject.toml", "rb") as source:
     print(json.dumps(tomllib.load(source).get("tool", {}).get("vulture", {})))

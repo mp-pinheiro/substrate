@@ -11,7 +11,7 @@ var RegistryDigests = map[string]string{
 	"60-shellcheck.sh":             "4fc313bb85e387f8fec1f4b8be1c396fe1d645754b67101bc3da17becdd78ce8",
 	"61-py-syntax.sh":              "22587ebee9c4a703a3c1f48f68ed40a48e901f60457bd9c1931f4123c5afde44",
 	"62-import-linter.sh":          "a3fa6aa92277dfc247fde45337477e968d881be23dc35abd8bbe4e1f81fb761b",
-	"63-vulture.sh":                "d4a468c3a79da68982f1a7ca371f5ede33bf5733f3c38c8da0a49ed82ed407f0",
+	"63-vulture.sh":                "abd1f5bd177df7e83da57890c218fdc95b30b15ba310172a21f045ba443f8015",
 	"64-constructs.sh":             "a1954f9576ae03dbd6a02398f5c29ba1a2863557ab23288926cc3fd5061ba784",
 	"65-python-dependency-lock.sh": "71bf402c9679a092f343c60be4e45f211669ddfd9de9c51707cba26ee7e9273e",
 	"71-kit-tsc.sh":                "4a3546962ea4b88bb9a72c26c86702d13f0badf0e6668a4be8fcb83bf51d9bb4",

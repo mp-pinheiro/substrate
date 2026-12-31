@@ -91,6 +91,7 @@ findings_at_both_ends() {
 
 printf '{}\n' > "$T/langmap.json"
 stubs="$T/stub:$PATH"
+odd_name=$'odd]=====]):gmatch("@") do end local files = {} for file in ((""):rep(0) --[=====[\\n\r"]]'
 
 start_tree .py 'VALUE = 1'
 printf 'def broken(:\n' | tee "${deep}a_bad.py" "${deep}z_bad.py" >/dev/null
@@ -105,13 +106,15 @@ printf 'def handler(request):\n    return 1\n\n\nhandler(1)\n' > "${deep}a_bad.p
 printf 'request = 1\nprint(request)\n' > "${deep}z_bad.py"
 printf 'def keep(ignored):\n    return 1\n\n\nkeep(1)\n' > "${deep}keep.py"
 printf '[tool.vulture]\nignore_names = ["ignored"]\npaths = ["another/tree"]\n' > pyproject.toml
+printf 'raise SystemExit("the check imported json.py from the repository")\n' > json.py
 list_tree python
 run_check "$PATH" python/checks.d/63-vulture.sh
 expect 0
 jq -e '.name == "dead_code" and .value == 0' "$T/metrics" >/dev/null || fail "$CASE recorded $(cat "$T/metrics"), want 0"
-printf 'def handler(never):\n    return 1\n\n\nhandler(1)\n' > "${deep}a_bad.py"
+printf 'def handler(never):\n    return 1\n\n\nhandler(1)\n' | tee "${deep}a_bad.py" "$odd_name.py" >/dev/null
+list_tree python
 run_check "$PATH" python/checks.d/63-vulture.sh
-expect 1 "a_bad.py:1: unused variable 'never'"
+expect 1 "a_bad.py:1: unused variable 'never'" "$odd_name.py:1: unused variable 'never'"
 
 start_tree .ts 'export const value = 1;'
 printf 'export const x = JSON.parse("1") as any;\ndb.execute("SELECT 1");\n' | tee "${deep}a_bad.ts" "${deep}z_bad.ts" >/dev/null
@@ -140,9 +143,10 @@ printf 'print(shared_total)\n' > "${deep}z_bad.lua"
 printf 'allow_defined_top = true\nmax_line_length = false\n' > .luacheckrc
 run_check "$PATH" lua/checks.d/78-luacheck.sh
 expect 0
-printf 'print(never_defined)\n' > "${deep}z_bad.lua"
+printf 'print(never_defined)\n' | tee "${deep}z_bad.lua" "$odd_name.lua" >/dev/null
+list_tree lua
 run_check "$PATH" lua/checks.d/78-luacheck.sh
-expect 1 "accessing undefined variable 'never_defined'"
+expect 1 "z_bad.lua:1:7: accessing undefined variable" "$odd_name.lua:1:7: accessing undefined variable"
 
 start_tree .cpp 'int value() { return 1; }'
 printf 'int value() { return 1; }\n' | tee "${deep}a_bad.cpp" "${deep}z_bad.cpp" >/dev/null

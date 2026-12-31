@@ -22,10 +22,10 @@ if ! paths_fit_arguments files; then
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     {
-        printf 'local files = {}\nfor file in ([=====[\n'
-        printf '%s\n' "${files[@]}"
-        printf ']=====]):gmatch("[^\\n]+") do files[#files + 1] = file end\nbuild = {modules = files}\n'
-    } > "$work/files.rockspec"
+        printf 'build = {modules = {\n' \
+            && printf '%s\n' "${files[@]}" | sed -e 's/[\\"]/\\&/g' -e $'s/\r/\\\\r/g' -e 's/^/"/' -e 's/$/",/' \
+            && printf '}}\n'
+    } > "$work/files.rockspec" || die_infra "could not write the file list for luacheck — the gate cannot pass blind"
     scan=("$work/files.rockspec")
 fi
 out=$(luacheck --no-color "${lc_args[@]}" "${scan[@]}" 2>&1)
