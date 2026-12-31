@@ -122,6 +122,12 @@ printf 'import dags.daily\n' > lib/values.py
 sed -i 's/^root_packages =/Root_Packages:/' .importlinter
 expect 1 "$imports" '-   lib.values -> dags.daily'
 PYTHONPATH=.:$PWD expect 1 "$imports" '-   lib.values -> dags.daily'
+cp .importlinter "$T/importlinter"
+sed -i 's/^Root_Packages/Root_Pakages/' .importlinter
+expect 3 "$imports"
+sed -i 's/^/# /' .importlinter
+expect 0 "$imports"
+mv "$T/importlinter" .importlinter
 mkdir src
 mv lib typing_extensions.py types.py src
 expect 3 "$imports"

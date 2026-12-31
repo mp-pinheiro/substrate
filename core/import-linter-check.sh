@@ -4,7 +4,7 @@ source "$SUBSTRATE_DIR/gate-lib.sh"
 
 [ -n "$(profile_files python | head -n 1)" ] || exit 0
 [ -f "$REPO_ROOT/.importlinter" ] || exit 0
-grep -Eiq '^[[:space:]]*root_packages?[[:space:]]*[=:]' "$REPO_ROOT/.importlinter" || exit 0
+grep -Eq '^[[:space:]]*[^#;[:space:]]' "$REPO_ROOT/.importlinter" || exit 0
 
 require_bin lint-imports "pipx install import-linter"
 require_bin python3 "import-linter needs Python"
