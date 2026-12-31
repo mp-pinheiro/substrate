@@ -26,7 +26,12 @@ for ENGINE in $ENGINES; do
     printf 'print("py")\n' > tool.py
     printf '#!/usr/bin/env python3\nprint("x")\n' > pytool
     chmod +x owned.sh pytool
+    mkdir ledger
+    for f in exact.sh x.sh '[x].sh' '*.sh' other.sh; do printf 'true\n' > "ledger/$f"; done
     "$KIT_ROOT/bin/substrate" init --profile shell,python --vcs git >/dev/null 2>&1 || fail "$ENGINE init failed"
+    jq '.unscanned += ["ledger/exact.sh", "ledger/[x].sh", "ledger/\\*.sh"]' substrate.json > substrate.json.tmp \
+        && mv substrate.json.tmp substrate.json \
+        || fail "$ENGINE ledger seed failed"
     git add -A
     git commit -qm 'feat: seed'
 
@@ -55,6 +60,10 @@ printf "PYTHON: %s\n" "$(profile_files python | LC_ALL=C sort | tr "\n" " ")"
 '
 
     env -u CLAIMS bash -c "$verdict_script" > "$WORK/fallback.txt" || fail "$ENGINE fallback verdicts failed"
+    for verdict in 'n n ledger/exact.sh' 'n n ledger/x.sh' 'n n ledger/*.sh' 'y y ledger/[x].sh' 'y y ledger/other.sh'; do
+        grep -qxF -- "y $verdict" "$WORK/fallback.txt" \
+            || fail "$ENGINE unscanned entries misjudged a file, want 'y $verdict': $(grep ' ledger/' "$WORK/fallback.txt")"
+    done
 
     expected_max=0
     claimed_lines=()

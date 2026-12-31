@@ -158,6 +158,8 @@ func TestMatch(t *testing.T) {
 		{"a[b*c", "a[b*c", true},
 		{"a[\\bc", "a[bc", true},
 		{"a[\\bc", "a[\\bc", false},
+		{"caf\uFFFD.txt", "caf\xe9.txt", true},
+		{"caf\uFFFD.txt", "café.txt", false},
 		{"a[", "a[", true},
 		{"a[", "a", false},
 		{"[!", "[!", true},
@@ -174,6 +176,9 @@ func TestMatch(t *testing.T) {
 	for _, c := range cases {
 		if got := Match(c.pattern, c.name); got != c.want {
 			t.Errorf("Match(%q, %q) = %v, want %v", c.pattern, c.name, got, c.want)
+		}
+		if got := NewSet([]string{"other", "[", c.pattern}).Match(c.name); got != (c.want || c.name == "[") {
+			t.Errorf("a set with %q matches %q = %v, want %v", c.pattern, c.name, got, c.want)
 		}
 	}
 }

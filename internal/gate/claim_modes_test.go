@@ -53,7 +53,7 @@ func TestClaimModeIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !isClaimed(claims, "prose.md") {
+			if !claimedPaths(claims)["prose.md"] {
 				t.Fatal("Markdown claim missing from the table")
 			}
 			if !strings.Contains(string(claims), `"owner":"publication"`) {

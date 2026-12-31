@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/mp-pinheiro/substrate/internal/bashglob"
 )
 
 type Mode int
@@ -357,19 +355,7 @@ func DocsGlobMatch(glob, rel string) bool {
 }
 
 func (c *Config) Unscans(rel string) bool {
-	if !anyGlob(c.Unscanned, rel) {
-		return false
-	}
-	return c.baseUnscanned == nil || anyGlob(*c.baseUnscanned, rel)
-}
-
-func anyGlob(globs []string, rel string) bool {
-	for _, glob := range globs {
-		if glob != "" && bashglob.Match(glob, rel) {
-			return true
-		}
-	}
-	return false
+	return c.unscanned.Match(rel) && (c.comparison == nil || c.comparison.unscanned.Match(rel))
 }
 
 func Stricter(base, cand *Config) *Config {
@@ -397,8 +383,6 @@ func Stricter(base, cand *Config) *Config {
 		out.Comment.TaskFormats = union(base.Comment.TaskFormats, cand.Comment.TaskFormats)
 	}
 	out.CommentTags = intersect(base.CommentTags, cand.CommentTags)
-	baseUnscanned := append([]string(nil), base.Unscanned...)
-	out.baseUnscanned = &baseUnscanned
 	if base.Prose.Preset == PresetStrict {
 		out.Prose.Preset = PresetStrict
 	}

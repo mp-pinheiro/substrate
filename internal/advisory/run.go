@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -104,12 +103,7 @@ func (r repo) source(path string) (source, bool) {
 			return source{}, false
 		}
 	}
-	for _, glob := range r.cfg.Unscanned {
-		if bashglob.Match(glob, path) {
-			return source{}, false
-		}
-	}
-	if !r.regular(path) {
+	if r.cfg.Unscans(path) || !r.regular(path) {
 		return source{}, false
 	}
 	entry, ok := r.langs.EntryFor(filepath.Join(r.root, path))

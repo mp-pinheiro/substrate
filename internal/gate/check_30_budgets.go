@@ -33,7 +33,7 @@ func check30Budgets(ctx context.Context, inv []string, claims []byte, env map[st
 	if cfg.Budgets.MaxFileLines == 0 {
 		return 0, nil, "budgets opted out in substrate.json (max_file_lines: 0)", nil
 	}
-	unscanned := loadUnscanned2(configPath)
+	unscanned := loadUnscanned(configPath)
 	strict := kitver.Major(env["REPO_ROOT"]) >= 1
 	source := make(map[string]bool)
 	for _, line := range strings.Split(string(claims), "\n") {
@@ -52,7 +52,7 @@ func check30Budgets(ctx context.Context, inv []string, claims []byte, env map[st
 	over := make([]offender, 0, 8)
 
 	for _, f := range inv {
-		if !source[f] || isUnscanned2(f, unscanned) {
+		if !source[f] || unscanned.match(f) {
 			continue
 		}
 		fullPath := filepath.Join(env["REPO_ROOT"], f)

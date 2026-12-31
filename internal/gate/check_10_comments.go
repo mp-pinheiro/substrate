@@ -41,10 +41,10 @@ func check10Comments(ctx context.Context, inventory []string, claims []byte, env
 	if err != nil {
 		return 0, nil, "", nil
 	}
-	unscanned := loadUnscanned2(paths.ConfigPath)
+	unscanned := loadUnscanned(paths.ConfigPath)
 	scanFiles := files[:0]
 	for _, f := range files {
-		if isUnscanned2(f, unscanned) {
+		if unscanned.match(f) {
 			continue
 		}
 		scanFiles = append(scanFiles, f)

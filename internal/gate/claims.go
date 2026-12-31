@@ -79,7 +79,7 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 		shebangRows = append(shebangRows, resolvedShebang{interps: sb.Match, entry: e})
 	}
 
-	scopesActive := scopesActive(configPath)
+	scopes := loadScopes(configPath)
 
 	f, err := os.Open(inventoryPath)
 	if err != nil {
@@ -126,7 +126,7 @@ func BuildClaims(repoRoot, langmapPath, configPath, inventoryPath, claimsOut str
 		if !ok {
 			continue
 		}
-		if scopesActive && !scopeAllows(path, entry.Profile, repoRoot, configPath) {
+		if !scopeAllows(scopes, path, entry.Profile) {
 			continue
 		}
 		entryJSON := entry.Raw
@@ -270,37 +270,27 @@ func shebangInterp(path string, modern bool) string {
 	return name
 }
 
-func scopesActive(configPath string) bool {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return false
-	}
-	var cfg struct {
-		Scopes map[string]interface{} `json:"scopes"`
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return false
-	}
-	return len(cfg.Scopes) > 0
-}
-
 type scopeEntry struct {
 	Profiles []string `json:"profiles"`
 }
 
-func scopeAllows(path, profile, repoRoot, configPath string) bool {
+func loadScopes(configPath string) map[string]scopeEntry {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
-		return true
+		return nil
 	}
 	var cfg struct {
 		Scopes map[string]scopeEntry `json:"scopes"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return true
+		return nil
 	}
+	return cfg.Scopes
+}
+
+func scopeAllows(scopes map[string]scopeEntry, path, profile string) bool {
 	restricted := false
-	for scopePath, entry := range cfg.Scopes {
+	for scopePath, entry := range scopes {
 		if strings.HasPrefix(path, scopePath) {
 			restricted = true
 			for _, p := range entry.Profiles {

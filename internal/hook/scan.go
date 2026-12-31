@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/comments"
 	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/gate"
@@ -21,15 +20,6 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/vcs"
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
-
-func matchesAny(globs []string, path string) bool {
-	for _, g := range globs {
-		if bashglob.Match(g, path) {
-			return true
-		}
-	}
-	return false
-}
 
 func isDeleteStatus(kind vcs.Kind, status string) bool {
 	if kind == vcs.KindJJ {
@@ -249,7 +239,7 @@ func changedFilesScan(ctx context.Context, e env, payload hookPayload) ([]byte, 
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if matchesAny(cfg.Unscanned, path) {
+		if cfg.Unscans(path) {
 			continue
 		}
 		key := path + "|" + sigFile(full)

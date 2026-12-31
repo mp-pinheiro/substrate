@@ -45,12 +45,14 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 	json.Unmarshal(langmapData, &langmap)
 
 	shebangInterps := parseShebang2(langmap)
+	claimed := claimedPaths(claims)
+	unscanned := newUnscannedPaths(cfg.Unscanned)
 	var findings []string
 	rc := 0
 	inputs, _ := ctx.Value(gateBaseKey{}).(*slopGateInputs)
 
 	for _, f := range inv {
-		if f == ownerPath || isClaimed(claims, f) {
+		if f == ownerPath || claimed[f] {
 			continue
 		}
 		ext := filepath.Ext(f)
@@ -73,14 +75,7 @@ func check05Unclaimed(ctx context.Context, inv []string, claims []byte, env map[
 				continue
 			}
 		}
-		skip := false
-		for _, g := range cfg.Unscanned {
-			if matchUnscannedShell(g, f) {
-				skip = true
-				break
-			}
-		}
-		if skip {
+		if unscanned.match(f) {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(repoRoot, f))
@@ -121,65 +116,14 @@ func (in *slopGateInputs) claimedAcrossBase(ctx context.Context, root, name stri
 	return claimed, nil
 }
 
-func isClaimed(claims []byte, path string) bool {
-	if claims == nil {
-		return false
-	}
-	lines := strings.Split(string(claims), "\n")
-	for _, line := range lines {
-		idx := strings.IndexByte(line, 0x1f)
-		if idx < 0 {
-			continue
-		}
-		if line[:idx] == path {
-			return true
+func claimedPaths(claims []byte) map[string]bool {
+	paths := make(map[string]bool)
+	for _, line := range strings.Split(string(claims), "\n") {
+		if path, _, ok := strings.Cut(line, "\x1f"); ok {
+			paths[path] = true
 		}
 	}
-	return false
-}
-
-func matchUnscannedShell(pattern, name string) bool {
-	match, err := filepath.Match(pattern, name)
-	if err == nil && match {
-		return true
-	}
-	if strings.HasPrefix(pattern, "*.") {
-		return strings.HasSuffix(name, pattern[1:])
-	}
-	if strings.Contains(pattern, "**") {
-		return matchGlobstar2(pattern, name)
-	}
-	if strings.HasSuffix(pattern, "/*") {
-		return strings.HasPrefix(name, pattern[:len(pattern)-1])
-	}
-	return false
-}
-
-func matchGlobstar2(pattern, name string) bool {
-	patParts := strings.Split(pattern, "/")
-	nameParts := strings.Split(name, "/")
-	return matchGlobstarRec2(patParts, nameParts)
-}
-
-func matchGlobstarRec2(pat, name []string) bool {
-	if len(pat) == 0 {
-		return len(name) == 0
-	}
-	if pat[0] == "**" {
-		for i := 0; i <= len(name); i++ {
-			if matchGlobstarRec2(pat[1:], name[i:]) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(name) == 0 {
-		return false
-	}
-	if match, _ := filepath.Match(pat[0], name[0]); !match {
-		return false
-	}
-	return matchGlobstarRec2(pat[1:], name[1:])
+	return paths
 }
 
 func parseShebang2(langmap map[string]interface{}) map[string]bool {

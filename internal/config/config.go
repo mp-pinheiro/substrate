@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mp-pinheiro/substrate/internal/bashglob"
 	"github.com/mp-pinheiro/substrate/internal/fastio"
 )
 
@@ -58,7 +59,7 @@ type Config struct {
 	basePolicyErr     error
 	comparison        *Config
 	disabledChecks    []string
-	baseUnscanned     *[]string
+	unscanned         bashglob.Set
 }
 
 var defaultCommentTags = []string{"SAFETY:", "WHY:", "PERF:", "HACK:"}
@@ -93,6 +94,7 @@ func parseConfig(path string, data []byte, legacyPaths bool) (*Config, error) {
 		cfg := &Config{Present: true}
 		decodeStringSlice(top["profiles"], &cfg.Profiles)
 		decodeStringSlice(top["unscanned"], &cfg.Unscanned)
+		cfg.unscanned = bashglob.NewSet(cfg.Unscanned)
 		if legacyPaths {
 			decodeStringSlice(top["protected_paths"], &cfg.ProtectedPaths)
 			decodeStringSlice(top["ask_paths"], &cfg.AskPaths)

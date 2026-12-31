@@ -44,9 +44,10 @@ func advisoryInputs(root, vendor string) (*advisoryTree, error) {
 }
 
 func (tree *advisoryTree) sourcePaths() []string {
+	unscanned := newUnscannedPaths(tree.cfg.Unscanned)
 	var source []string
 	for _, path := range tree.paths {
-		if !isUnscanned2(path, tree.cfg.Unscanned) {
+		if !unscanned.match(path) {
 			source = append(source, path)
 		}
 	}
