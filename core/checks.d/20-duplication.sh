@@ -30,11 +30,35 @@ protect_dash_paths files
 min_tokens=$(cfg '.duplication.min_tokens')
 [ -n "$min_tokens" ] || min_tokens=35
 
-report_dir=$(mktemp -d)
-out=$("${JSCPD[@]}" --min-tokens "$min_tokens" --reporters json --output "$report_dir" "${files[@]}" 2>&1)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+safe_argument_bytes=524288
+scan=("${files[@]}")
+printf '%s\n' "${files[@]}" > "$work/files"
+if [ "$(wc -c < "$work/files")" -gt "$safe_argument_bytes" ]; then
+    jq -Rr . "$work/files" | cmp -s - "$work/files" \
+        || die_infra "a source file name is not UTF-8, and jscpd cannot read one from a list this long — the gate cannot pass blind"
+    if ! "${JSCPD[@]}" --debug > "$work/settings.json" 2> "$work/settings.log" \
+        || ! jq -e --arg root "$(pwd -P)" --rawfile files "$work/files" '
+            ($root | gsub("(?<meta>[][{}*?\\\\])"; "\\\(.meta)") + "/**/") as $inside
+            | with_entries(.key |= gsub("_(?<first>.)"; .first | ascii_upcase))
+            | .ignorePattern = .ignorePatterns
+            | .maxSize |= tostring
+            | .ignore |= map($inside + sub("^/+"; ""))
+            | if (.pattern // "") == "" then del(.pattern) else .pattern |= $inside + sub("^(\\./)+"; "") end
+            | .path = [$files | rtrimstr("\n") | split("\n")[] | "\($root)/\(.)"]
+            | del(.paths, .ignorePatterns, .outputDir, .reporters, .workers)
+        ' "$work/settings.json" > "$work/config.json"; then
+        cat "$work/settings.log"
+        die_infra "jscpd did not report its settings — the gate cannot pass blind"
+    fi
+    scan=(--config "$work/config.json")
+fi
+
+out=$("${JSCPD[@]}" --min-tokens "$min_tokens" --reporters json --output "$work" "${scan[@]}" 2>&1)
 rc=$?
-pct=$(jq -r '.statistics.total.percentage' "$report_dir/jscpd-report.json" 2>/dev/null)
-rm -rf "$report_dir"
+pct=$(jq -r '.statistics.total.percentage' "$work/jscpd-report.json" 2>/dev/null)
 
 if [ "$rc" -ne 0 ] || [ -z "$pct" ] || [ "$pct" = "null" ]; then
     printf '%s\n' "$out"
