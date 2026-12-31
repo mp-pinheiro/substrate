@@ -9,6 +9,14 @@ import (
 	"github.com/mp-pinheiro/substrate/internal/config"
 )
 
+type pathEffect uint8
+
+const (
+	writeFile pathEffect = iota
+	writeTree
+	writePathspec
+)
+
 type cwdState int
 
 const (
@@ -33,11 +41,12 @@ type finding struct {
 }
 
 type shEnv struct {
-	vars    map[string][]string
-	outside map[string]bool
-	tainted map[string]*finding
-	cwd     string
-	state   cwdState
+	vars       map[string][]string
+	outside    map[string]bool
+	tainted    map[string]*finding
+	cwd        string
+	state      cwdState
+	cwdAssumed bool
 }
 
 func newShEnv(cwd string) *shEnv {
@@ -49,7 +58,7 @@ func newShEnv(cwd string) *shEnv {
 }
 
 func (e *shEnv) clone() *shEnv {
-	c := &shEnv{vars: make(map[string][]string, len(e.vars)), outside: make(map[string]bool, len(e.outside)), tainted: make(map[string]*finding, len(e.tainted)), cwd: e.cwd, state: e.state}
+	c := &shEnv{vars: make(map[string][]string, len(e.vars)), outside: make(map[string]bool, len(e.outside)), tainted: make(map[string]*finding, len(e.tainted)), cwd: e.cwd, state: e.state, cwdAssumed: e.cwdAssumed}
 	for k, v := range e.vars {
 		c.vars[k] = v
 	}
@@ -102,10 +111,22 @@ func (v *wordValue) appendAll(options []string) {
 	v.values = next
 }
 
+func (j *judge) homeDir(env *shEnv) string {
+	homes := env.vars["HOME"]
+	switch {
+	case env.outside["HOME"]:
+		return ""
+	case len(homes) > 0:
+		return homes[0]
+	}
+	return j.home
+}
+
 func (j *judge) resolve(w shWord, env *shEnv) wordValue {
 	v := wordValue{values: []string{""}, static: true}
 	var text strings.Builder
 	for i, part := range w.parts {
+		leading := text.Len() == 0
 		switch part.kind {
 		case partLiteral:
 			text.WriteString(part.text)
@@ -114,8 +135,14 @@ func (j *judge) resolve(w shWord, env *shEnv) wordValue {
 				v.appendAll([]string{lit})
 				continue
 			}
-			if i == 0 && j.home != "" && (lit == "~" || strings.HasPrefix(lit, "~/")) {
-				lit = j.home + lit[1:]
+			if i == 0 && (lit == "~" || strings.HasPrefix(lit, "~/")) {
+				if env.outside["HOME"] {
+					v.static, v.outside = false, true
+					continue
+				}
+				if home := j.homeDir(env); home != "" {
+					lit = home + lit[1:]
+				}
 			}
 			if strings.ContainsAny(lit, "*?[") {
 				v.glob = true
@@ -123,25 +150,44 @@ func (j *judge) resolve(w shWord, env *shEnv) wordValue {
 			v.appendAll(braceExpand(lit))
 		case partVar:
 			text.WriteString("$" + part.text)
-			if f := env.tainted[part.text]; f != nil && w.soleExpansion() != nil {
-				v.taint = f
-			}
+			f := env.tainted[part.text]
+			values := env.vars[part.text]
 			switch {
+			case f != nil:
+				v.static = false
+				if w.soleExpansion() != nil {
+					v.taint = f
+				}
 			case part.text == "PWD" && env.state == cwdKnown:
 				v.appendAll([]string{env.cwd})
-			case part.text == "HOME" && j.home != "":
+			case part.text == "HOME" && len(values) == 0 && !env.outside["HOME"] && j.home != "":
 				v.appendAll([]string{j.home})
-			case len(env.vars[part.text]) > 0:
-				v.appendAll(env.vars[part.text])
+			case len(values) > 0 && (part.fallback == nil || len(values) != 1 || values[0] != ""):
+				v.appendAll(values)
+			case part.fallback != nil && !env.outside[part.text]:
+				fallback := j.resolve(*part.fallback, env)
+				v.appendAll(fallback.values)
+				v.static = v.static && fallback.static
+				v.glob = v.glob || fallback.glob && !part.quoted
+				v.substs = append(v.substs, fallback.substs...)
 			default:
 				v.static = false
-				v.outside = v.outside || (i == 0 && env.outside[part.text])
+				v.outside = v.outside || leading && env.outside[part.text]
 			}
 		case partSubst:
 			text.WriteString(part.text)
 			v.substs = append(v.substs, part.text)
-			if strings.TrimSpace(part.text) == "pwd" && env.state == cwdKnown {
-				v.appendAll([]string{env.cwd})
+			dir := ""
+			if env.state == cwdKnown {
+				switch strings.TrimSpace(part.text) {
+				case "pwd":
+					dir = env.cwd
+				case "git rev-parse --show-toplevel":
+					dir = enclosingRepo(env.cwd)
+				}
+			}
+			if dir != "" {
+				v.appendAll([]string{dir})
 			} else {
 				v.static = false
 			}
@@ -198,21 +244,31 @@ func braceExpand(lit string) []string {
 }
 
 func (j *judge) classifyWord(v wordValue, env *shEnv) *finding {
+	return j.classifyWordAs(v, env, writeFile)
+}
+
+func (j *judge) classifyWordAs(v wordValue, env *shEnv, effect pathEffect) *finding {
 	if v.taint != nil {
 		return v.taint
 	}
 	if !v.static {
 		return nil
 	}
+	var found *finding
 	for _, value := range v.values {
-		if f := j.classifyValue(value, v.glob, env); f != nil {
-			return f
+		found = preferFinding(found, j.classifyValueAs(value, v.glob, env, effect))
+		if found != nil && found.level == LevelBlock {
+			break
 		}
 	}
-	return nil
+	return found
 }
 
 func (j *judge) classifyValue(value string, glob bool, env *shEnv) *finding {
+	return j.classifyValueAs(value, glob, env, writeFile)
+}
+
+func (j *judge) classifyValueAs(value string, glob bool, env *shEnv, effect pathEffect) *finding {
 	if value == "" {
 		return nil
 	}
@@ -229,34 +285,21 @@ func (j *judge) classifyValue(value string, glob bool, env *shEnv) *finding {
 	default:
 		return j.classifyText(value)
 	}
-	if !glob || !strings.ContainsAny(abs, "*?[") {
-		return j.classifyAbs(abs, strings.HasSuffix(value, "/"))
+	if glob && strings.ContainsAny(abs, "*?[") {
+		return j.classifyGlob(strings.ReplaceAll(abs, "**", "*"), effect)
 	}
-	pattern := strings.ReplaceAll(abs, "**", "*")
-	if dir := filepath.Dir(pattern[:strings.IndexAny(pattern, "*?[")] + "x"); !j.dirReaches(dir) && !guardDirectory(dir) {
-		return nil
+	if effect == writeTree {
+		return j.classifyTree(abs, strings.HasSuffix(value, "/"))
 	}
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil
-	}
-	for i, match := range matches {
-		if i >= maxGlobMatches {
-			break
-		}
-		if hiddenFromGlob(pattern, match) {
-			continue
-		}
-		if f := j.classifyAbs(match, false); f != nil {
-			return f
-		}
-	}
-	return nil
+	return j.classifyAbs(abs, strings.HasSuffix(value, "/"), effect == writePathspec)
 }
 
-func (j *judge) classifyAbs(abs string, dirHint bool) *finding {
+func (j *judge) classifyAbs(abs string, dirHint, tree bool) *finding {
 	var guard *finding
-	for _, candidate := range [2]string{abs, j.realPath(abs)} {
+	for i, candidate := range [2]string{abs, j.realPath(abs)} {
+		if i != 0 && candidate == abs {
+			break
+		}
 		if guard == nil {
 			guard = guardFinding(candidate)
 		}
@@ -282,7 +325,7 @@ func (j *judge) classifyAbs(abs string, dirHint bool) *finding {
 			info, statErr := os.Stat(candidate)
 			dir = statErr == nil && info.IsDir()
 		}
-		if f := classifyRel(rel, cfg, dir); f != nil {
+		if f := classifyRel(rel, cfg, dir, tree); f != nil {
 			return f
 		}
 	}
@@ -341,7 +384,7 @@ func hasKitComponent(rel string) bool {
 		strings.HasSuffix(rel, "/"+kitDirName) || strings.Contains(rel, "/"+kitDirName+"/")
 }
 
-func classifyRel(rel string, cfg *config.Config, dir bool) *finding {
+func classifyRel(rel string, cfg *config.Config, dir, tree bool) *finding {
 	base := filepath.Base(rel)
 	switch {
 	case hasKitComponent(rel):
@@ -361,7 +404,7 @@ func classifyRel(rel string, cfg *config.Config, dir bool) *finding {
 			}
 		}
 		for _, c := range cfg.Contracts {
-			if c.MatchOutput(dir, rel) != "" {
+			if c.MatchOutput(tree && dir, rel) != "" {
 				return &finding{level: LevelBlock, path: rel, label: "contract"}
 			}
 		}
@@ -407,7 +450,7 @@ func (j *judge) classifyText(value string) *finding {
 		}
 		cfg = j.bash.activate(root)
 	}
-	if f := classifyRel(rel, cfg, strings.HasSuffix(value, "/")); f != nil {
+	if f := classifyRel(rel, cfg, strings.HasSuffix(value, "/"), false); f != nil {
 		return f
 	}
 	if filepath.Base(rel) == policyFileName {

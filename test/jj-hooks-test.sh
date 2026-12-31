@@ -10,7 +10,7 @@ export KIT_ROOT
 fail() { printf 'jj-hooks-test FAIL: %s\n' "$1" >&2; exit 1; }
 
 probe() {
-    printf '{"tool_input": {"command": "%s"}, "description": "commit with git add polluting the raw json"}' "$1" \
+    jq -cn --arg command "$1" '{hook_event_name:"PreToolUse",tool_name:"Bash",session_id:"fixture",tool_input:{command:$command},description:"commit with git add polluting the raw json"}' \
         | ( cd "$2" && substrate-engine hook "$3" )
 }
 
@@ -33,4 +33,15 @@ probe 'git commit -m x' "$T/git-repo" enforce-jj; [ $? -eq 0 ] || fail "git-only
 probe 'git push origin main' "$T/git-repo" enforce-jj; [ $? -eq 0 ] || fail "git-only repo: git push wrongly blocked"
 probe 'jj commit -m wip' "$T/git-repo" enforce-conventional-commits; [ $? -eq 0 ] || fail "git-only repo: conv guard wrongly active"
 
-printf 'jj-hooks-test: 12 cases green (blocks, allows, git-only bypass)\n'
+mkdir -p "$T/jj-repo/.substrate"
+printf '1.0.0\n' > "$T/jj-repo/.substrate/VERSION"
+for command in 'git add example.txt' 'git stash' 'git restore example.txt'; do
+    rc=0
+    reason=$(probe "$command" "$T/jj-repo" enforce-jj 2>&1) || rc=$?
+    [[ "$rc" -eq 2 && "$reason" == *'run substrate checkpoint with your current lifecycle session ID'* && "$reason" != *substrate_checkpoint* ]] \
+        || fail "Claude remedy for $command was not actionable: $reason"
+done
+probe "substrate checkpoint --session fixture --message 'feat(auth): add login'" "$T/jj-repo" protect-command \
+    || fail "guard refused the suggested checkpoint with a conventional message"
+
+printf 'jj-hooks-test: Git and jj permission checks passed, including the Claude checkpoint remedy\n'

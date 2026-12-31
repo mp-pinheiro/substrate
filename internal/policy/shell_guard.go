@@ -22,11 +22,11 @@ func baselineFlagDecision(cmd string) (Decision, bool) {
 	if !matchAnyLine(reBaselineFlags, cmd) {
 		return allow(), false
 	}
-	return baselineMutationDecision(cmd), true
+	return baselineMutationDecision(sanctionedBaselineCommand(cmd)), true
 }
 
-func baselineMutationDecision(cmd string) Decision {
-	if !sanctionedBaselineCommand(cmd) {
+func baselineMutationDecision(sanctioned bool) Decision {
+	if !sanctioned {
 		return block("BLOCKED: only a standalone substrate or substrate-engine command may move the ratchet baseline (--accept-regression, --update-baseline or --tighten); other programs, chains, pipes, redirections and substitutions are blocked so the reviewed command is the whole command\n")
 	}
 	return ask("Bash command moves the ratchet baseline (--accept-regression, --update-baseline or --tighten): it raises a ceiling or grandfathers debt, and the result lands in substrate-baseline.json. Approve only after reviewing the metric and the reason.")
@@ -53,7 +53,7 @@ func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decisio
 		findings = analysis.findings
 	} else {
 		if hasDirectCommit(in.Command, in.RepoRoot) {
-			return directCommitDecision()
+			return directCommitDecision(in.RepoRoot, "")
 		}
 		opaque := opaque(in.Command, cfg)
 		if opaque != nil && opaque.level == LevelBlock {
@@ -67,7 +67,7 @@ func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decisio
 	for _, f := range findings {
 		switch {
 		case f.label == "direct commit":
-			return directCommitDecision()
+			return directCommitDecision(in.RepoRoot, f.path)
 		case f.label == "baseline merge driver":
 			return block("BLOCKED: run the baseline merge driver through Git, or use substrate baseline resolve\n")
 		case f.level == LevelBlock && f.label == guardInstalled:
@@ -80,11 +80,12 @@ func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decisio
 			asked = f
 		}
 	}
-	if analysis != nil && analysis.baselineUpdate {
-		return baselineMutationDecision(in.Command)
-	}
-	if d, hit := baselineFlagDecision(in.Command); hit {
-		return d
+	if analysis == nil {
+		if d, hit := baselineFlagDecision(in.Command); hit {
+			return d
+		}
+	} else if analysis.baselineUpdate {
+		return baselineMutationDecision(analysis.baselineStandalone)
 	}
 	switch {
 	case asked == nil:

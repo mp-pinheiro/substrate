@@ -38,10 +38,16 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 
 	legacy := kitMajor < 1
 	var analysis *judge
-	shellCfg := cfg
+	var shellCfg *config.Config
 	if !legacy {
-		if !configPresent || configCorrupt || (cfg != nil && !cfg.PathRulesValid(kitMajor)) {
-			shellCfg = nil
+		if configPresent {
+			if configCorrupt {
+				cfg = nil
+			}
+			if d := InvalidConfigDecision(cfg); d.Level == LevelBlock {
+				return d
+			}
+			shellCfg = regenShellConfig(cfg, in.Command, EffectiveCwd(in.RepoRoot, in.Cwd), in.RepoRoot)
 		}
 		analysis = judgeShell(in, shellCfg)
 	}
@@ -118,31 +124,64 @@ func protectCommandAt(kitMajor int, in Input, cfg *config.Config, configPresent,
 
 func commandPreflight(in Input, legacy bool, analysis *judge) Decision {
 	cmd := in.Command
-	if matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
+	if analysis != nil && analysis.verifyDenied ||
+		analysis == nil && matchAnyLine(reVerifyMention, cmd) && !matchAnyLine(reVerifyExact, cmd) {
 		return block("BLOCKED: run substrate verify directly and unmodified; pipes, redirects, and chained commands can hide a failing verdict\n")
 	}
 	if legacy && hasDirectCommit(cmd, in.RepoRoot) {
 		return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification; do not run jj commit, jj describe, jj squash, or git commit directly. If the harness checkpoint cannot own the path (work in another governed repo), run: ./bin/substrate checkpoint --message <msg> --path <path>\n")
 	}
-	if matchAnyLine(reCheckpointSh, cmd) {
+	omp := !legacy && ompSession(in.SessionID)
+	if analysis != nil && analysis.checkpointScript || analysis == nil && matchAnyLine(reCheckpointSh, cmd) {
+		if omp {
+			return ompTransactionRefusal("checkpoint", in.RepoRoot, "Bash cannot invoke the vendored checkpoint script directly.")
+		}
 		return block("BLOCKED: invoke checkpoints through the harness lifecycle, not the vendored script directly\n")
 	}
 	if d, blocked := checkpointBinding(in, analysis); blocked {
+		if omp {
+			return ompTransactionRefusal("checkpoint", in.RepoRoot, "This Bash checkpoint is not bound to the current omp session.")
+		}
 		return d
 	}
-	if matchAnyLine(reRestructureCmd, cmd) {
-		if d, blocked := checkSessionBinding(in.SessionID, cmd, "restructure"); blocked {
-			return d
+	if d, blocked := restructureBinding(in, analysis); blocked {
+		if omp {
+			return ompTransactionRefusal("restructure", in.RepoRoot, "This Bash restructure is not bound to the current omp session.")
 		}
+		return d
 	}
-	if matchAnyLine(reRestructureSh, cmd) {
+	if analysis != nil && analysis.restructureScript || analysis == nil && matchAnyLine(reRestructureSh, cmd) {
+		if omp {
+			return ompTransactionRefusal("restructure", in.RepoRoot, "Bash cannot invoke the vendored restructure script directly.")
+		}
 		return block("BLOCKED: invoke restructures through the harness lifecycle, not the vendored script directly\n")
 	}
 	return allow()
 }
 
-func directCommitDecision() Decision {
-	return block("BLOCKED: commits must use the Substrate checkpoint transaction after direct verification. Use the sanctioned restructure tool to rewrite session-owned commits.\n")
+func restructureBinding(in Input, analysis *judge) (Decision, bool) {
+	if analysis == nil {
+		if !matchAnyLine(reRestructureCmd, in.Command) {
+			return allow(), false
+		}
+		return checkSessionBinding(in.SessionID, in.Command, "restructure")
+	}
+	for _, bound := range analysis.restructureSessions {
+		if d, blocked := sessionBinding(in.SessionID, "restructure", bound == in.SessionID); blocked {
+			return d, true
+		}
+	}
+	return allow(), false
+}
+func directCommitDecision(root, target string) Decision {
+	if target != "" {
+		root = target
+	}
+	const checkpoint = "BLOCKED: commits must use the Substrate checkpoint transaction after direct verification."
+	if isJJRepo(root) {
+		return block(checkpoint + " Use the sanctioned restructure tool to rewrite session-owned commits.\n")
+	}
+	return block(checkpoint + "\n")
 }
 
 var (

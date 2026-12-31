@@ -19,11 +19,11 @@ writeFileSync(note, "alpha\r\nbeta\r\n");
 const cases: [tool: string, input: object, reason: string][] = [
 	["write", { path: note, content: `alpha\n${"#"} The API retries after a deploy.\n` }, ""],
 	["write", { path: "../note.yml", content: "alpha\n" }, ""],
-	["write", { path: `${note}:member`, content: "alpha\n" }, refused],
+	["write", { path: `${note}:member`, content: "alpha\n" }, "contains a colon (:)"],
 	["edit", { path: note, old_string: "alpha", new_string: "beta" }, ""],
 	["edit", { input: script(note) }, ""],
 	["edit", { input: script(note) + script(guarded) }, listed],
-	["edit", { input: script(`${join(dirname(repo), "CLAUDE.md")}\u0085`) }, refused],
+	["edit", { input: script(`${join(dirname(repo), "CLAUDE.md")}\u0085`) }, "U+0085"],
 	["edit", { path: note, edits: [{ op: "update", rename: arrival, diff: "@@\n-alpha\n+gamma" }] }, refused],
 	["edit", { path: inside, edits: [{ op: "update", rename: `${note}.moved` }] }, refused],
 	["edit", { input: `*** Begin Patch\n*** Update File: ${note}\n*** Move to: ${arrival}\n@@\n-alpha\n+gamma\n*** End Patch` }, refused],
@@ -52,12 +52,14 @@ const nested = join(repo, "nested");
 mkdirSync(deep);
 mkdirSync(join(nested, ".substrate"), { recursive: true });
 writeFileSync(join(nested, ".substrate/VERSION"), "0.4.7\n");
-for (const [file_path, cwd, exitCode] of [[note, repo, 0], [note, deep, 0], [join(nested, "a.yml"), deep, 2]] as const) {
+for (const [file_path, cwd, exitCode, reason] of [[note, repo, 0, ""], [note, deep, 0, ""], [join(nested, "a.yml"), deep, 2, ""], [`${note}\u00a0copy`, repo, 2, "U+00A0"]] as const) {
 	const claude = Bun.spawnSync([process.env.SUBSTRATE_ENGINE_BIN!, "hook", "protect-paths"], {
 		cwd, stdout: "pipe", stderr: "pipe",
 		stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Write", cwd, tool_input: { file_path, content: "alpha\n" } })),
 	});
-	if (claude.exitCode !== exitCode) throw new Error(`Claude Write to ${file_path} from ${cwd}: expected exit ${exitCode}, got ${claude.exitCode} ${claude.stderr}`);
+	if (claude.exitCode !== exitCode || !String(claude.stderr).includes(reason)) {
+		throw new Error(`Claude Write to ${file_path} from ${cwd}: expected exit ${exitCode} and ${reason}, got ${claude.exitCode} ${claude.stderr}`);
+	}
 }
 rmSync(deep, { recursive: true, force: true });
 rmSync(nested, { recursive: true, force: true });

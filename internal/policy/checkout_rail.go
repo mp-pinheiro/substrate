@@ -24,10 +24,28 @@ func checkoutRail(ctx context.Context, session string, otherOwned func(metadata,
 			return block("BLOCKED: cannot read session ownership for jj checkout %s: %v\n", root, err)
 		}
 		if other != "" {
-			return block("BLOCKED: jj would change checkout %s while this session has owned work in %s. Verify there directly, then run %s. For other jj changes, retry there without a repository override.\n", root, other, SessionCheckpointCommand(other, ledgerSession))
+			const conflict = "BLOCKED: jj would change checkout %s while this session has owned work in %s. "
+			if ompSession(session) {
+				return block(conflict+"Verify there directly, then use the substrate_checkpoint tool with checkout set to %q.\n", root, other, other)
+			}
+			return block(conflict+"Verify there directly, then run %s. For other jj changes, retry there without a repository override.\n", root, other, SessionCheckpointCommand(other, ledgerSession))
 		}
 		return allow()
 	}
+}
+
+func ompSession(session string) bool {
+	return strings.HasPrefix(session, "substrate-omp-")
+}
+
+func ompTransactionRefusal(kind, root, cause string) Decision {
+	if kind == "checkpoint" {
+		return block("BLOCKED: %s Use the substrate_checkpoint tool with checkout set to %q.\n", cause, root)
+	}
+	if !isJJRepo(root) {
+		return block("BLOCKED: restructure requires a Jujutsu repository.\n")
+	}
+	return block("BLOCKED: %s Use the substrate_restructure tool.\n", cause)
 }
 
 func jjInvocationCheckout(inv vcsInvocation, fallback string) string {

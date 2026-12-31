@@ -215,7 +215,7 @@ jq -e '[.hooks.PostToolUse[]? | select(.matcher == "Read") | .hooks[]?.command] 
     .claude/settings.json >/dev/null || fail 'bootstrap did not register the Claude read-note hook'
 git diff --quiet HEAD -- .claude/settings.json || fail 'bootstrap left the workspace hooks uncommitted'
 expect_result 0 '' "$release/substrate-engine" markers
-expect_result 2 'protected path deleted outside the write hook: secrets/sample.txt' scan_deletion
+expect_result 2 'Protected path secrets/sample.txt was deleted.' scan_deletion
 expect_result 1 '[XX] legacy oracle' audit_oracle
 
 step 'Rolling back the committed consumer kit to 0.4.7 with the released CLI'

@@ -309,10 +309,14 @@ assert(wrong.isError === true && denial.includes(`substrate_checkpoint(${JSON.st
 	`Checkpoint refused without a usable workspace call ${denial}`);
 if (jj) {
 	const rail = await blocks(bashEvent("jj --repository=. operation restore 00000000"));
-	assert(rail.some((reason) => reason.includes(bashOnly) && reason.includes("cd ")), `Shared jj checkout was not protected ${rail.join("\n")}`);
+	assert(rail.some((reason) => reason.includes(`use the substrate_checkpoint tool with checkout set to ${JSON.stringify(bashOnly)}`) && !reason.includes("--session")),
+		`Shared jj checkout did not name the checkpoint tool and checkout ${rail.join("\n")}`);
 	assert((await blocks(bashEvent("jj bookmark set unpushed -r main"))).length === 0, "Checkout rail blocked a bookmark command");
 }
-const second = await checkpoint(message);
+const shellCheckpoint = await blocks(bashEvent(`cd .workspaces/bash-only && substrate checkpoint --message '${message}'`));
+assert(shellCheckpoint.some((reason) => reason.includes(`Use the substrate_checkpoint tool with checkout set to ${JSON.stringify(bashOnly)}`)),
+	`Unbound Bash checkpoint did not name the omp remedy ${shellCheckpoint.join("\n")}`);
+const second = await checkpoint(message, bashOnly);
 assert(!second.isError && committed(bashOnly, "work.txt").includes("Bash workspace ownership") && mainPosition() === before,
 	`Bash checkpoint did not commit the checkout reached by leading cd ${checkpointText(second)}`);
 
@@ -325,7 +329,7 @@ assert(!flagged.isError && committed(join(main, ".workspaces", "flags-only"), "w
 const script = join(plain, "changes-protected.sh");
 writeFileSync(script, "printf 'unexpected\\n' >> protected.txt\n");
 const observed = await bash(`cd .workspaces/bash-only && /usr/bin/bash '${script}'`);
-assert(JSON.stringify(observed ?? null).includes("protected.txt") && JSON.stringify(observed ?? null).includes("fix before proceeding"),
+assert(JSON.stringify(observed ?? null).includes("Protected path protected.txt changed.") && JSON.stringify(observed ?? null).includes("fix before proceeding"),
 	"Post-tool scan missed protected content changed inside the Bash checkout");
 writeFileSync(join(bashOnly, "protected.txt"), "seed\n");
 
@@ -339,6 +343,9 @@ assert(updated.join("\n").includes(`currently commits in ${topic}`) && !updated.
 if (jj) {
 	const inTarget = await blocks(bashEvent("jj --repository=. rebase -r @ -d main"));
 	assert(inTarget.length === 0, `The rail refused the checkout that already has owned work ${inTarget.join("\n")}`);
+	const shellRestructure = await blocks(bashEvent("cd .workspaces/topic && substrate restructure --op describe --revision topic-publish --message 'fix: rename the workspace commit'"));
+	assert(shellRestructure.some((reason) => reason.includes("Use the substrate_restructure tool.") && !reason.includes("--session")),
+		`Unbound Bash restructure did not name the omp remedy ${shellRestructure.join("\n")}`);
 	const restructure = await invoke("substrate_restructure", {
 		op: "describe", revision: "topic-publish", message: "fix: rename the workspace commit",
 	});

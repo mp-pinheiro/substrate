@@ -165,27 +165,22 @@ func changedFilesScan(ctx context.Context, e env, payload hookPayload) ([]byte, 
 	if major < 1 && (statErr != nil || call != nil && call.failureEvent) {
 		return nil, nil, 0
 	}
-	cfg, err := config.LoadConfig(paths.ConfigPath)
-	if cfg == nil {
-		cfg = &config.Config{}
-	}
-	if major >= 1 && (err != nil || !cfg.PathRulesValid(major)) {
-		message := config.PathRulesHint + ": fix the config\n"
-		if err != nil {
-			message = fmt.Sprintf("governed scan: %v\n", err)
-		}
-		return nil, []byte(message), 2
-	}
+	cfg, _ := config.LoadConfig(paths.ConfigPath)
 	governed := ""
 	if major >= 1 {
-		if cfg.Present && !cfg.ContractsValid() {
-			return nil, []byte("governed scan: invalid substrate.json contracts; check name, regen and paths\n"), 2
+		if d := policy.InvalidConfigDecision(cfg); d.Level == policy.LevelBlock {
+			return nil, []byte(d.Message), 2
 		}
 		verifierErr := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major)
-		governed = deletedProtected(paths.RepoRoot, repo.Kind, cfg, changes) + governedReport(ctx, paths.RepoRoot, repo, cfg, call, changes)
-		if verifierErr != nil {
-			return nil, fmt.Appendf([]byte(governed), "blocked: %v\n", verifierErr), 2
+		governed = governedReport(ctx, paths.RepoRoot, repo, cfg, call, changes)
+		if call == nil || call.session == "" {
+			governed = deletedProtected(paths.RepoRoot, repo.Kind, cfg, changes) + governed
 		}
+		if verifierErr != nil {
+			return nil, []byte(governed + policy.VerifierPolicyDecision(cfg, verifierErr).Message), 2
+		}
+	} else if cfg == nil {
+		cfg = &config.Config{}
 	}
 
 	var changedPaths []string
@@ -351,7 +346,9 @@ func scanLiveSlop(ctx context.Context, paths config.Paths, repo *vcs.Repo, cfg *
 	var newEntries []string
 	for _, rel := range changed {
 		if cfg.Protects(rel) {
-			fmt.Fprintf(&report, "protected path written outside the write hook: %s — revert it and edit the source instead\n", rel)
+			if call == nil || call.session == "" {
+				fmt.Fprintf(&report, protectedChange, rel, "changed")
+			}
 			continue
 		}
 		if skipSlop {

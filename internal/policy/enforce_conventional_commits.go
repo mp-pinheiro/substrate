@@ -35,7 +35,7 @@ func EnforceConventionalCommits(in Input, repoRoot string) Decision {
 		return allow()
 	}
 	if reJJCommitForms.match(cmd) && !reConventional.match(cmd) {
-		return conventionalCommitFormat()
+		return conventionalCommitFormat(true)
 	}
 	return allow()
 }

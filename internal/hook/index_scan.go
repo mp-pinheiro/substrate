@@ -75,7 +75,7 @@ func scanIndex(ctx context.Context, root string, major int) error {
 		rest = remaining
 		_, mode, _ := strings.Cut(meta, " ")
 		if strings.HasPrefix(mode, "100") && cfg.Protects(rel) {
-			fmt.Fprintf(&report, "protected path written outside the write hook: %s — revert it and edit the source instead\n", rel)
+			fmt.Fprintf(&report, "Staged path %s is in protected_paths. Agents may not commit it. After reviewing it, the user can commit it with git commit --no-verify.\n", rel)
 		}
 	}
 	var reportErr error

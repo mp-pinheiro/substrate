@@ -60,9 +60,15 @@ const project = (cwd: string, hook: string, payload: string, env = process.env) 
 	spawn([Bun.which("substrate-engine", { cwd, PATH: env.PATH ?? "" }) ?? engine, "hook", hook], cwd, payload, env);
 const user = (cwd: string, hook: string, payload: string, env = process.env) => spawn(["/usr/bin/bash", launch, `${hook}.sh`], cwd, payload, { ...env, CLAUDE_PROJECT_DIR: cwd });
 const session = { hook_event_name: "PreToolUse", session_id: "bash-parity" };
-const commit = "BLOCKED: commits must use the Substrate checkpoint transaction after direct verification. Use the sanctioned restructure tool to rewrite session-owned commits.";
+const commit = "BLOCKED: commits must use the Substrate checkpoint transaction after direct verification.";
+const jjCommit = `${commit} Use the sanctioned restructure tool to rewrite session-owned commits.`;
 const citation = "Rewrite the commit message in plain language.\nprose/artifacts: chat-citation: oaicite";
 const mutation = "BLOCKED: this repo is jj-managed — use substrate_checkpoint after direct verification, not direct VCS mutation (see docs/jj-workflow.md).";
+const mutationPrefix = "BLOCKED: this jj-managed repository does not allow direct Git mutations. To commit session-owned work after direct verification,";
+const modernMutation = {
+	claude: `${mutationPrefix} run substrate checkpoint with your current lifecycle session ID.`,
+	omp: [`${mutationPrefix} use the substrate_checkpoint tool.`],
+};
 const rawPush = "BLOCKED: use the guarded publication workflow, not git push, in this jj-managed repo (release tags are the exception: 'git push origin vX.Y.Z'). See docs/jj-workflow.md.";
 const failedPush = "push blocked: fix the failing gate checks first";
 const legacyCommit = "BLOCKED: commits must use the Substrate checkpoint transaction after direct verification; do not run jj commit, jj describe, jj squash, or git commit directly. If the harness checkpoint cannot own the path (work in another governed repo), run: ./bin/substrate checkpoint --message <msg> --path <path>";
@@ -104,6 +110,10 @@ async function bashPair(cwd: string, claudeCommand: string, ompCommand: string, 
 }
 
 const unboundCheckpoint = "BLOCKED: Claude checkpoint command must carry its current lifecycle session id";
+const checkpointRefusal = {
+	claude: unboundCheckpoint,
+	omp: [`BLOCKED: This Bash checkpoint is not bound to the current omp session. Use the substrate_checkpoint tool with checkout set to ${JSON.stringify(git)}.`],
+};
 const boundBash = (cwd: string, command: (id: string) => string, expected?: string | { claude: string; omp: string[] }) =>
 	bashPair(cwd, command(session.session_id), command(`substrate-omp-probe-session-${createHash("sha256").update(realpathSync(cwd)).digest("hex").slice(0, 16)}`), expected);
 
@@ -175,7 +185,7 @@ for (const command of [
 	"if true; then 'fi'; ./bin/substrate checkpoint --message 'fix: x' --path a.txt; fi",
 	"for f in a; do \"done\"; ./bin/substrate checkpoint --message 'fix: x' --path a.txt; done",
 	"[[ -n x ']]' ]] && ./bin/substrate checkpoint --message 'fix: x' --path a.txt",
-]) await bash(git, command, unboundCheckpoint);
+]) await bash(git, command, checkpointRefusal);
 for (const command of [
 	"cat bin/substrate core/checkpoint.sh",
 	"git log --oneline -- bin/substrate internal/transaction/checkpoint.go",
@@ -187,25 +197,45 @@ await bash(git, "git --no-pager status --short && substrate checkpoint --help");
 await bash(git, `cd -- ${shell(git)} && git status && ./bin/substrate checkpoint --help > usage.txt`);
 await bash(git, `cd ${shell(git)} && git status && "./bin/substrate" 'checkpoint' "--help"`);
 await boundBash(git, (id) => `git status && ./bin/substrate checkpoint --help > usage.txt; echo --session ${id} >/dev/null`);
-await boundBash(git, (id) => `echo --session ${id}; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
-await boundBash(git, (id) => `substrate checkpoint --session ${id} --help; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `echo --session ${id}; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, checkpointRefusal);
+await boundBash(git, (id) => `substrate checkpoint --session ${id} --help; ./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt`, checkpointRefusal);
 await boundBash(git, (id) => `./bin/substrate checkpoint --message 'fix: real checkpoint' --path a.txt > /dev/null 2>&1 --session ${id}`);
 await boundBash(git, (id) => `substrate checkpoint --help && ./bin/substrate checkpoint --session ${id} --message 'fix: real checkpoint' --path a.txt && bash -c 'substrate checkpoint --session ${id} --message "fix: nested" --path b.txt'`);
-await boundBash(git, (id) => `substrate checkpoint --session ${id} --session wrong --message 'fix: last session wins' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `substrate checkpoint --session ${id} --session wrong --message 'fix: last session wins' --path a.txt`, checkpointRefusal);
 await boundBash(git, (id) => `substrate checkpoint '--session' ${id} --message 'fix: quoted flag' --path a.txt`);
-await boundBash(git, (id) => `substrate checkpoint '--session' '${id}x' --message 'fix: quoted flag' --path a.txt`, unboundCheckpoint);
+await boundBash(git, (id) => `substrate checkpoint '--session' '${id}x' --message 'fix: quoted flag' --path a.txt`, checkpointRefusal);
 await bash(zeroGit, "./bin/substrate checkpoint --help");
 await bash(zeroGit, "./bin/substrate checkpoint --message 'fix: legacy' --path a.txt");
 const legacyOmpSession = "BLOCKED: Claude checkpoint command has no valid lifecycle session";
 await bash(zeroGit, "substrate checkpoint --help", { claude: unboundCheckpoint, omp: [legacyOmpSession] });
 await boundBash(zeroGit, (id) => `echo --session ${id} && substrate checkpoint --message 'fix: legacy' --path a.txt`, { claude: "", omp: [legacyOmpSession] });
 
-for (const command of ["git add .", "git -c x=y add .", "git stash", "git -C . reset --hard"]) await bash(jj, command, mutation);
+for (const command of ["git add .", "git -c x=y add .", "git stash", "git restore notes.txt", "git -C . reset --hard"]) await bash(jj, command, modernMutation);
+await boundBash(jj, (id) => `substrate checkpoint --session ${id} --message 'feat(auth): add login' --path notes.txt`);
+const restructure = "substrate restructure --op describe --revision @- --message 'fix: rename the commit'";
+const unboundRestructure = "BLOCKED: Claude restructure command must carry its current lifecycle session id";
+await bash(jj, restructure, {
+	claude: unboundRestructure,
+	omp: ["BLOCKED: This Bash restructure is not bound to the current omp session. Use the substrate_restructure tool."],
+});
+await bash(git, restructure, { claude: unboundRestructure, omp: ["BLOCKED: restructure requires a Jujutsu repository."] });
+await bash(git, "git commit --amend", commit);
+await bash(jj, "jj describe -m x", `${jjCommit}\nBLOCKED: commit message must follow Conventional Commits in the form 'type(scope): subject'. Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert (append ! for breaking). Example: 'feat(auth): add login'.`);
+for (const command of [
+	"git restore --staged CLAUDE.md", "git reset HEAD CLAUDE.md", "git archive HEAD CLAUDE.md",
+	"git clean -ndx CLAUDE.md", "git apply --stat CLAUDE.md", "git apply --check CLAUDE.md",
+	"git add -n CLAUDE.md", "git stash list", "git stash show",
+	"git push --dry-run", "git push --help", "jj git push --dry-run",
+	"git commit --dry-run", "git commit --help", "jj describe --help", "substrate restructure --help",
+]) await bash(jj, command);
+await bash(jj, "git restore -SW CLAUDE.md", modernMutation);
+await bash(jj, "git apply --stat --apply fix.patch", modernMutation);
+await bash(jj, "git push --dry-run --no-dry-run", rawPush);
 await bash(jj, "git push", rawPush);
-await bash(jj, "git commit -am'fix: remove oaicite'", `${commit}\n${citation}`);
+await bash(jj, "git commit -am'fix: remove oaicite'", `${jjCommit}\n${citation}`);
 await bash(jj, "printf '%s' 'git add .; git push'");
 await bash(jj, `git -C ${shell(plain)} add .`);
-await bash(jj, `git -C ${shell(plain)} add . && git add .`, mutation);
+await bash(jj, `git -C ${shell(plain)} add . && git add .`, modernMutation);
 await bash(git, `git -C ${shell(zero)} status && git commit -m x`, commit);
 await bash(jj, `git -C ${shell(git)} commit --message='fix: remove oaicite'`, `${commit}\n${citation}`);
 await bash(plain, `git -C ${shell(git)} commit -m 'fix: other checkout'`, commit);
@@ -215,11 +245,11 @@ await bash(plain, `cd ${shell(jj)} && rm jj-owned.txt`, "BLOCKED: Bash command c
 await bash(git, `git -C ${shell(plain)} status; cd ${shell(jj)} && rm jj-owned.txt`, "BLOCKED: Bash command can mutate governed path jj-owned.txt (protected_paths); use the protected workflow instead");
 for (const cwd of [plain, git]) {
 	for (const target of [`-R ${shell(jj)}`, `--repository ${shell(jj)}`, `--repository=${shell(jj)}`]) {
-		await bash(cwd, `jj ${target} describe -m'fix: remove oaicite'`, `${commit}\n${citation}`);
+		await bash(cwd, `jj ${target} describe -m'fix: remove oaicite'`, `${jjCommit}\n${citation}`);
 	}
 }
-await bash(git, `jj -R ${shell(jj)} split --message='fix: remove oaicite' guide.md`, `${commit}\n${citation}`);
-const placeholder = `${commit}\nRewrite the commit message in plain language.\nprose/artifacts: placeholder: CHECKOUT-ONLY`;
+await bash(git, `jj -R ${shell(jj)} split --message='fix: remove oaicite' guide.md`, `${jjCommit}\n${citation}`);
+const placeholder = `${jjCommit}\nRewrite the commit message in plain language.\nprose/artifacts: placeholder: CHECKOUT-ONLY`;
 await bash(git, `jj -R ${shell(jj)} describe -m 'fix: replace CHECKOUT-ONLY'`, placeholder);
 await bash(jj, `git -C ${shell(git)} commit -m 'fix: replace CHECKOUT-ONLY'`, commit);
 for (const command of ["git push", "git -C . push", "git -c k=v push", `git --git-dir=${shell(join(git, ".git"))} push`]) {
@@ -229,6 +259,11 @@ await bash(plain, `git -C ${shell(git)} push`, `red Git target\n${failedPush}`);
 await bash(plain, "git -C hop/.. push", `red Git target\n${failedPush}`);
 await bash(git, `git -C ${shell(plain)} push && git -C ${shell(jj)} push`, rawPush);
 await bash(plain, `jj -R ${shell(jj)} git push`, `red jj target\n${failedPush}`);
+const greenPushGate = join(green, ".substrate/push-gate.sh");
+chmodSync(greenPushGate, 0o644);
+await bash(green, "git push", `push blocked: the gate could not start: hook: run ${greenPushGate}: fork/exec ${greenPushGate}: permission denied. Ask the user to resolve the error before retrying.`);
+chmodSync(greenPushGate, 0o755);
+await bash(green, "git push");
 
 const decoy = join(dir, "a directory with only a version marker");
 mkdirSync(join(decoy, ".substrate"), { recursive: true });
@@ -247,7 +282,7 @@ for (const [cwd, command, reason] of [
 	[zeroGit, `${modernGit} status || rm owned.txt`, legacyProtected],
 	[zeroGit, `(${modernGit} status) && rm owned.txt`, legacyProtected],
 	[zeroGit, `git -C ${shell(decoy)} status; git commit -m x`, commit],
-	[zero, `${modernJj} log && jj describe -m x`, commit],
+	[zero, `${modernJj} log && jj describe -m x`, jjCommit],
 	[git, `printf x > ${shell(join(zeroGit, "substrate-baseline.json"))}`, baselineRedirect],
 	[git, `rm ${shell(join(zeroGit, "owned.txt"))}`, legacyProtected],
 	[git, `rm -rf ${shell(join(zeroGit, ".substrate"))}`, "BLOCKED: Bash command can mutate governed path .substrate (vendored kit); use the protected workflow instead"],
@@ -257,7 +292,7 @@ for (const [cwd, command, reason] of [
 	[git, `cd ${shell(zeroGit)} && rm owned.txt; cd ${shell(git)} && ls`, legacyProtected],
 	[git, `sed -i s/x/y/ ${shell(join(zeroGit, ".substrate/VERSION"))}`, kitVersionMutation],
 	[git, `env -C ${shell(zeroGit)} git commit -am x`, commit],
-	[git, `env -C ${shell(zero)} jj describe -m x`, commit],
+	[git, `env -C ${shell(zero)} jj describe -m x`, jjCommit],
 	[git, `${legacyGit} -c user.name=x commit -am x`, commit],
 	[git, `git --git-dir=${shell(join(zeroGit, ".git"))} --work-tree=${shell(zeroGit)} commit -am x`, commit],
 	[git, `cd ${shell(join(zeroGit, ".substrate"))} && rm VERSION`, kitVersionMutation],
@@ -315,8 +350,17 @@ writeFileSync(zeroGitPolicy, zeroGitDefaults);
 
 const greenPolicy = join(green, "substrate.json");
 writeFileSync(greenPolicy, legacyObjectPolicy);
-await bash(green, "ls", 'blocked: substrate.json protected_paths and ask_paths entries are globs or {"match": glob, "except": [globs]} objects: fix the config before running Bash commands');
+const repairConfig = "Every agent write and command is blocked until the user repairs it.";
+await bash(green, "ls", `blocked: substrate.json protected_paths and ask_paths entries are globs or {"match": glob, "except": [globs]} objects. ${repairConfig}`);
+writeFileSync(greenPolicy, "{,");
+const corruptConfig = `blocked: substrate.json is corrupt. ${repairConfig}`;
+await bash(green, "ls", corruptConfig);
+await bash(green, "git checkout -- substrate.json", corruptConfig);
+assertSame("Claude cannot repair a corrupt configuration with Write", project(green, "protect-paths", JSON.stringify({
+	...session, tool_name: "Write", cwd: green, tool_input: { file_path: greenPolicy, content: "{}\n" },
+})), { rc: 2, stdout: "", stderr: `${corruptConfig}\n` });
 unlinkSync(greenPolicy);
+await bash(green, "ls");
 
 const zeroBaseline = join(zeroGit, "substrate-baseline.json");
 const moveThroughModern = `cd ${shell(green)}`;
@@ -350,7 +394,7 @@ for (const command of [
 	"jj new -m 'fix: remove oaicite'",
 	"jj workspace add --message='fix: remove oaicite' ../workspace",
 ]) await bash(jj, command, citation);
-await bash(jj, "jj metaedit -m'fix: remove oaicite'", `${commit}\n${citation}`);
+await bash(jj, "jj metaedit -m'fix: remove oaicite'", `${jjCommit}\n${citation}`);
 for (const command of [
 	"git merge --no-ff -m 'fix: remove oaicite' HEAD",
 	"git commit-tree HEAD^{tree} -p HEAD -m 'fix: remove oaicite'",
@@ -371,7 +415,7 @@ setup(jj, "jj", "describe", "-m", "test: seed a committed kit version");
 setup(jj, "jj", "new");
 writeFileSync(join(jj, ".substrate/VERSION"), "0.4.7\n");
 writeFileSync(join(jj, "substrate.json"), "{}\n");
-const lowerVersionReason = `${commit}\nRewrite the commit message in plain language.\nprose/chatbot-voice: praise: Great question\nprose/chatbot-voice: service-closer: I hope this helps`;
+const lowerVersionReason = `${jjCommit}\nRewrite the commit message in plain language.\nprose/chatbot-voice: praise: Great question\nprose/chatbot-voice: service-closer: I hope this helps`;
 await bash(jj, `jj describe -m ${shell(lowerVersionMessage)}`, lowerVersionReason);
 await bash(git, `jj -R ${shell(jj)} describe -m ${shell(lowerVersionMessage)}`, lowerVersionReason);
 await bash(git, `jj -R ${shell(jj)} describe -m 'fix: replace CHECKOUT-ONLY'`, placeholder);
@@ -443,6 +487,10 @@ if (claudeRail.rc !== 2 || !claudeRail.stderr.startsWith(railPrefix)) {
 	throw new Error(`Claude did not refuse the jj move outside the owned checkout: ${JSON.stringify(claudeRail)}`);
 }
 assertSame("Claude user and project ownership rail", user(jj, "protect-command", claudeRailPayload), claudeRail);
+const checkpointCommand = `(cd ${shell(linked)} && substrate checkpoint --session ${claudeSession} --message 'type(scope): subject')`;
+if (!claudeRail.stderr.includes(checkpointCommand)) throw new Error(`Claude checkout rail did not name its remedy: ${claudeRail.stderr}`);
+const checkpointPayload = JSON.stringify({ ...observePayload, tool_input: { command: checkpointCommand } });
+assertSame("Claude checkout rail remedy passes the hook", project(jj, "protect-command", checkpointPayload), { rc: 0, stdout: "", stderr: "" });
 const end = spawn([engine, "hook", "agent-lifecycle", "end"], linked, JSON.stringify({ session_id: claudeSession }));
 assertSame("end Claude cross-checkout session", end, { rc: 0, stdout: "", stderr: "" });
 unlinkSync(join(linked, "rail-owned.txt"));
@@ -455,9 +503,9 @@ setup(jj, "/usr/bin/bash", "-c", trackCommand);
 await probe.resultAll({ ...ompEvent, isError: false, content: [] }, ompCtx);
 const ompLedger = `substrate-omp-${ompSession}-${createHash("sha256").update(linked).digest("hex").slice(0, 16)}`;
 assertSame("omp and Claude cross-checkout owned paths", observed(ompLedger, linked), claudeOwned);
-assertSame("omp and Claude cross-checkout ownership rail", await probe.callAll("tool_call", {
+assertSame("omp cross-checkout ownership rail names its checkpoint tool", await probe.callAll("tool_call", {
 	toolName: "bash", toolCallId: "ownership-rail", input: { command: rail },
-}, ompCtx), [{ block: true, reason: claudeRail.stderr.trim().replace(`--session ${claudeSession}`, `--session ${ompLedger}`) }]);
+}, ompCtx), [{ block: true, reason: `${railPrefix} Verify there directly, then use the substrate_checkpoint tool with checkout set to ${JSON.stringify(linked)}.` }]);
 
 const warned = join(dir, "linked warning checkout");
 setup(jj, "git", "worktree", "add", "-q", "--detach", warned, revision.stdout.trim());
@@ -468,7 +516,7 @@ assertSame("omp multi-root Bash approval", await probe.callAll("tool_call", scan
 writeFileSync(join(linked, "jj-owned.txt"), "changed outside the path hook\n");
 writeFileSync(join(warned, "scan.yml"), `example: 1\n${"#"} gate:allow-comment\n`);
 const scanPayload = JSON.stringify({ ...session, hook_event_name: "PostToolUse", tool_name: "Bash", cwd: plain, tool_input: scanInput });
-const scanReason = `Checkout ${linked}\nprotected path written outside the write hook: jj-owned.txt — revert it and edit the source instead\nCheckout ${warned}\nWarning: new gate:allow-comment at scan.yml:2: ${"#"} gate:allow-comment`;
+const scanReason = `Checkout ${linked}\nProtected path jj-owned.txt changed. If you made the change, ask the user to undo it. Otherwise leave it alone and tell the user.\nCheckout ${warned}\nWarning: new gate:allow-comment at scan.yml:2: ${"#"} gate:allow-comment`;
 assertSame("Claude multi-root Bash scan", user(plain, "changed-files-scan", scanPayload), { rc: 2, stdout: "", stderr: `${scanReason}\n` });
 assertSame("omp multi-root Bash scan", await probe.resultAll({ ...scanEvent, isError: false, content: [] }, scanCtx), {
 	content: [{ type: "text", text: `\n[substrate — fix before proceeding]\n${scanReason}` }],
@@ -531,7 +579,7 @@ for (const data of ["", "not JSON\0\n\n", `{"tool_input":{"command":"git status"
 	assertSame(`pinned stdin (${data.length} characters)`, [rc, stdout === data, stderr], [47, true, "1:hook protect-command extra-argument\n"]);
 }
 await bash(zero, `git -C ${shell(git)} commit -m 'fix: pinned caller'`, commit, pinnedEnv);
-await bash(zero, `${modernGit} status && jj describe -m x`, commit, pinnedEnv);
+await bash(zero, `${modernGit} status && jj describe -m x`, jjCommit, pinnedEnv);
 
 const originalPath = process.env.PATH;
 try {

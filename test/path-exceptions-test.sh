@@ -43,7 +43,7 @@ same_verdict() {
     printf 'A=1\n' > "$path"
     report=$(scan_report)
     rm -f -- "$path"
-    if grep -qF "protected path written outside the write hook: $path " <<< "$report"; then
+    if grep -qF "Protected path $path changed." <<< "$report"; then
         [ "$want" = block ] || fail "scan reported $path, want $want"
     else
         [ "$want" = allow ] || fail "scan did not report $path: $report"

@@ -1,8 +1,10 @@
 package policy
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type guardProbe struct {
@@ -50,11 +52,17 @@ func kitRepo(version string) func(t *testing.T, root string) {
 	}
 }
 
-func guardCases(t *testing.T, name, cfg, version string, cases map[string]Level, payload func(string) func(string) map[string]any) {
+func guardCases(t *testing.T, name, cfg, version string, cases map[string]Level, payload func(string) func(string) map[string]any, files ...string) {
 	t.Helper()
+	setup := func(t *testing.T, root string) {
+		kitRepo(version)(t, root)
+		for _, file := range files {
+			writeRepoFile(t, root, file, "")
+		}
+	}
 	rules := make([]ruleCase, 0, len(cases))
 	for cmd, want := range cases {
-		rules = append(rules, ruleCase{name: name + ": " + cmd, target: payload(cmd), want: want, files: kitRepo(version)})
+		rules = append(rules, ruleCase{name: name + ": " + cmd, target: payload(cmd), want: want, files: setup})
 	}
 	runRuleCases(t, "protect-command", cfg, rules)
 }
@@ -124,6 +132,35 @@ func TestWholeCommandGuardAllowsReads(t *testing.T) {
 		"cloc .substrate --out=/tmp/out",
 		"uniq .substrate/VERSION /tmp/out",
 		"xxd -s 4 -c 8 .substrate/VERSION",
+		`gh pr create --body "Please run substrate verify before pushing"`,
+		`gh pr create --body "Please run substrate checkpoint before pushing"`,
+		`gh pr create --body "Please run substrate restructure to fix history"`,
+		`echo substrate checkpoint`,
+		`printf '%s\n' --update-baseline --accept-regression --tighten`,
+		`cat <<'EOF' > notes.md
+Run substrate verify before pushing, then use --tighten.
+EOF`,
+		`npx jest --update-baseline`,
+		"git restore --staged .substrate/VERSION",
+		"git reset HEAD substrate-baseline.json",
+		"git archive HEAD .substrate | tar -tf -",
+		"git clean -ndx .substrate",
+		"git apply --stat --check .substrate/fix.patch",
+		"git commit --help",
+		"git commit --dry-run",
+		"jj describe --help",
+		"substrate verify --help",
+		"substrate restructure --help",
+		"git bisect run bash .substrate/gate.sh",
+		`gzip -c substrate-baseline.json > /tmp/b.gz`,
+		`dd if=substrate-baseline.json of=/tmp/backup.json`,
+		`unzip -p a.zip substrate-baseline.json`,
+		`touch -r substrate-baseline.json notes.md`,
+		`chmod --reference=substrate-baseline.json notes.md`,
+		`truncate -r substrate-baseline.json notes.md`,
+		`tar -xzf a -C /tmp/kit .substrate/VERSION`,
+		`find .substrate -type f | xargs git diff --stat --`,
+		`find .substrate -type f -exec cp {} /tmp/copies/ \;`,
 	}
 	cases := map[string]Level{}
 	for _, cmd := range reads {
@@ -196,6 +233,29 @@ func TestWholeCommandGuardBlocksWrites(t *testing.T) {
 		"awk '{print > \"substrate-baseline.json\"}' /tmp/in",
 		"rm substrate-{baseline,other}.json",
 		"rm 'unterminated substrate-baseline.json",
+		"cp -t.substrate README.md",
+		"cp --target-directory=.substrate README.md",
+		"curl -so .substrate/VERSION https://example.com/x",
+		"git diff --output=substrate-baseline.json",
+		"git archive -o substrate-baseline.json HEAD",
+		"git restore --staged --worktree .substrate/VERSION",
+		"git restore -- --staged .substrate/VERSION",
+		"git apply --check --apply .substrate/fix.patch",
+		"git commit -m --help",
+		"git commit -n",
+		"echo x | substrate verify",
+		"substrate verify | cat",
+		"bash -c 'substrate verify'",
+		"substrate restructure --session wrong",
+		"substrate checkpoint --session wrong",
+		"substrate-engine gate --tighten | cat",
+		`TMP="$(pwd)" substrate-engine gate --tighten`,
+		`find .substrate -type f -exec mv {} /tmp/copies/ \;`,
+		`find .substrate -type f -exec cp README.md {} \;`,
+		`echo .substrate/VERSION | xargs -I{} cp README.md {}`,
+		`xargs -I{} cp README.md {} < <(echo .substrate/VERSION)`,
+		`fd VERSION .substrate -x chmod +x`,
+		`tar -xzf a -C . .substrate/VERSION`,
 	}
 	cases := map[string]Level{}
 	for _, cmd := range writes {
@@ -207,18 +267,32 @@ func TestWholeCommandGuardBlocksWrites(t *testing.T) {
 func TestWholeCommandGuardAskPaths(t *testing.T) {
 	cfg := `{"ask_paths":[{"match":"ci/*","except":["ci/README.md"]}]}`
 	guardCases(t, "kit 1.x", cfg, "1.0.0", map[string]Level{
-		"rm AGENTS.md":                         LevelAsk,
-		"echo x >> docs/CLAUDE.md":             LevelAsk,
-		"sed -i s/a/b/ substrate.json":         LevelAsk,
-		"mv /tmp/new.json substrate.json":      LevelAsk,
-		"git checkout substrate.json":          LevelAsk,
-		"rm ci/deploy.yml":                     LevelAsk,
-		"rm ci/README.md":                      LevelAllow,
-		"cat ci/deploy.yml":                    LevelAllow,
-		"rm AGENTS.md substrate-baseline.json": LevelBlock,
-		"substrate-engine gate --tighten":      LevelAsk,
-		"make gate --tighten":                  LevelBlock,
-	}, sessionPayload)
+		"rm AGENTS.md":                                                         LevelAsk,
+		"echo x >> docs/CLAUDE.md":                                             LevelAsk,
+		"sed -i s/a/b/ substrate.json":                                         LevelAsk,
+		"mv /tmp/new.json substrate.json":                                      LevelAsk,
+		"git checkout substrate.json":                                          LevelAsk,
+		"rm ci/deploy.yml":                                                     LevelAsk,
+		"rm ci/README.md":                                                      LevelAllow,
+		"cat ci/deploy.yml":                                                    LevelAllow,
+		"rm AGENTS.md substrate-baseline.json":                                 LevelBlock,
+		"substrate-engine gate --tighten":                                      LevelAsk,
+		"make gate --tighten":                                                  LevelBlock,
+		`python3 -c "open('CLAUDE.md','a').write('x')"`:                        LevelAsk,
+		`python3.12 -c "open('CLAUDE.md', mode='w')"`:                          LevelAsk,
+		`python3 -Bc "p = 'ci/deploy.yml'; open(p, mode='w')"`:                 LevelAsk,
+		`uv run python -c "Path('substrate.json').write_text('{}')"`:           LevelAsk,
+		`bun -e "await Bun.write('AGENTS.md', 'x')"`:                           LevelAsk,
+		`python -c "subprocess.run(['touch','CLAUDE.md'])"`:                    LevelAsk,
+		`python -c "subprocess.run(['cat','CLAUDE.md'])"`:                      LevelAllow,
+		`python -c "Path('ci/README.md').write_text('x')"`:                     LevelAllow,
+		`ruby -pi -e 'gsub(/a/, "b")' CLAUDE.md`:                               LevelAsk,
+		`yq -i '.a = 1' ci/deploy.yml`:                                         LevelAsk,
+		`git diff --output=CLAUDE.md`:                                          LevelAsk,
+		`echo x > "${OUT:-CLAUDE.md}"`:                                         LevelAsk,
+		`OUT=notes.md; echo x > "${OUT:-CLAUDE.md}"`:                           LevelAllow,
+		`cd sub && echo x > "$(git rev-parse --show-toplevel)/substrate.json"`: LevelAsk,
+	}, sessionPayload, ".git/HEAD", "sub/readme.txt")
 }
 
 func TestWholeCommandGuardConfiguredPaths(t *testing.T) {
@@ -231,7 +305,152 @@ func TestWholeCommandGuardConfiguredPaths(t *testing.T) {
 		"printf 'A=1' >> .env.example": LevelAllow,
 		"rm gen/out.txt":               LevelBlock,
 		"rm gen/other.txt":             LevelAllow,
-		"python3 -c \"import os; os.remove('secrets/key.pem')\"": LevelBlock,
+		"python3 -c \"import os; os.remove('secrets/key.pem')\"":                                     LevelBlock,
+		`node -e "require('fs').writeFileSync(process.env.OUT, '.env')"`:                             LevelAllow,
+		`python3 -c "import os; os.makedirs(os.environ['OUT'], exist_ok=True)"`:                      LevelAllow,
+		`node -e "require('fs').writeFileSync('.env.example', '')"`:                                  LevelAllow,
+		`node -e "require('fs').writeFileSync('.env.local', '')"`:                                    LevelBlock,
+		`python3 -c "shutil.copy('substrate-baseline.json', '/tmp/backup.json')"`:                    LevelAllow,
+		`python3 -c "shutil.copy('/tmp/backup.json', 'substrate-baseline.json')"`:                    LevelBlock,
+		`python3 -c "html = '<a href=\"x\">.substrate/</a>'"`:                                        LevelAllow,
+		"python3 - <<'PY'\nfrom pathlib import Path\np = Path('gen/out.txt')\np.write_text('x')\nPY": LevelBlock,
+	}, sessionPayload)
+}
+
+func TestWholeCommandGuardDirectoryAndRevisionOperands(t *testing.T) {
+	cfg := `{"protected_paths":["migrations/*.sql"],"ask_paths":["deploy/**"],"contracts":[{"name":"c","regen":"true","paths":["src/generated"]}]}`
+	guardCases(t, "kit 1.x", cfg, "1.0.0", map[string]Level{
+		"cp /tmp/new.ts src/":                                      LevelAllow,
+		"cp /tmp/generated src/":                                   LevelBlock,
+		"mv /tmp/new.ts src/":                                      LevelAllow,
+		"mv src /tmp/old-src":                                      LevelBlock,
+		"chmod -R u+w src":                                         LevelBlock,
+		"git stash push -- src":                                    LevelBlock,
+		"rg -l foo src | xargs sed -i s/foo/bar/":                  LevelAllow,
+		`grep -rl 'CLAUDE.md' src | xargs sed -i s/foo/bar/`:       LevelAllow,
+		"find src -name '*.pyc' -delete":                           LevelAllow,
+		"rm -rf migrations":                                        LevelBlock,
+		"rm -rf notes":                                             LevelAllow,
+		"rm -rf deploy":                                            LevelAsk,
+		"rm -rf .":                                                 LevelBlock,
+		"rm -rf ../elsewhere/clone":                                LevelAllow,
+		"mv ../elsewhere/clone /tmp/old-clone":                     LevelAllow,
+		"rm -rf ../elsewhere/clone/.substrate":                     LevelBlock,
+		"chmod -R u+w .":                                           LevelAllow,
+		"chown -R 1000:1000 .":                                     LevelAllow,
+		"git checkout deploy/fix-tls":                              LevelAllow,
+		"git checkout deploy/config.yml":                           LevelAsk,
+		"git checkout HEAD~1 deploy/config.yml":                    LevelAsk,
+		"git switch deploy/main":                                   LevelAllow,
+		"git merge --no-ff deploy/main":                            LevelAllow,
+		"git rebase deploy/main":                                   LevelAllow,
+		"git checkout -b deploy/main":                              LevelAllow,
+		"git worktree add -b deploy/new /tmp/checkout deploy/main": LevelAllow,
+		"git worktree add .substrate/worktree deploy/main":         LevelBlock,
+		"git cherry-pick deploy/main":                              LevelAllow,
+		"git reset --hard deploy/main":                             LevelAllow,
+		"jj new deploy/main":                                       LevelAllow,
+		"jj edit deploy/main":                                      LevelAllow,
+		"jj rebase -d deploy/main":                                 LevelAllow,
+		"git ls-files deploy | xargs npx prettier --check":         LevelAllow,
+		"git ls-files deploy | xargs npx prettier --write":         LevelAsk,
+	}, sessionPayload, "src/generated/out.ts", "migrations/001.sql", "notes/CLAUDE.md", "deploy/config.yml", "../elsewhere/clone/.substrate/VERSION")
+}
+
+func TestWholeCommandGuardInlineCode(t *testing.T) {
+	cfg := `{"protected_paths":["gen/**",".env"],"ask_paths":["deploy/**"]}`
+	python := func(code string) string { return "python3 - <<'PY'\n" + code + "\nPY" }
+	cases := map[string]Level{
+		python("p=Path('README.md'); p.write_text(p.read_text().replace('gen/old','gen/new'))"):                      LevelAllow,
+		python("s=open('README.md').read().replace('AGENTS.md','CLAUDE.md')"):                                        LevelAllow,
+		python("print(open('src/a').read().replace('.env','x'))"):                                                    LevelAllow,
+		python("open('.gitignore','a').write('.env')"):                                                               LevelAllow,
+		python("path='gen/x'; print(path.replace('/','.'))"):                                                         LevelAllow,
+		python("print(open('.claude/settings.json').read().replace('a','b'))"):                                       LevelAllow,
+		python("import re; re.compile('gen/x').sub('gen/y', s); log.write('gen/x')"):                                 LevelAllow,
+		python("d = tmp; open(f'{d}/gen/x','w')"):                                                                    LevelAllow,
+		python("import os; os.system('cat gen/x > /tmp/copy')"):                                                      LevelAllow,
+		`node -e "const s=require('fs').readFileSync('a.md','utf8').replace('gen/x','gen/y'); /a/.exec('rm gen/x')"`: LevelAllow,
+		python("import os; os.system('echo a > gen/x')"):                                                             LevelBlock,
+		python("import subprocess; subprocess.run('echo a > gen/x', shell=True)"):                                    LevelBlock,
+		python("import subprocess; subprocess.check_call(['rm', 'gen/x'])"):                                          LevelBlock,
+		python("open(f'gen/x','w')"):                                                                                 LevelBlock,
+		python("open(r'gen/x', mode='a')"):                                                                           LevelBlock,
+		python("open('gen/'+'x','w')"):                                                                               LevelBlock,
+		python("d='gen'; open(f'{d}/x','w')"):                                                                        LevelBlock,
+		python("import io, codecs; codecs.open('gen/x','w')"):                                                        LevelBlock,
+		python("open(os.path.join('gen','x'),'w')"):                                                                  LevelBlock,
+		python("(Path('gen')/'x').write_text('a')"):                                                                  LevelBlock,
+		python("p = Path('gen') / 'x'\nwith p.open('w') as f: pass"):                                                 LevelBlock,
+		python("json.dump(d, open('deploy/a.json','w'))"):                                                            LevelAsk,
+		python("p = pathlib.Path.home() / '.claude/settings.json'; p.write_text('{}')"):                              LevelAsk,
+		python("p = os.path.expanduser('~/.claude/settings.json'); open(p,'w')"):                                     LevelAsk,
+		`node -e 'require("child_process").execSync("echo a >gen/x")'`:                                               LevelBlock,
+		`node -e 'require("child_process").spawnSync("rm", ["-rf", "gen/x"])'`:                                       LevelBlock,
+		`node -e "const os=require('os'); require('fs').writeFileSync(os.homedir()+'/.claude/settings.json','')"`:    LevelAsk,
+		`awk 'BEGIN{system("echo a >gen/x")}'`:                                                                       LevelBlock,
+		`awk 'BEGIN{print "a" > "gen/x"}'`:                                                                           LevelBlock,
+		`perl -e 'open(F,">gen/x")'`:                                                                                 LevelBlock,
+		`perl -e 'open F, ">>gen/x"'`:                                                                                LevelBlock,
+		`perl -e 'open(my $f, ">", "gen/x")'`:                                                                        LevelBlock,
+		`perl -e 'unlink "gen/x"'`:                                                                                   LevelBlock,
+		`perl -e 'open(F,"<gen/x")'`:                                                                                 LevelAllow,
+		`lua -e 'io.open("gen/x","w")'`:                                                                              LevelBlock,
+		`HOME=/tmp/h bash -c 'echo {} > ~/.claude/settings.json'`:                                                    LevelAllow,
+		`env HOME=/tmp/h bash -c 'echo {} > ~/.claude/settings.json'`:                                                LevelAllow,
+		`T=$(mktemp -d); env HOME="$T/h" bash -c 'echo {} > ~/.claude/settings.json'`:                                LevelAllow,
+		`X=$(cat where); env HOME="$X" bash -c 'echo {} > ~/.claude/settings.json'`:                                  LevelAsk,
+		`X=$(cat where); HOME="$X" bash -c 'echo {} > ~/.claude/settings.json'`:                                      LevelAsk,
+		python("import subprocess as sp; sp.run(['rm', 'gen/x'])"):                                                   LevelBlock,
+		`node -e 'require("child_process").execFileSync("rm", ["gen/x"])'`:                                           LevelBlock,
+		`bash -c 'echo {} > ~/.claude/settings.json'`:                                                                LevelAsk,
+	}
+	guardCases(t, "kit 1.x", cfg, "1.0.0", cases, sessionPayload, "gen/x", "deploy/a.json")
+}
+
+func TestWholeCommandGuardStaysFast(t *testing.T) {
+	text := strings.Repeat("a line that names docs/guide.md and gen/x\n", 3000)
+	nested := "x"
+	for range 200 {
+		nested = `${a:-"` + nested + `"}`
+	}
+	for name, cmd := range map[string]string{
+		"long text": "python3 - <<'PY'\ntext='''" + text + "'''\nopen('docs/a.md','w').write(text)\nPY",
+		"defaults":  `echo "` + nested + `"`,
+	} {
+		start := time.Now()
+		judgeShell(Input{Command: cmd, RepoRoot: t.TempDir(), HookEvent: "PreToolUse"}, nil)
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%s took %s", name, took)
+		}
+	}
+}
+
+func TestWholeCommandGuardTemporaryFolders(t *testing.T) {
+	guardCases(t, "kit 1.x", `{}`, "1.0.0", map[string]Level{
+		`d=$(mktemp -d); git -C "$d" init -q && git -C $d add -A && git -C "$d" -c user.name=x commit -qm base`:         LevelAllow,
+		`d=$(mktemp -d); git -C "$d/repo" commit -qm base`:                                                              LevelAllow,
+		`d=$(mktemp -d) && (cd "$d" && for m in a b; do (cd "$m" && echo x > CLAUDE.md); done)`:                         LevelAllow,
+		`d=$(mktemp -d); r="$d/repo"; cd "$r" && echo x > CLAUDE.md`:                                                    LevelAllow,
+		`export HOME=$(mktemp -d); cp a.sh ~/.claude/hooks/substrate-launch.sh; echo x > "$HOME/.claude/settings.json"`: LevelAllow,
+		`export HOME=/tmp/sandbox/home; echo x > ~/.claude/settings.json`:                                               LevelAllow,
+		`echo x > ~/.claude/settings.json`:                                                                              LevelAsk,
+		`rsync -a --exclude .substrate --exclude=/CLAUDE.md --exclude substrate-baseline.json ./ sub/`:                  LevelAllow,
+		`rsync -a ./ /tmp/scratch-copy/`:                                                                                LevelAllow,
+		`rsync -a ./ sub/`:                                                                                              LevelBlock,
+		`d=$(mktemp -d); git -C "$d" status; git commit -qm x`:                                                          LevelBlock,
+		`d=$(mktemp -d); git -C "$d" --work-tree=. checkout HEAD~1 -- substrate-baseline.json`:                          LevelAllow,
+		`git -C "$unknown" commit -qm x`:                                                                                LevelBlock,
+	}, sessionPayload)
+}
+
+func TestWholeCommandGuardKeepsNewAbsoluteDirectory(t *testing.T) {
+	newDir := filepath.Join(t.TempDir(), "new")
+	guardCases(t, "kit 1.x", `{}`, "1.0.0", map[string]Level{
+		`mkdir -p '` + newDir + `' && cd '` + newDir + `' && echo x > CLAUDE.md`: LevelAllow,
+		`cd '` + newDir + `'; echo x > CLAUDE.md`:                                LevelAsk,
+		`! cd '` + newDir + `' && echo x > CLAUDE.md`:                            LevelAsk,
+		`cd '` + newDir + `' && echo x > notes.md; echo x > CLAUDE.md`:           LevelAsk,
 	}, sessionPayload)
 }
 
@@ -270,6 +489,31 @@ func TestWholeCommandGuardMatchesNonASCIIPaths(t *testing.T) {
 		cases[cmd] = LevelBlock
 	}
 	guardCases(t, "kit 1.x", `{"protected_paths":["segurança/*"]}`, "1.0.0", cases, sessionPayload)
+}
+
+func TestWholeCommandGuardGlobBudget(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "tree/branch/notes.md", "")
+	const command = "rm tree/*/substrate-base*.json"
+	list, ok := parseShell(command)
+	if !ok {
+		t.Fatal("cannot parse fixture command")
+	}
+	for _, c := range []struct {
+		budget int
+		want   Level
+	}{
+		{maxDirectoryEntries, LevelAllow},
+		{1, LevelBlock},
+	} {
+		in := Input{RepoRoot: root, Cwd: root, Command: command}
+		j := newJudge(nil, root)
+		j.scanEntries = c.budget
+		j.list(list, j.begin(root))
+		if got := wholeCommandDecision(in, nil, j); got.Level != c.want {
+			t.Errorf("budget %d: verdict %v, want %v", c.budget, got, c.want)
+		}
+	}
 }
 
 func TestBraceExpandStaysBounded(t *testing.T) {

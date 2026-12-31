@@ -35,7 +35,7 @@ expect_scan() {
     shift 3
     out=$(scan "$@") || rc=$?
     [ "$rc" -eq "$want" ] || fail "$label: scan exit $rc, want $want: $out"
-    [ -z "$needle" ] || grep -qF -- "$needle" <<< "$out" || fail "$label: report lacks '$needle': $out"
+    [[ "$out" == *"$needle"* ]] || fail "$label: report lacks '$needle': $out"
 }
 
 start_session() {
@@ -43,10 +43,14 @@ start_session() {
         || fail "session $1 did not start"
 }
 
+guard() {
+    jq -cn --arg command "$1" --arg cwd "${SCAN_CWD:-$REPO}" '{hook_event_name: "PreToolUse", tool_input: {command: $command}, cwd: $cwd}' \
+        | substrate-engine hook protect-command
+}
+
 guard_exit() {
     local rc=0
-    jq -cn --arg command "$1" --arg cwd "$REPO" '{hook_event_name: "PreToolUse", tool_input: {command: $command}, cwd: $cwd}' \
-        | substrate-engine hook protect-command >/dev/null 2>&1 || rc=$?
+    guard "$1" >/dev/null 2>&1 || rc=$?
     printf '%s' "$rc"
 }
 
@@ -70,14 +74,14 @@ printf 'key\n' > secrets/key.txt
 printf 'Guide\n' > AGENTS.md
 jq --arg file "$catalog" '.protected_paths = ["secrets/*"] | .contracts = [
     {name:"catalog", regen:"sh render.sh", paths:[$file,"generated"]},
-    {name:"schema", regen:"cp schema.txt other.txt", paths:["other.txt"]}
+    {name:"schema", regen:"cp schema.txt other.txt ", paths:["other.txt"]}
 ]' substrate.json > "$T/config.json" || fail "config edit failed"
 cat "$T/config.json" > substrate.json
 git add -A
-env -u CI substrate-engine gate --update-baseline >/dev/null 2>&1 || fail "baseline not green"
+env -u CI substrate-engine gate --update-baseline > "$T/baseline.out" 2>&1 || fail "baseline not green: $(cat "$T/baseline.out")"
 git add -A
 git commit -qm 'feat: seed' --no-verify || fail "seed commit failed"
-BASELINE_CHANGE="governed path changed outside the Substrate workflow: substrate-baseline.json"
+BASELINE_CHANGE="governed path changed outside the Substrate workflow: substrate-baseline.json. Ask the user to restore it."
 
 mkdir -p "$T/claude-home/.claude/hooks" "$REPO/subdir"
 cp "$KIT_ROOT/core/substrate-launch.sh" "$T/claude-home/.claude/hooks/substrate-launch.sh"
@@ -98,8 +102,24 @@ kit_version 1.0.0
 start_session one
 expect_scan 0 "clean tree" "" Bash one "ls"
 
+mv substrate-baseline.json "$T/saved-baseline.json"
+start_session missing-baseline
+for event in PreToolUse PostToolUse; do
+    jq -cn --arg event "$event" --arg cwd "$REPO" \
+        '{session_id:"missing-baseline",hook_event_name:$event,tool_name:"Write",tool_use_id:"owned-note",cwd:$cwd,tool_input:{file_path:($cwd+"/notes.txt")}}' \
+        | substrate-engine hook agent-lifecycle observe >/dev/null || fail "could not observe a write without a baseline"
+    if [ "$event" = PreToolUse ]; then printf 'pending note\n' > notes.txt; fi
+done
+rc=0
+out=$(printf '{"session_id":"missing-baseline","stop_hook_active":false}\n' | substrate-engine hook agent-lifecycle stop 2>&1) || rc=$?
+[[ "$rc" -eq 2 && "$out" == *'establish initial debt explicitly with: substrate baseline'* && "$out" == *'hand this raw output to the user'* ]] \
+    || fail "missing baseline did not lead to a handoff: $out"
+[[ "$out" != *'substrate checkpoint --session'* ]] || fail "missing baseline gave contradictory checkpoint instructions: $out"
+mv "$T/saved-baseline.json" substrate-baseline.json
+rm notes.txt
+
 contract_cases() (
-    local vcs="$1" path out rc=0
+    local vcs="$1" path out write_payload rc=0
     git clone -q "$REPO" "$T/contracts-$vcs" || fail "clone for $vcs"
     cd "$T/contracts-$vcs" || exit 1
     REPO=$PWD
@@ -133,7 +153,35 @@ contract_cases() (
     SCAN_CWD="$REPO/generated" expect_scan 2 "$vcs: generator outside repo root" "outside its declared regeneration: $part" Bash contracts 'sh render.sh'
     printf 'partial output\n' >> "$part"
     SCAN_FAILED=true expect_scan 2 "$vcs: failed generator" "outside its declared regeneration: $part" bash contracts 'sh render.sh'
-    expect_scan 2 "$vcs: unchanged flagged output" "outside its declared regeneration: $part" Bash contracts 'sh render.sh'
+    expect_scan 2 "$vcs: failed generator output stays flagged" "outside its declared regeneration: $part" Bash contracts 'ls'
+    git --literal-pathspecs restore -- "$part" || fail "$vcs: user could not restore the partial output"
+    local regen='cp schema.txt other.txt'
+    printf 'next schema\n' > schema.txt
+    cp schema.txt other.txt
+    expect_scan 2 "$vcs: report gives the exact command" $'Run this command from the repository root:\n'"$regen" Bash contracts 'ls'
+    write_payload=$(jq -cn --arg path "$REPO/other.txt" '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$path}}')
+    rc=0
+    out=$(substrate-engine hook protect-paths <<< "$write_payload" 2>&1) || rc=$?
+    [[ "$rc" -eq 2 && "$out" == *$'Run this command from the repository root:\n'"$regen" ]] \
+        || fail "$vcs: Write did not name the declared generator: $out"
+    [ "$(guard_exit "$regen && true")" -eq 2 ] || fail "$vcs: extra command authorized a contract write"
+    [ "$(SCAN_CWD="$REPO/generated" guard_exit "$regen")" -eq 2 ] || fail "$vcs: command outside the root authorized a contract write"
+    local command
+    for command in "cd '$REPO' && $regen" "cd .. && $regen"; do
+        printf '%s\n' "$command" > schema.txt
+        cp schema.txt other.txt
+        expect_scan 2 "$vcs: direct edits cannot approve the new contract output" "outside its declared regeneration: other.txt" Bash contracts 'ls'
+        [ "$(SCAN_CWD="$REPO/generated" guard_exit "$command")" -eq 0 ] || fail "$vcs: declared regeneration refused after cd"
+        (cd generated && bash -c "$command") || fail "$vcs: declared regeneration failed"
+        SCAN_CWD="$REPO/generated" expect_scan 0 "$vcs: cd to the root accepts the exact regeneration" "" Bash contracts "$command"
+        expect_scan 0 "$vcs: generated copy stays accepted" "" Bash contracts 'ls'
+    done
+    printf 'another schema\n' > schema.txt
+    cp schema.txt other.txt
+    expect_scan 2 "$vcs: updated output without the generator is refused" "outside its declared regeneration: other.txt" Bash contracts 'ls'
+    [ "$(guard_exit "  $regen  ")" -eq 0 ] || fail "$vcs: declared regeneration refused with surrounding whitespace"
+    bash -c "  $regen  " || fail "$vcs: declared copy failed"
+    expect_scan 0 "$vcs: regeneration accepts the same flagged content with whitespace" "" Bash contracts "  $regen  "
     printf 'third revision\n' > model.txt
     sh render.sh || fail 'repair generated output'
     expect_scan 0 "$vcs: regenerated state replaces flagged state" "" bash contracts 'sh render.sh'
@@ -161,9 +209,34 @@ bash -c "$RUNTIME_BUILT"
 expect_scan 2 "baseline written under a runtime-built name" "$BASELINE_CHANGE" Bash one "$RUNTIME_BUILT"
 git checkout -q -- substrate-baseline.json
 
+printf 'user revision\n' >> secrets/key.txt
+cp secrets/key.txt "$T/user-key.txt"
+start_session inherited
+expect_scan 0 "user's pending protected change is accepted" "" Bash inherited "ls"
+expect_scan 0 "user's pending protected change stays accepted" "" Bash inherited "ls"
+printf "printf 'script revision\\\\n' >> secrets/key.txt\n" > "$T/change-key.sh"
+script="sh '$T/change-key.sh'"
+[ "$(guard_exit "$script")" -eq 0 ] || fail "unrelated script name was blocked"
+bash -c "$script" || fail "script did not change protected file"
+protected_report='Protected path secrets/key.txt changed. If you made the change, ask the user to undo it. Otherwise leave it alone and tell the user.'
+expect_scan 2 "protected file modified during the session" "$protected_report" Bash inherited "$script"
+expect_scan 2 "sanctioned command does not approve a configured protected path" "$protected_report" Bash inherited 'substrate baseline'
+[ "$(guard_exit 'git restore -- secrets/key.txt')" -eq 2 ] || fail "agent could restore protected path"
+cp "$T/user-key.txt" secrets/key.txt
+expect_scan 0 "user restored the initially accepted file" "" Bash inherited "ls"
 rm secrets/key.txt
-expect_scan 2 "protected file deleted" "protected path deleted outside the write hook: secrets/key.txt" Bash one "rm secrets/key.txt"
+expect_scan 2 "protected file deleted" "Protected path secrets/key.txt was deleted." Bash inherited "ls"
 git checkout -q -- secrets/key.txt
+expect_scan 0 "user restored the deleted file" "" Bash inherited "ls"
+printf 'reviewed user change\n' >> secrets/key.txt
+git add secrets/key.txt
+if out=$(git commit -qm 'chore: edit protected path' 2>&1); then
+    fail 'Git pre-commit accepted a staged protected path'
+fi
+[[ "$out" == *'Staged path secrets/key.txt is in protected_paths. Agents may not commit it. After reviewing it, the user can commit it with git commit --no-verify.'* ]] \
+    || fail "Git pre-commit did not explain the staged path or how the user can commit: $out"
+git commit --no-verify -qm 'chore: edit protected path' || fail "user could not commit the reviewed change"
+expect_scan 0 "user's protected change committed" "" Bash inherited "ls"
 
 rc=0
 rm .substrate/VERSION
@@ -189,8 +262,15 @@ printf 'approved line\n' >> AGENTS.md
 expect_scan 0 "ask path edited through the write tool" "" Write one "" "$REPO/AGENTS.md"
 expect_scan 0 "approved ask path stays quiet" "" Bash one "ls"
 printf 'second line\n' >> AGENTS.md
-expect_scan 2 "ask path changed by an unrelated command" "AGENTS.md needs the user's approval and changed without it" Bash one "ls"
+expect_scan 2 "ask path changed by an unrelated command" "AGENTS.md changed, and no approval was recorded." Bash one "ls"
 expect_scan 0 "ask path changed by a command the guard asked about" "" Bash one "printf 'second line' >> AGENTS.md"
+failed_ask="printf 'approved before failure\\n' >> AGENTS.md; false"
+guard "$failed_ask" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null || fail 'failed command did not ask before writing'
+rc=0
+bash -c "$failed_ask" || rc=$?
+[ "$rc" -eq 1 ] || fail "approved Bash command did not exit nonzero"
+SCAN_FAILED=true expect_scan 0 "failed Bash command keeps its approval" "" Bash one "$failed_ask"
+expect_scan 0 "failed command's approved change remains accepted" "" Bash one "ls"
 git checkout -q -- AGENTS.md
 
 sed -i 's/{/{ /' substrate-baseline.json
@@ -205,7 +285,7 @@ printf 'left by the user\n' >> AGENTS.md
 start_session two
 expect_scan 0 "change that predates the session" "" Bash two "ls"
 printf 'added later\n' >> AGENTS.md
-expect_scan 2 "later change to the same file" "AGENTS.md needs the user's approval" Bash two "ls"
+expect_scan 2 "later change to the same file" "AGENTS.md changed, and no approval was recorded." Bash two "ls"
 git checkout -q -- AGENTS.md
 
 cat > "$T/omp-scan.ts" <<'TS'

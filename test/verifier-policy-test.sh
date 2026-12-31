@@ -170,7 +170,7 @@ for level in 0 1; do
     claude PostToolUse Bash "$opaque" changed-files-scan > "$T/scan.out" 2> "$T/scan.err" || rc=$?
     [ "$rc" -eq "$((level * 2))" ] || fail "Claude governed scan at level $level: $(cat "$T/scan.err")"
     if [ "$level" = 1 ]; then
-        grep -Fq "$path needs the user's approval and changed without it" "$T/scan.err" || fail 'missing Claude governed finding'
+        grep -Fq "$path changed, and no approval was recorded." "$T/scan.err" || fail 'missing Claude governed finding'
         stopped=$(claude Stop '*' "$(jq -c '.stop_hook_active = true' "$T/session.json")" 'agent-lifecycle stop')
         jq -e --arg path "$path" '.systemMessage | contains("hand to user") and contains($path)' <<< "$stopped" >/dev/null || fail "missing Claude checkpoint handoff: $stopped"
     fi
@@ -182,6 +182,19 @@ for level in 0 1; do
     bun "$KIT_ROOT/test/lib/verifier-policy-probe.ts" "$KIT_ROOT/core/omp/substrate-quality.ts" "$REPO" "$level" || fail "omp level-$level probe failed"
     git restore -- "$path"
 done
+
+profiles shell
+for tool in Write Bash; do
+    selector=protect-paths
+    [ "$tool" != Bash ] || selector=protect-command
+    payload=$(jq -nc --arg tool "$tool" --arg cwd "$REPO" \
+        '{hook_event_name:"PreToolUse",tool_name:$tool,cwd:$cwd,tool_input:{file_path:($cwd+"/notes.txt"),command:"ls"}}')
+    rc=0
+    answer=$(claude PreToolUse "$tool" "$payload" "$selector" 2>&1) || rc=$?
+    [[ "$rc" -eq 2 && "$answer" == *'profile "shell" is listed in substrate.json but is not installed. The user must run substrate bootstrap.'* ]] \
+        || fail "missing profile diagnostic for $tool: $answer"
+done
+profiles python typescript go
 
 (cd "$KIT_ROOT" && go test ./internal/maintenance -run '^TestVerifierPolicyCandidateAdoption$' -count=1)
 printf '%s\n' 'verifier-policy-test: four red profile fixtures, line exemptions, safe adoption, and both harnesses at kit levels 0 and 1'

@@ -2,8 +2,10 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/checkout"
@@ -43,6 +45,8 @@ type bashCheckout struct {
 type bashJudgment struct {
 	ctx                 context.Context
 	sessionDir          string
+	command, cwd        string
+	sessionID           string
 	defaultRoot, target *bashCheckout
 	roots               map[string]*bashCheckout
 	rail                func(string) Decision
@@ -54,6 +58,7 @@ type bashJudgment struct {
 func JudgeBash(ctx context.Context, in Input, opts BashOptions) (BashVerdict, bool) {
 	r := bashJudgment{
 		ctx: ctx, sessionDir: in.RepoRoot, opts: opts, roots: make(map[string]*bashCheckout),
+		command: in.Command, cwd: in.Cwd, sessionID: in.SessionID,
 	}
 	sessionRoot := r.root(in.RepoRoot)
 	r.defaultRoot = r.root(in.Cwd)
@@ -95,9 +100,9 @@ func JudgeBash(ctx context.Context, in Input, opts BashOptions) (BashVerdict, bo
 	if !ok {
 		j = nil
 	}
-	guard := commandPreflight(in, false, j)
+	guard := r.invalid
 	if guard.Level != LevelBlock {
-		guard = r.invalid
+		guard = commandPreflight(in, false, j)
 		if guard.Level != LevelBlock {
 			guard = wholeCommandDecision(in, r.target.cfg, j)
 		}
@@ -172,6 +177,12 @@ func (r *bashJudgment) activate(root *bashCheckout) *config.Config {
 			loadConfig = config.LoadLegacyPathConfig
 		}
 		cfg, err := loadConfig(filepath.Join(root.path, "substrate.json"))
+		if root.major >= 1 {
+			if d := InvalidConfigDecision(cfg); d.Level == LevelBlock {
+				r.invalid = d
+				return nil
+			}
+		}
 		switch {
 		case err != nil:
 			r.invalid = block("blocked: substrate.json is corrupt — fix it before running mutating Bash commands\n")
@@ -179,14 +190,101 @@ func (r *bashJudgment) activate(root *bashCheckout) *config.Config {
 			r.invalid = block("blocked: %s: fix the config before running Bash commands\n", config.PathRulesHint)
 		default:
 			if err := ConfigureVerifier(cfg, root.kit, root.major); err != nil {
-				r.invalid = block("blocked: %v\n", err)
+				r.invalid = VerifierPolicyDecision(cfg, err)
 			}
 			if cfg.Present {
+				if root.major >= 1 {
+					cfg = regenShellConfig(cfg, r.command, r.cwd, root.path)
+				}
 				root.cfg = cfg
 			}
 		}
 	}
 	return root.cfg
+}
+
+func VerifierPolicyDecision(cfg *config.Config, err error) Decision {
+	var pathErr *os.PathError
+	if errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr) && filepath.Base(pathErr.Path) == "profile.json" {
+		name := filepath.Base(filepath.Dir(pathErr.Path))
+		if slices.Contains(cfg.Profiles, name) {
+			return block("blocked: profile %q is listed in substrate.json but is not installed. The user must run substrate bootstrap.\n", name)
+		}
+		return block("blocked: required profile %q is not installed. The user must run substrate bootstrap.\n", name)
+	}
+	return block("blocked: %v\n", err)
+}
+
+type Regeneration struct {
+	direct, afterCD string
+}
+
+func BashRegeneration(command, cwd, root string) Regeneration {
+	command = strings.TrimSpace(command)
+	var regen Regeneration
+	if cwd == root {
+		regen.direct = command
+	}
+	if !strings.HasPrefix(command, "cd") || !strings.Contains(command, "&&") {
+		return regen
+	}
+	lex := shLexer{src: command}
+	for len(lex.tokens) < 3 && lex.pos < len(command) && !lex.failed {
+		lex.next()
+	}
+	if lex.failed || len(lex.tokens) != 3 {
+		return regen
+	}
+	cmd, target, next := lex.tokens[0], lex.tokens[1], lex.tokens[2]
+	name, _ := cmd.word.literal()
+	if cmd.kind != tokWord || name != "cd" || target.kind != tokWord || next.kind != tokOp || next.op != "&&" {
+		return regen
+	}
+	for _, p := range target.word.parts {
+		if !p.quoted && strings.ContainsAny(p.text, "*?[{") {
+			return regen
+		}
+	}
+	dir, literal := target.word.literal()
+	if !literal {
+		return regen
+	}
+	if !filepath.IsAbs(dir) {
+		explicit := dir == "." || dir == ".." || strings.HasPrefix(dir, "./") || strings.HasPrefix(dir, "../")
+		if !explicit || !filepath.IsAbs(cwd) {
+			return regen
+		}
+		dir = filepath.Join(cwd, dir)
+	}
+	if filepath.Clean(dir) == root {
+		regen.afterCD = strings.TrimSpace(command[lex.pos:])
+	}
+	return regen
+}
+
+func (r Regeneration) Matches(declared string) bool {
+	declared = strings.TrimSpace(declared)
+	return declared != "" && (declared == r.direct || declared == r.afterCD)
+}
+
+func regenShellConfig(cfg *config.Config, command, cwd, root string) *config.Config {
+	if cfg == nil || len(cfg.Contracts) == 0 {
+		return cfg
+	}
+	regen := BashRegeneration(command, cwd, root)
+	for i, contract := range cfg.Contracts {
+		if regen.Matches(contract.Regen) {
+			filtered := *cfg
+			filtered.Contracts = slices.Clone(cfg.Contracts[:i])
+			for _, other := range cfg.Contracts[i+1:] {
+				if !regen.Matches(other.Regen) {
+					filtered.Contracts = append(filtered.Contracts, other)
+				}
+			}
+			return &filtered
+		}
+	}
+	return cfg
 }
 
 func (r *bashJudgment) vcsCheckout(v vcsInvocation, cwd cwdState) *bashCheckout {
@@ -204,9 +302,9 @@ func (r *bashJudgment) vcsCheckout(v vcsInvocation, cwd cwdState) *bashCheckout 
 	return root
 }
 
-func (r *bashJudgment) vcs(j *judge, v vcsInvocation, args []shArg, root *bashCheckout) {
+func (r *bashJudgment) vcs(j *judge, v vcsInvocation, args []shArg, root *bashCheckout, readOnly bool) {
 	r.activate(root)
-	if root == nil || r.opts.TargetsOnly {
+	if root == nil || r.opts.TargetsOnly || readOnly {
 		return
 	}
 	rawPush := v.program == "git" && v.verb == "push"
@@ -223,7 +321,7 @@ func (r *bashJudgment) vcs(j *judge, v vcsInvocation, args []shArg, root *bashCh
 	}
 	commit := v.commitForm()
 	if commit {
-		j.add(&finding{level: LevelBlock, label: "direct commit"})
+		j.add(&finding{level: LevelBlock, label: "direct commit", path: root.path})
 	}
 	if root.major >= 1 && r.message.Level != LevelBlock {
 		messages := appendVCSMessages(nil, v.program, len(args), func(i int) shWord { return args[i].word })
@@ -234,7 +332,7 @@ func (r *bashJudgment) vcs(j *judge, v vcsInvocation, args []shArg, root *bashCh
 	if v.program == "git" && isJJRepo(root.path) && r.verdict.JJ.Level != LevelBlock {
 		switch {
 		case jjForbiddenGitVerbs()[v.verb]:
-			r.verdict.JJ = jjMutationDecision()
+			r.verdict.JJ = jjMutationDecision(r.sessionID, root.major < 1)
 		case rawPush && !releaseTagPush(v.args):
 			r.verdict.JJ = jjPushDecision()
 		}
@@ -268,7 +366,7 @@ func (root *bashCheckout) checkMessages(conventional bool, messages []string) De
 	}
 	var decision Decision
 	if conventional && !reConventional.match("-m " + messages[0]) {
-		decision = conventionalCommitFormat()
+		decision = conventionalCommitFormat(false)
 	}
 	for _, message := range messages {
 		if err := root.message.message(message); err != nil {
@@ -282,8 +380,13 @@ func (root *bashCheckout) checkMessages(conventional bool, messages []string) De
 	return decision
 }
 
-func conventionalCommitFormat() Decision {
-	return block("BLOCKED: commit message must follow Conventional Commits — 'type(scope): subject'. Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert (append ! for breaking). Example: jj commit -m 'feat(auth): add login'.\n")
+func conventionalCommitFormat(legacy bool) Decision {
+	const prefix = "BLOCKED: commit message must follow Conventional Commits"
+	const types = "'type(scope): subject'. Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert (append ! for breaking). Example: "
+	if legacy {
+		return block(prefix + " — " + types + "jj commit -m 'feat(auth): add login'.\n")
+	}
+	return block(prefix + " in the form " + types + "'feat(auth): add login'.\n")
 }
 
 func foldMessageDecision(guard, message Decision) Decision {

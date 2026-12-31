@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/bashglob"
-	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 const (
@@ -38,9 +37,6 @@ var (
 		{"*/.claude/settings.local.json", LevelAsk},
 		{"/.omp/config.yml", LevelAsk},
 	}
-	reGuardMention = lazyre.MustCompile(`\.claude/(?:hooks/substrate-launch\.sh|settings(?:\.local)?\.json)` +
-		`|\.omp/(?:[^\s'"]*extensions/substrate-quality|(?:agent/|profiles/[^\s'"]+/agent/)?config\.yml)`)
-	reCodeWrite = lazyre.MustCompile(`\bopen\s*\([^;\n]*['"](?:[wax]b?|r\+)['"]|\b(?:write|dump|unlink|remove|rename|replace|truncate|rmtree|rm|copy|move|symlink|chmod)\w*\s*\(`)
 )
 
 func belowHome(path string) (string, bool) {
@@ -127,12 +123,4 @@ func (j *judge) guardRemoval(name string, args []shArg, env *shEnv) {
 			}
 		}
 	}
-}
-
-func guardCode(code string) *finding {
-	mention := reGuardMention.FindString(code)
-	if mention == "" || !reCodeWrite.MatchString(code) {
-		return nil
-	}
-	return &finding{level: LevelAsk, path: mention, label: guardSettings}
 }

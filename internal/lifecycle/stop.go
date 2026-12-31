@@ -81,6 +81,9 @@ func (d stopDecision) reasonText(session, autoNote, root string) string {
 		reason += fmt.Sprintf(" Inspection error: %s.", d.CurrentError)
 	}
 	reason += autoNote
+	if root != "" && autoNote != "" {
+		return reason
+	}
 	if root == "" {
 		reason += " Run direct verification, then: "
 	} else {
@@ -238,6 +241,9 @@ func (e *Engine) stopCheckout(ctx context.Context, session string, stopActive bo
 			commit, publicationWarning := stopCheckpointReceipt(out)
 			if commit == "" {
 				autoNote = " [substrate — hand to user] recovery.protocol-invalid: automatic checkpoint returned no valid receipt."
+				if major >= 1 {
+					autoNote = " Automatic checkpoint returned no valid receipt. Preserve the pending work and hand the output to the user: " + strings.TrimSpace(out)
+				}
 			} else {
 				message := fmt.Sprintf("Substrate auto-checkpoint %s committed agent-owned work. No push performed.", commit)
 				if len(handoff) > 0 {
@@ -252,6 +258,9 @@ func (e *Engine) stopCheckout(ctx context.Context, session string, stopActive bo
 			autoNote = fmt.Sprintf(" %s %s: %s. %s Next: %s", report.Label(), report.Code, report.Summary, strings.Join(report.Details, " "), report.Next)
 		} else {
 			autoNote = " [substrate — hand to user] recovery.protocol-invalid: preserve pending work and hand this raw output to the user: " + strings.TrimSpace(out)
+			if major >= 1 {
+				autoNote = " Automatic checkpoint failed without a recovery report. Preserve the pending work and hand this raw output to the user: " + strings.TrimSpace(out)
+			}
 		}
 	}
 

@@ -15,9 +15,10 @@ const (
 )
 
 type wordPart struct {
-	kind   partKind
-	text   string
-	quoted bool
+	kind     partKind
+	text     string
+	quoted   bool
+	fallback *shWord
 }
 
 type shWord struct {
@@ -52,6 +53,7 @@ type shLexer struct {
 	tokens  []shToken
 	pending []int
 	failed  bool
+	depth   int
 }
 
 const shMetaChars = " \t\n;&|()<>"
@@ -91,13 +93,20 @@ func (lx *shLexer) next() {
 		lx.emitOp("\n")
 		lx.readHeredocs()
 	case c == '#' && lx.atWordStart():
-		for lx.pos < len(lx.src) && lx.src[lx.pos] != '\n' {
-			lx.pos++
-		}
+		lx.skipComment()
 	case lx.operator():
 	case lx.redirect():
 	default:
 		lx.tokens = append(lx.tokens, shToken{kind: tokWord, word: lx.word()})
+	}
+}
+
+func (lx *shLexer) skipComment() {
+	end := strings.IndexByte(lx.src[lx.pos:], '\n')
+	if end < 0 {
+		lx.pos = len(lx.src)
+	} else {
+		lx.pos += end
 	}
 }
 
@@ -164,30 +173,28 @@ func (lx *shLexer) redirect() bool {
 func (lx *shLexer) readHeredocs() {
 	for _, idx := range lx.pending {
 		redir := &lx.tokens[idx].redir
-		delimiter := redir.target.literalText()
-		var body strings.Builder
-		for lx.pos < len(lx.src) {
-			end := strings.IndexByte(lx.src[lx.pos:], '\n')
-			line := lx.src[lx.pos:]
-			if end >= 0 {
-				line = lx.src[lx.pos : lx.pos+end]
-				lx.pos += end + 1
-			} else {
-				lx.pos = len(lx.src)
-			}
-			probe := line
-			if redir.op == "<<-" {
-				probe = strings.TrimLeft(line, "\t")
-			}
-			if probe == delimiter {
-				break
-			}
-			body.WriteString(line)
-			body.WriteByte('\n')
-		}
-		redir.body = body.String()
+		redir.body = lx.heredocBody(redir.target.literalText(), redir.op == "<<-")
 	}
 	lx.pending = nil
+}
+
+func (lx *shLexer) heredocBody(delimiter string, stripTabs bool) string {
+	start := lx.pos
+	for lx.pos < len(lx.src) {
+		lineStart := lx.pos
+		line, rest, hasNewline := strings.Cut(lx.src[lx.pos:], "\n")
+		lx.pos = len(lx.src) - len(rest)
+		if stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == delimiter {
+			return lx.src[start:lineStart]
+		}
+		if !hasNewline {
+			return lx.src[start:] + "\n"
+		}
+	}
+	return lx.src[start:lx.pos]
 }
 
 func (w shWord) hasQuoted() bool {
@@ -262,7 +269,7 @@ func (lx *shLexer) word() shWord {
 		switch {
 		case (c == '<' || c == '>') && lx.peek(1) == '(':
 			lx.pos++
-			w.add(partSubst, lx.balanced('(', ')'), false)
+			w.add(partSubst, lx.balanced('(', ')', true), false)
 		case strings.IndexByte(shMetaChars, c) >= 0:
 			return w
 		case c == '\\':
@@ -317,13 +324,21 @@ func (lx *shLexer) until(end byte) string {
 
 func (lx *shLexer) doubleQuoted(w *shWord) {
 	w.add(partLiteral, "", true)
+	lx.quotedText(w, false)
+}
+
+func (lx *shLexer) quotedText(w *shWord, heredoc bool) {
+	escapes := "$`\\\n"
+	if !heredoc {
+		escapes += `"`
+	}
 	for lx.pos < len(lx.src) && !lx.failed {
 		c := lx.src[lx.pos]
 		switch {
-		case c == '"':
+		case c == '"' && !heredoc:
 			lx.pos++
 			return
-		case c == '\\' && lx.pos+1 < len(lx.src) && strings.IndexByte("$`\"\\\n", lx.src[lx.pos+1]) >= 0:
+		case c == '\\' && lx.pos+1 < len(lx.src) && strings.IndexByte(escapes, lx.src[lx.pos+1]) >= 0:
 			if lx.src[lx.pos+1] != '\n' {
 				w.add(partLiteral, lx.src[lx.pos+1:lx.pos+2], true)
 			}
@@ -334,11 +349,13 @@ func (lx *shLexer) doubleQuoted(w *shWord) {
 		case c == '$':
 			lx.dollar(w, true)
 		default:
-			w.add(partLiteral, lx.src[lx.pos:lx.pos+1], true)
 			lx.pos++
+			if !heredoc {
+				w.add(partLiteral, lx.src[lx.pos-1:lx.pos], true)
+			}
 		}
 	}
-	lx.failed = true
+	lx.failed = lx.failed || !heredoc
 }
 
 func (lx *shLexer) dollar(w *shWord, quoted bool) {
@@ -346,18 +363,25 @@ func (lx *shLexer) dollar(w *shWord, quoted bool) {
 	switch {
 	case next == '(' && lx.peek(2) == '(':
 		lx.pos++
-		lx.balanced('(', ')')
+		lx.balanced('(', ')', false)
 		w.add(partVar, "", quoted)
 	case next == '(':
 		lx.pos++
-		w.add(partSubst, lx.balanced('(', ')'), quoted)
+		w.add(partSubst, lx.balanced('(', ')', true), quoted)
 	case next == '{':
 		lx.pos++
-		inner := lx.balanced('{', '}')
-		if !isShellName(inner) {
-			inner = ""
+		name, value, hasDefault := strings.Cut(lx.balanced('{', '}', false), ":-")
+		if !isShellName(name) {
+			name = ""
 		}
-		w.add(partVar, inner, quoted)
+		w.add(partVar, name, quoted)
+		if name != "" && hasDefault && lx.depth < maxNestDepth {
+			inner := shLexer{src: value, depth: lx.depth + 1}
+			fallback := inner.word()
+			if !inner.failed && inner.pos == len(value) {
+				w.parts[len(w.parts)-1].fallback = &fallback
+			}
+		}
 	case next == '\'' && !quoted:
 		lx.pos += 2
 		w.add(partLiteral, ansiCString(lx.untilUnescapedQuote()), true)
@@ -398,42 +422,87 @@ func (lx *shLexer) untilUnescapedQuote() string {
 	return ""
 }
 
-func (lx *shLexer) balanced(open, closer byte) string {
+func (lx *shLexer) balanced(open, closer byte, shell bool) string {
+	depth := lx.depth
+	lx.depth = maxNestDepth
+	defer func() { lx.depth = depth }()
 	lx.pos++
-	start := lx.pos
-	depth := 1
-	for lx.pos < len(lx.src) {
+	start, level, wordStart := lx.pos, 1, true
+	var heredocs []struct {
+		delimiter string
+		stripTabs bool
+	}
+	for lx.pos < len(lx.src) && !lx.failed {
 		c := lx.src[lx.pos]
-		switch c {
-		case '\\':
+		switch {
+		case shell && c == '\n':
+			lx.pos++
+			for _, h := range heredocs {
+				lx.heredocBody(h.delimiter, h.stripTabs)
+			}
+			heredocs = heredocs[:0]
+			wordStart = true
+			continue
+		case shell && c == '#' && wordStart:
+			lx.skipComment()
+			continue
+		case shell && lx.hasPrefix("<<<"):
+			lx.pos += 3
+			wordStart = true
+			continue
+		case shell && lx.hasPrefix("<<"):
+			stripTabs := lx.hasPrefix("<<-")
+			lx.pos += 2
+			if stripTabs {
+				lx.pos++
+			}
+			for lx.peek(0) == ' ' || lx.peek(0) == '\t' {
+				lx.pos++
+			}
+			delimiter := lx.word()
+			heredocs = append(heredocs, struct {
+				delimiter string
+				stripTabs bool
+			}{delimiter.literalText(), stripTabs})
+			wordStart = false
+			continue
+		case c == '\\':
+			if lx.peek(1) != '\n' {
+				wordStart = false
+			}
 			lx.pos += 2
 			continue
-		case '\'':
-			lx.pos++
-			lx.until('\'')
+		case c == '$' && strings.IndexByte("({'", lx.peek(1)) >= 0:
+			var scratch shWord
+			lx.dollar(&scratch, false)
+			wordStart = false
 			continue
-		case '"':
+		case c == '\'' || c == '`':
+			lx.pos++
+			lx.until(c)
+			wordStart = false
+			continue
+		case c == '"':
 			lx.pos++
 			var scratch shWord
 			lx.doubleQuoted(&scratch)
+			wordStart = false
 			continue
-		case '`':
-			lx.pos++
-			lx.until('`')
+		case shell && lx.hasPrefix("(("):
+			lx.balanced('(', ')', false)
+			wordStart = false
 			continue
-		case open:
-			depth++
-		case closer:
-			depth--
-			if depth == 0 {
+		case c == open:
+			level++
+		case c == closer:
+			level--
+			if level == 0 {
 				text := lx.src[start:lx.pos]
 				lx.pos++
 				return text
 			}
 		}
-		if lx.failed {
-			return ""
-		}
+		wordStart = strings.IndexByte(shMetaChars, c) >= 0
 		lx.pos++
 	}
 	lx.failed = true

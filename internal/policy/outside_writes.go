@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
@@ -25,14 +26,14 @@ func inOtherCheckout(path string) bool {
 	}
 }
 
-func writesOnly(path string, raw []byte) bool {
+func outsideWriteDecision(path string, raw []byte) Decision {
 	var call struct {
 		Tool     string         `json:"tool_name"`
 		Resolved bool           `json:"substrate_resolved_target"`
 		Input    map[string]any `json:"tool_input"`
 	}
 	if json.Unmarshal(raw, &call) != nil {
-		return false
+		return outsideWriteHint(path)
 	}
 	names := []string{"file_path", "path", "notebook_path"}
 	if call.Resolved {
@@ -40,43 +41,58 @@ func writesOnly(path string, raw []byte) bool {
 	}
 	for _, key := range names {
 		if name, given := call.Input[key]; given && name != path {
-			return false
+			return outsideWriteHint(path)
 		}
 	}
 	switch call.Tool {
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
-		return plainPath(path)
+		return outsidePathDecision(path, false)
 	case "write":
-		return plainOMPPath(path)
+		return outsidePathDecision(path, true)
 	case "edit":
+		if d := outsidePathDecision(path, true); d.Level == LevelBlock {
+			return d
+		}
 		_, list := call.Input["edits"]
 		_, alias := call.Input["_input"]
 		patch, given := call.Input["input"]
 		script, _ := patch.(string)
-		return plainOMPPath(path) && !list && !alias && (!given || call.Resolved && plainScript(script))
+		switch {
+		case list || alias:
+		case !given:
+			return allow()
+		case call.Resolved && strings.HasPrefix(script, "@@:open "):
+			for _, row := range scriptHeader.FindAllString(script, -1) {
+				if d := outsidePathDecision(strings.TrimPrefix(row, "@@:open "), true); d.Level == LevelBlock {
+					return d
+				}
+			}
+			return allow()
+		}
 	}
-	return false
+	return outsideWriteHint(path)
 }
 
-func plainPath(path string) bool {
-	return filepath.IsAbs(path) && filepath.Clean(path) == path && strings.TrimSpace(path) == path &&
-		!strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) })
+func outsideWriteHint(path string) Decision {
+	return block("blocked: %s is outside the repository; change it with the write tool, using exactly this absolute path\n", path)
 }
 
-func plainOMPPath(path string) bool {
-	return plainPath(path) && !strings.Contains(path, ":")
+func outsidePathDecision(path string, omp bool) Decision {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return outsideWriteHint(path)
+	}
+	i := strings.IndexFunc(path, func(r rune) bool { return !unicode.IsPrint(r) })
+	if i < 0 && strings.HasSuffix(path, " ") {
+		i = len(path) - 1
+	}
+	if i >= 0 {
+		r, _ := utf8.DecodeRuneInString(path[i:])
+		return block("blocked: %q contains a disallowed character (U+%04X). Ask the user to choose a path without that character.\n", path, r)
+	}
+	if omp && strings.Contains(path, ":") {
+		return block("blocked: %q contains a colon (:), which omp treats as a member separator. Ask the user to choose a path without a colon.\n", path)
+	}
+	return allow()
 }
 
 var scriptHeader = lazyre.MustCompile(`(?m)^@@:open.*$`)
-
-func plainScript(script string) bool {
-	if !strings.HasPrefix(script, "@@:open ") {
-		return false
-	}
-	for _, row := range scriptHeader.FindAllString(script, -1) {
-		if !plainOMPPath(strings.TrimPrefix(row, "@@:open ")) {
-			return false
-		}
-	}
-	return true
-}

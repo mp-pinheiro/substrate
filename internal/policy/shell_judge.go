@@ -16,21 +16,30 @@ type shArg struct {
 }
 
 type judge struct {
-	cfg            *config.Config
-	repoRoot       string
-	home           string
-	roots          map[string]bool
-	dirs           map[string]string
-	findings       []*finding
-	produced       *finding
-	sanctioned     int
-	others         int
-	targets        map[*config.Config][]codeTarget
-	depth          int
-	baselineUpdate bool
-	vcsDecision    Decision
-	bash           *bashJudgment
+	cfg                *config.Config
+	repoRoot           string
+	home               string
+	roots              map[string]bool
+	dirs               map[string]string
+	findings           []*finding
+	produced           *finding
+	sanctioned         int
+	others             int
+	globs              map[shellGlob]*finding
+	scanEntries        int
+	depth              int
+	baselineUpdate     bool
+	baselineStandalone bool
+	verifyDenied       bool
+	vcsDecision        Decision
+	bash               *bashJudgment
 
+	entered              bool
+	andNext              bool
+	single               *shCommand
+	checkpointScript     bool
+	restructureScript    bool
+	restructureSessions  []string
 	checkpointSessions   []string
 	checkpointCalls      int
 	checkpointUnresolved bool
@@ -40,7 +49,7 @@ type judge struct {
 }
 
 func newJudge(cfg *config.Config, repoRoot string) *judge {
-	return &judge{cfg: cfg, repoRoot: repoRoot, home: os.Getenv("HOME"), roots: map[string]bool{}, dirs: map[string]string{}}
+	return &judge{cfg: cfg, repoRoot: repoRoot, home: os.Getenv("HOME"), roots: map[string]bool{}, dirs: map[string]string{}, scanEntries: maxDirectoryEntries}
 }
 
 func judgeShell(in Input, cfg *config.Config) *judge {
@@ -78,6 +87,7 @@ func (j *judge) add(f *finding) {
 func (j *judge) nested(src string, env *shEnv) *finding {
 	list, ok := parseShell(src)
 	if !ok || j.depth >= maxNestDepth {
+		j.opaqueSubstrate(src)
 		j.add(opaque(src, j.shellConfig(env)))
 		return nil
 	}
@@ -92,22 +102,34 @@ func (j *judge) nested(src string, env *shEnv) *finding {
 }
 
 func (j *judge) list(l *shList, env *shEnv) {
+	if !j.entered {
+		j.entered = true
+		if len(l.pipelines) == 1 && len(l.pipelines[0].cmds) == 1 && !l.pipelines[0].background {
+			j.single = l.pipelines[0].cmds[0]
+		}
+	}
+	outerAnd := j.andNext
 	for _, p := range l.pipelines {
 		var upstream *finding
 		var upstreamText strings.Builder
-		cwd, state := env.cwd, env.state
+		cwd, state, assumed := env.cwd, env.state, env.cwdAssumed
 		isolate := p.background || len(p.cmds) > 1
-		for _, c := range p.cmds {
-			produced, text := j.command(c, env, upstream, upstreamText.String())
+		j.andNext = p.andNext && !p.background && len(p.cmds) == 1 && !p.cmds[0].negated
+		for i, c := range p.cmds {
+			produced, text := j.command(c, env, upstream, upstreamText.String(), i+1 < len(p.cmds))
 			if isolate {
-				env.cwd, env.state = cwd, state
+				env.cwd, env.state, env.cwdAssumed = cwd, state, assumed
 			}
 			if produced != nil {
 				upstream = produced
 			}
 			upstreamText.WriteString(text)
 		}
+		if !p.andNext && env.cwdAssumed {
+			env.state, env.cwdAssumed = cwdUnknown, false
+		}
 	}
+	j.andNext = outerAnd
 }
 
 func (j *judge) resolveArg(w shWord, env *shEnv) shArg {
@@ -120,9 +142,11 @@ func (j *judge) resolveArg(w shWord, env *shEnv) shArg {
 	return shArg{word: w, val: v}
 }
 
-func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamText string) (*finding, string) {
+func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamText string, collectOutput bool) (*finding, string) {
 	for _, r := range c.redirects {
-		j.redirect(r, env)
+		if input := j.redirect(r, env); input != nil {
+			upstream = input
+		}
 	}
 	if c.group != nil {
 		scope := env
@@ -152,22 +176,31 @@ func (j *judge) command(c *shCommand, env *shEnv, upstream *finding, upstreamTex
 		j.resolveArg(a.value, env)
 	}
 	argv := make([]shArg, len(c.words))
-	var text strings.Builder
 	for i, w := range c.words {
 		argv[i] = j.resolveArg(w, env)
-		text.WriteString(argv[i].val.text)
-		text.WriteByte(' ')
 	}
-	unwrapped, scope := unwrapCommand(argv, env)
-	if len(c.assigns) > 0 || len(unwrapped) != len(argv) || &unwrapped[0] != &argv[0] {
-		j.unsafe++
-	} else if !helpSafeProgram(argv, func() bool { return j.gitStatusHere(env) }) {
+	unwrapped, scope := j.unwrapCommand(argv, env)
+	wrapped := len(unwrapped) != len(argv) || &unwrapped[0] != &argv[0]
+	if wrapped && j.single == c {
+		j.single = nil
+	}
+	if len(c.assigns) > 0 || wrapped || !helpSafeProgram(argv, func() bool { return j.gitStatusHere(env) }) {
 		j.unsafe++
 	}
 	if len(unwrapped) == 0 {
-		return nil, text.String()
+		return nil, ""
 	}
-	return j.program(c, unwrapped, scope, upstream, upstreamText), text.String()
+	if name := programName(unwrapped[0].val); len(c.assigns) > 0 && (shShells()[name] || interpreterName(name) != "") {
+		scope = scope.clone()
+		for _, a := range c.assigns {
+			j.assign(a, scope)
+		}
+	}
+	produced := j.program(c, unwrapped, scope, upstream, upstreamText)
+	if collectOutput {
+		return produced, j.literalOutput(c, unwrapped, scope)
+	}
+	return produced, ""
 }
 
 func (j *judge) assign(a shAssign, env *shEnv) {
@@ -216,20 +249,22 @@ func (j *judge) bind(name string, words []shWord, env *shEnv) {
 	}
 }
 
-func (j *judge) redirect(r shRedirect, env *shEnv) {
+func (j *judge) redirect(r shRedirect, env *shEnv) *finding {
 	switch r.op {
 	case "<<", "<<-":
 		if !r.literal {
 			j.heredocSubstitutions(r.body, env)
 		}
-		return
-	case "<", "<<<", "<&":
+		return nil
+	case "<":
+		return j.resolveArg(r.target, env).val.taint
+	case "<<<", "<&":
 		j.resolveArg(r.target, env)
-		return
+		return nil
 	}
 	arg := j.resolveArg(r.target, env)
 	if target := arg.val.first(); r.op == ">&" && (target == "-" || strings.Trim(target, "0123456789") == "") {
-		return
+		return nil
 	}
 	if !arg.val.static {
 		j.others++
@@ -237,12 +272,13 @@ func (j *judge) redirect(r shRedirect, env *shEnv) {
 	if f := j.classifyWord(arg.val, env); f != nil {
 		j.add(&finding{level: f.level, path: f.path, label: f.label, redirect: true})
 	}
+	return nil
 }
 
 func (j *judge) heredocSubstitutions(body string, env *shEnv) {
-	lx := &shLexer{src: body + `"`}
+	lx := &shLexer{src: body}
 	var w shWord
-	lx.doubleQuoted(&w)
+	lx.quotedText(&w, true)
 	if lx.failed {
 		return
 	}
@@ -261,9 +297,61 @@ func (j *judge) stdinText(c *shCommand, env *shEnv) (string, bool) {
 	return "", false
 }
 
-func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *finding, upstreamText string) *finding {
-	j.checkpointUnresolved = j.checkpointUnresolved || hiddenCheckpoint(argv)
+func (j *judge) literalOutput(c *shCommand, argv []shArg, env *shEnv) string {
 	name := programName(argv[0].val)
+	args := argv[1:]
+	switch name {
+	case "cat":
+		if len(args) == 0 || len(args) == 1 && args[0].val.first() == "-" {
+			text, _ := j.stdinText(c, env)
+			return text
+		}
+		return ""
+	case "echo", "printf":
+		for _, arg := range args {
+			if !arg.val.static || arg.val.glob || len(arg.val.values) != 1 {
+				return ""
+			}
+		}
+	default:
+		return ""
+	}
+	separator, suffix := " ", "\n"
+	if len(args) > 0 {
+		first := args[0].val.first()
+		if name == "echo" && first == "-n" {
+			args = args[1:]
+			suffix = ""
+		} else if name == "printf" {
+			args = args[1:]
+			switch first {
+			case "%s":
+				separator, suffix = "", ""
+			case `%s\n`:
+				separator = "\n"
+			default:
+				if !strings.Contains(first, "%") {
+					return ansiCString(first)
+				}
+				return ""
+			}
+		}
+	}
+	var output strings.Builder
+	for i, arg := range args {
+		if i > 0 {
+			output.WriteString(separator)
+		}
+		output.WriteString(arg.val.first())
+	}
+	output.WriteString(suffix)
+	return output.String()
+}
+
+func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *finding, upstreamText string) *finding {
+	name := programName(argv[0].val)
+	j.checkpointUnresolved = j.checkpointUnresolved || hiddenCheckpoint(name, argv)
+	interpreter := interpreterName(name)
 	if j.bash != nil && env.state == cwdKnown && name != "git" && name != "jj" &&
 		name != "cd" && name != "pushd" && name != "popd" && name != "eval" && !shShells()[name] {
 		j.bash.record(j.bash.root(env.cwd))
@@ -282,7 +370,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	}
 	switch {
 	case name == "cd" || name == "pushd":
-		j.chdir(flat, env)
+		j.chdir(args, env)
 	case name == "popd":
 		env.state = cwdUnknown
 	case shAssignWords()[name]:
@@ -305,20 +393,16 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case shShells()[name]:
 		j.shell(c, args, flat, env, upstreamText)
 	case name == "source" || name == ".":
-		if len(args) > 1 {
+		if len(args) > 0 {
+			j.substrateScript(flat[0], args[1:])
 			j.operands(args[1:], env, true)
 		}
-	case shInlineCode[name] != nil:
-		j.interpreter(c, name, args, flat, env, upstreamText)
+	case interpreter != "":
+		j.interpreter(c, interpreter, args, flat, env, upstreamText)
 	case name == "xargs" || name == "parallel":
-		if rest, scope := wrappedCommand(args, env); len(rest) > 0 && !readOnlyCommand(rest) {
-			j.add(upstream)
-			j.appended++
-			j.program(c, rest, scope, nil, "")
-			j.appended--
-		}
+		j.xargs(name, args, flat, env, upstream)
 	case name == "find" || name == "fd":
-		return j.find(args, flat, env)
+		return j.find(name, args, flat, env)
 	case name == "sed":
 		if sedInPlace(flat) {
 			j.operands(sedFileOperands(args), env, false)
@@ -330,27 +414,35 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case name == "tar":
 		j.tar(args, flat, env)
 	case name == "dd":
-		j.operands(args, env, false)
+		j.fileOperands(name, args, flat, env)
 	case name == "substrate" || name == "substrate-engine":
-		switch {
-		case len(args) == 0:
-		case !shellExact(args[0]):
-			j.checkpointUnresolved = j.checkpointUnresolved || mayNameCheckpoint(args[0])
-		case flat[0] == "checkpoint":
-			j.checkpoint(argv)
-		}
-		if name == "substrate" && len(flat) > 0 && flat[0] == "baseline" && (len(flat) == 1 || containsString(flat[1:], "--update")) {
+		j.substrate(c, name, argv, flat)
+	case (name == "make" || name == "just") && len(flat) > 0 && flat[0] == "gate":
+		if _, help, baseline := substrateFlags(args[1:]); baseline && !help {
 			j.baselineUpdate = true
+			j.baselineStandalone = false
 		}
-		if name == "substrate-engine" && len(flat) > 1 && flat[0] == "baseline" && flat[1] == "merge" {
-			j.add(&finding{level: LevelBlock, label: "baseline merge driver"})
-		}
-	case shNameProducers()[name] || ((name == "grep" || name == "rg") && hasShortFlag(flat, 'l')):
+	case shNameProducers()[name]:
 		produced := j.firstGoverned(args, env, name == "echo" || name == "printf")
 		if produced != nil {
 			j.produced = produced
 		}
 		return produced
+	case (name == "grep" || name == "rg") && (hasShortFlag(flat, 'l') || hasLongFlag(flat, "--files-with-matches")):
+		produced := j.grepFiles(args, flat, env)
+		if produced != nil {
+			j.produced = produced
+		}
+		return produced
+	case name == "yq":
+		j.yq(args, flat, env)
+	case name == "curl":
+		j.shortOutputs(args, flat, env, "oAbcCdDeEFgHIKmPQrTtuUwXxYyz")
+		j.operands(args, env, true)
+	case name == "prettier":
+		if options := optionArgs(flat); hasShortFlag(options, 'w') || hasLongFlag(options, "--write") {
+			j.operands(args, env, false)
+		}
 	case readOnlyProgram(name, flat):
 	case name == "man" || name == "bat" || name == "delta":
 		for _, pager := range pagerCommands(name, flat) {
@@ -360,45 +452,68 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 		at := outputOperand(name, flat)
 		j.operands(args[at:at+1], env, false)
 	case shDestinations()[name]:
-		j.destination(args, flat, env)
-	default:
+		j.transfer(name, args, flat, env)
+	case shFileOperands()[name] || name == "shfmt" || name == "gofmt":
 		j.guardRemoval(name, args, env)
-		j.operands(args, env, !shFileOperands()[name])
+		j.fileOperands(name, args, flat, env)
+	default:
+		j.substrateScript(argv[0].val.first(), args)
+		j.operands(args, env, true)
 	}
 	return nil
 }
 
-func (j *judge) chdir(flat []string, env *shEnv) {
-	ops := operandsOf(flat)
-	if len(ops) == 0 {
+func (j *judge) chdir(args []shArg, env *shEnv) {
+	var arg *wordValue
+	options := true
+	for i := range args {
+		first := args[i].val.first()
+		if options && first == "--" {
+			options = false
+			continue
+		}
+		if !options || first == "-" || !strings.HasPrefix(first, "-") {
+			arg = &args[i].val
+			break
+		}
+	}
+	if arg == nil {
 		env.cwd, env.state = j.home, cwdKnown
 		if j.bash != nil {
 			j.bash.visit(env.cwd)
 		}
 		return
 	}
-	target := ops[0]
-	if strings.HasPrefix(target, "$") {
-		name := strings.Trim(strings.SplitN(target[1:], "/", 2)[0], "{}")
-		if env.outside[name] {
+	target := arg.first()
+	if !arg.static || arg.glob || len(arg.values) != 1 || target == "-" {
+		relative := target != "-"
+		for _, value := range arg.values {
+			relative = relative && !filepath.IsAbs(value)
+		}
+		switch {
+		case arg.outside:
 			env.state = cwdOutside
-			return
+		case env.state != cwdOutside || !relative:
+			env.state = cwdUnknown
 		}
+		return
 	}
-	if !filepath.IsAbs(target) {
-		if env.state != cwdKnown {
-			if env.state != cwdOutside {
-				env.state = cwdUnknown
-			}
-			return
+	absolute := filepath.IsAbs(target)
+	target, ok := env.abs(target)
+	if !ok {
+		if env.state != cwdOutside {
+			env.state = cwdUnknown
 		}
-		target = filepath.Join(env.cwd, target)
+		return
 	}
-	if info, err := os.Stat(target); err != nil || !info.IsDir() || strings.Contains(target, "$") {
+	info, err := os.Stat(target)
+	assumed := os.IsNotExist(err) && absolute && j.andNext
+	if !assumed && (err != nil || !info.IsDir()) {
 		env.state = cwdUnknown
 		return
 	}
 	env.cwd, env.state = filepath.Clean(target), cwdKnown
+	env.cwdAssumed = env.cwdAssumed || assumed
 	if j.bash != nil {
 		j.bash.visit(env.cwd)
 	}
@@ -427,6 +542,10 @@ func (j *judge) firstGoverned(args []shArg, env *shEnv, splitWords bool) *findin
 }
 
 func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
+	j.operandsAs(args, env, outputOnly, writeFile)
+}
+
+func (j *judge) operandsAs(args []shArg, env *shEnv, outputOnly bool, effect pathEffect) {
 	for i, a := range args {
 		isOutput := (i > 0 && outputFlag(args[i-1].val.first())) || outputAssignment(a.val.first())
 		if outputOnly && !isOutput {
@@ -440,7 +559,11 @@ func (j *judge) operands(args []shArg, env *shEnv, outputOnly bool) {
 			continue
 		}
 		for _, value := range a.val.values {
-			j.add(j.operandFinding(value, a.val.glob, env))
+			if flag, path, eq := strings.Cut(value, "="); eq && outputFlag(flag) {
+				j.add(j.classifyValue(path, a.val.glob, env))
+			} else {
+				j.add(j.operandFinding(value, a.val.glob, env, effect))
+			}
 		}
 	}
 }
@@ -454,9 +577,9 @@ func outputAssignment(arg string) bool {
 	return eq > 0 && outputFlag(arg[:eq])
 }
 
-func (j *judge) operandFinding(value string, glob bool, env *shEnv) *finding {
+func (j *judge) operandFinding(value string, glob bool, env *shEnv, effect pathEffect) *finding {
 	if !strings.HasPrefix(value, "-") {
-		if f := j.classifyValue(value, glob, env); f != nil {
+		if f := j.classifyValueAs(value, glob, env, effect); f != nil {
 			return f
 		}
 	}
@@ -464,58 +587,11 @@ func (j *judge) operandFinding(value string, glob bool, env *shEnv) *finding {
 		if !pathShaped(candidate) {
 			continue
 		}
-		if f := j.classifyValue(candidate, glob && strings.ContainsAny(candidate, "*?["), env); f != nil {
+		if f := j.classifyValueAs(candidate, glob && strings.ContainsAny(candidate, "*?["), env, effect); f != nil {
 			return f
 		}
 	}
 	return nil
-}
-
-func (j *judge) destination(args []shArg, flat []string, env *shEnv) {
-	if dir := flagValue(flat, "-t"); dir != "" {
-		j.intoDirectory(dir, args, env)
-		return
-	}
-	last := -1
-	for i, head := range flat {
-		if head == "" || head[0] != '-' {
-			last = i
-		}
-	}
-	if last < 0 {
-		return
-	}
-	j.operands(args[last:last+1], env, false)
-	if dest := args[last].val; dest.static && len(dest.values) == 1 {
-		j.intoDirectory(dest.values[0], args[:last], env)
-	}
-}
-
-func (j *judge) intoDirectory(dir string, sources []shArg, env *shEnv) {
-	abs, ok := env.abs(dir)
-	if !ok {
-		return
-	}
-	if info, err := os.Stat(abs); (err != nil || !info.IsDir()) && !strings.HasSuffix(dir, "/") {
-		return
-	}
-	j.add(j.classifyAbs(abs, true))
-	for _, src := range sources {
-		if src.val.static && len(src.val.values) == 1 && !strings.HasPrefix(src.val.values[0], "-") {
-			j.add(j.classifyAbs(filepath.Join(abs, filepath.Base(src.val.values[0])), false))
-		}
-	}
-}
-
-func wrappedCommand(args []shArg, env *shEnv) ([]shArg, *shEnv) {
-	for i, a := range args {
-		head := a.val.first()
-		if strings.HasPrefix(head, "-") || (i > 0 && xargsValueFlags()[args[i-1].val.first()]) {
-			continue
-		}
-		return unwrapCommand(args[i:], env)
-	}
-	return nil, env
 }
 
 func readOnlyCommand(argv []shArg) bool {

@@ -25,6 +25,7 @@ const (
 	kitVersionPath   = ".substrate/VERSION"
 	maxSeenSessions  = 64
 	deletedPathState = "deleted"
+	protectedChange  = "Protected path %s %s. If you made the change, ask the user to undo it. Otherwise leave it alone and tell the user.\n"
 )
 
 type scanCall struct {
@@ -108,7 +109,7 @@ func deletedProtected(root string, kind vcs.Kind, cfg *config.Config, changes []
 			if _, err := os.Lstat(filepath.Join(root, c.Path)); !os.IsNotExist(err) {
 				continue
 			}
-			fmt.Fprintf(&report, "protected path deleted outside the write hook: %s. Restore it.\n", c.Path)
+			fmt.Fprintf(&report, protectedChange, c.Path, "was deleted")
 		}
 	}
 	return report.String()
@@ -187,7 +188,7 @@ func (call *scanCall) editApproval(root string) scanApproval {
 }
 
 func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
-	if call.failed {
+	if call.failed && call.tool != "bash" {
 		return scanApproval{}
 	}
 	if call.isEditTool() {
@@ -197,7 +198,7 @@ func approvalFor(call *scanCall, cfg *config.Config, root string) scanApproval {
 	case "substrate_checkpoint", "substrate_update", "substrate_restructure":
 		return scanApproval{kit: true, ask: true}
 	case "bash":
-		if policy.SanctionedSubstrateCommand(call.command, cfg, root, call.cwd) {
+		if !call.failed && policy.SanctionedSubstrateCommand(call.command, cfg, root, call.cwd) {
 			return scanApproval{kit: true, ask: true}
 		}
 		in := policy.Input{Command: call.command, RepoRoot: root, Cwd: call.cwd, SessionID: call.session, HookEvent: "PreToolUse"}
@@ -225,19 +226,26 @@ func (a scanApproval) covers(path string, level policy.Level) bool {
 
 type scanTarget struct {
 	level       policy.Level
-	contract    bool
+	contract    *config.Contract
 	regenerated bool
+	protected   bool
 }
 
-func targetFor(path string, cfg *config.Config, regen string) scanTarget {
+func targetFor(path string, cfg *config.Config, regen policy.Regeneration) scanTarget {
+	if cfg.Protects(path) {
+		return scanTarget{level: policy.LevelBlock, protected: true}
+	}
 	t := scanTarget{level: policy.CheckpointDecision(path, cfg, 1).Level}
 	if t.level == policy.LevelBlock {
 		return t
 	}
-	for _, contract := range cfg.Contracts {
+	for i := range cfg.Contracts {
+		contract := &cfg.Contracts[i]
 		if contract.MatchOutput(false, path) != "" {
-			t.level, t.contract = policy.LevelBlock, true
-			if regen != "" && regen == contract.Regen {
+			if t.contract == nil {
+				t.level, t.contract = policy.LevelBlock, contract
+			}
+			if regen.Matches(contract.Regen) {
 				t.regenerated = true
 				break
 			}
@@ -258,9 +266,9 @@ func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *confi
 	if err != nil {
 		return fmt.Sprintf("governed scan: cannot locate repository metadata: %v\n", err)
 	}
-	regen := ""
-	if call.tool == "bash" && !call.failed && call.cwd == root {
-		regen = call.command
+	var regen policy.Regeneration
+	if len(cfg.Contracts) != 0 && call.tool == "bash" && !call.failed {
+		regen = policy.BashRegeneration(call.command, call.cwd, root)
 	}
 
 	statePath := governedStatePath(metadataDir, root)
@@ -282,15 +290,16 @@ func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *confi
 			continue
 		}
 		pending[c.Path] = true
-		if call.session == "" && !target.contract {
+		if call.session == "" && target.contract == nil {
 			continue
 		}
 		current := lifecycle.PathState(root, c.Path)
 		if state.Accepted[c.Path] == current {
+			delete(state.Flagged, c.Path)
 			continue
 		}
-		approved := target.regenerated && state.Flagged[c.Path] != current
-		if !target.contract {
+		approved := target.regenerated
+		if target.contract == nil && !target.protected {
 			if !approvalKnown {
 				approval, approvalKnown = approvalFor(call, cfg, root), true
 			}
@@ -301,18 +310,26 @@ func governedReport(ctx context.Context, root string, repo *vcs.Repo, cfg *confi
 			delete(state.Flagged, c.Path)
 			continue
 		}
-		delete(state.Accepted, c.Path)
 		state.Flagged[c.Path] = current
-		if target.contract {
+		if target.protected {
+			action := "changed"
+			if current == deletedPathState {
+				action = "was deleted"
+			}
+			lines = append(lines, fmt.Sprintf(protectedChange, c.Path, action))
+			continue
+		}
+		delete(state.Accepted, c.Path)
+		if target.contract != nil {
 			action := "changed"
 			if current == deletedPathState {
 				action = "deleted"
 			}
-			lines = append(lines, fmt.Sprintf("contract output %s outside its declared regeneration: %s. Restore it or regenerate from its source.\n", action, c.Path))
+			lines = append(lines, fmt.Sprintf("contract output %s outside its declared regeneration: %s. Run this command from the repository root:\n%s\n", action, c.Path, strings.TrimSpace(target.contract.Regen)))
 		} else if target.level == policy.LevelBlock {
-			lines = append(lines, fmt.Sprintf("governed path changed outside the Substrate workflow: %s. Restore it; if this session did not change it, tell the user.\n", c.Path))
+			lines = append(lines, fmt.Sprintf("governed path changed outside the Substrate workflow: %s. Ask the user to restore it.\n", c.Path))
 		} else {
-			lines = append(lines, fmt.Sprintf("%s needs the user's approval and changed without it. Restore it or hand the change to the user.\n", c.Path))
+			lines = append(lines, fmt.Sprintf("%s changed, and no approval was recorded. Ask the user to review the change.\n", c.Path))
 		}
 	}
 	for path := range state.Accepted {

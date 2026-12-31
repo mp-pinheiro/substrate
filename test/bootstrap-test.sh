@@ -292,6 +292,22 @@ fi
 grep -q 'requested profiles differ' bootstrap.out \
     || fail "profile mismatch refusal was not actionable"
 
+jq '.profiles = ["shell","go"]' substrate.json > "$T/implicit-base.json" || fail "configure a profile list without base"
+cp "$T/implicit-base.json" substrate.json
+git add substrate.json
+git commit -qm 'chore: enable the Go profile' || fail "commit the configured profiles"
+payload='{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
+rc=0
+answer=$(substrate-engine hook protect-command <<< "$payload" 2>&1) || rc=$?
+[[ "$rc" -eq 2 && "$answer" == *'profile "go" is listed in substrate.json but is not installed. The user must run substrate bootstrap.'* ]] \
+    || fail "missing Go profile did not explain the repair: $answer"
+"$KIT_ROOT/bin/substrate" bootstrap --checkpoint --repo-only > bootstrap.out 2>&1 \
+    || fail "user bootstrap with implicit base failed: $(cat bootstrap.out)"
+cmp -s "$T/implicit-base.json" substrate.json || fail "bootstrap rewrote the configured profiles"
+[ -f .substrate/profiles/base/profile.json ] && [ -f .substrate/profiles/go/profile.json ] \
+    || fail "bootstrap did not install both base and Go"
+substrate-engine hook protect-command <<< "$payload" || fail "hook stayed blocked after the user installed the profile"
+
 # A non-regular managed file must fail closed and remain untouched.
 rm -f .omp/agents/explorer.md
 mkdir .omp/agents/explorer.md

@@ -228,7 +228,11 @@ cmd_init_apply() {
     if [ -f substrate.json ]; then
         jq -e '(.profiles | type == "array") and (.profiles | length > 0)' substrate.json >/dev/null 2>&1 \
             || die "substrate.json is corrupt or has no profiles"
-        configured_json=$(jq -c '.profiles' substrate.json)
+        if [[ $(<"$KIT_ROOT/VERSION") =~ ^[1-9][0-9]*\. ]]; then
+            configured_json=$(jq -c '.profiles | if index("base") == null then ["base"] + . else . end' substrate.json)
+        else
+            configured_json=$(jq -c '.profiles' substrate.json)
+        fi
         [ "$configured_json" = "$(jq -c . <<< "$profiles_json")" ] \
             || die "requested profiles differ from substrate.json — edit its profiles list, then run: substrate bootstrap"
         info "substrate.json exists — left untouched"

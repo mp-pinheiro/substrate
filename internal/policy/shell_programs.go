@@ -15,6 +15,7 @@ type wrapperSpec struct {
 	longValues  []string
 	operands    int
 	dirFlag     byte
+	verb        string
 }
 
 var shWrappers = map[string]wrapperSpec{
@@ -39,6 +40,9 @@ var shWrappers = map[string]wrapperSpec{
 	"flock":    {shortValues: "wE", operands: 1},
 	"watch":    {shortValues: "n"},
 	"time":     {shortValues: "fo"},
+	"uv":       {shortValues: "p", longValues: strings.Fields("--python --project --with --with-editable --with-requirements --env-file --directory"), verb: "run"},
+	"poetry":   {verb: "run"},
+	"npx":      {shortValues: "pc", longValues: []string{"--package", "--call"}},
 }
 
 func wordSet(words string) func() map[string]bool {
@@ -61,15 +65,15 @@ var (
 	shNameProducers = wordSet("echo printf ls realpath readlink basename dirname")
 	shShells        = wordSet("bash sh zsh dash ksh")
 	shAssignWords   = wordSet("export local declare typeset readonly")
-	shFileOperands  = wordSet(`rm rmdir unlink shred mv chmod chown chgrp touch truncate mkdir mkfifo mknod tee sponge
+	shFileOperands  = wordSet(`rm rmdir unlink shred chmod chown chgrp touch truncate mkdir mkfifo mknod tee sponge
 		patch ed ex vi vim nvim nano emacs gzip gunzip bzip2 xz zstd unzip`)
-	shDestinations = wordSet("cp install ln rsync scp")
+	shDestinations = wordSet("cp install ln rsync scp mv")
 	shOutputFlags  = wordSet("-o -O -out -output -outfile --output --out --outfile --out-file --output-file --report-file --dest --destination")
 	shInlineCode   = map[string][]string{
-		"python": {"-c"}, "python3": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "nodejs": {"-e", "--eval", "-p", "--print"},
+		"python": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "nodejs": {"-e", "--eval", "-p", "--print"},
 		"bun": {"-e", "--eval", "-p", "--print"}, "deno": {"eval"}, "perl": {"-e", "-E"}, "ruby": {"-e"}, "php": {"-r"}, "lua": {"-e"},
 	}
-	gitReadOnly = wordSet(`diff show log status blame annotate ls-files ls-tree ls-remote cat-file rev-parse rev-list grep
+	gitReadOnly = wordSet(`diff show log status blame annotate ls-files ls-tree ls-remote cat-file rev-parse rev-list grep archive
 		describe shortlog merge-base name-rev for-each-ref show-ref show-branch count-objects check-ignore check-attr
 		diff-tree diff-index diff-files whatchanged var version help cherry range-diff verify-commit verify-tag fsck reflog`)
 	gitTreeSafe = wordSet(`add commit fetch push tag branch remote config notes gc init clone prune repack pack-refs
@@ -83,7 +87,6 @@ var (
 		"uniq": wordSet("-f -s -w --skip-fields --skip-chars --check-chars"),
 		"xxd":  wordSet("-c -cols -g -groupsize -l -len -n -name -o -offset -R -s -seek"),
 	}
-	findActions   = wordSet("-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls")
 	findNameTests = wordSet("-name -iname -path -ipath -wholename -iwholename -lname -ilname")
 	reSedPrint    = lazyre.MustCompile(`^[0-9,$ ]*[pP=]$`)
 )
@@ -95,6 +98,22 @@ func programName(v wordValue) string {
 	return filepath.Base(v.values[0])
 }
 
+func interpreterName(name string) string {
+	if suffix, ok := strings.CutPrefix(name, "python"); ok && suffix != "" {
+		version := suffix[0] >= '0' && suffix[0] <= '9'
+		for i := range suffix {
+			version = version && (suffix[i] == '.' || suffix[i] >= '0' && suffix[i] <= '9')
+		}
+		if version {
+			return "python"
+		}
+	}
+	if shInlineCode[name] != nil {
+		return name
+	}
+	return ""
+}
+
 func (v wordValue) first() string {
 	if v.static && len(v.values) > 0 {
 		return v.values[0]
@@ -102,7 +121,7 @@ func (v wordValue) first() string {
 	return v.text
 }
 
-func unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
+func (j *judge) unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
 	scope := env
 	for len(argv) > 0 {
 		name := programName(argv[0].val)
@@ -149,8 +168,30 @@ func unwrapCommand(argv []shArg, env *shEnv) ([]shArg, *shEnv) {
 			}
 		}
 		if name == "env" || name == "sudo" {
-			for i < len(argv) && reEnvAssign.MatchString(argv[i].val.first()) {
+			for ; i < len(argv) && reEnvAssign.MatchString(argv[i].val.first()); i++ {
+				parts := argv[i].word.parts
+				if len(parts) > 0 && parts[0].kind == partLiteral && strings.HasPrefix(parts[0].text, "HOME=") {
+					home := append([]wordPart{}, parts...)
+					home[0].text = home[0].text[len("HOME="):]
+					scope = scope.clone()
+					j.assign(shAssign{name: "HOME", value: shWord{parts: home}}, scope)
+				}
+			}
+		}
+		if spec.verb != "" {
+			if i == len(argv) || argv[i].val.first() != spec.verb {
+				break
+			}
+			i++
+			for i < len(argv) && strings.HasPrefix(argv[i].val.first(), "-") {
+				arg := argv[i].val.first()
 				i++
+				if arg == "--" {
+					break
+				}
+				if _, separate, _ := spec.option(arg); separate {
+					i++
+				}
 			}
 		}
 		if i >= len(argv) {
@@ -307,6 +348,10 @@ func readOnlyProgram(name string, args []string) bool {
 		return !hasShortFlag(args, 'r') && outputOperand(name, args) < 0
 	case "yq":
 		return !hasShortFlag(args, 'i') && !hasLongFlag(args, "--inplace", "--in-place")
+	case "gzip", "gunzip", "bzip2", "xz", "zstd":
+		return hasShortFlag(args, 'c') || hasLongFlag(args, "--stdout", "--to-stdout")
+	case "unzip":
+		return hasShortFlag(args, 'p') || hasShortFlag(args, 'l') || hasShortFlag(args, 't')
 	case "shfmt", "gofmt":
 		return !hasShortFlag(args, 'w') && !hasLongFlag(args, "--write")
 	case "go":

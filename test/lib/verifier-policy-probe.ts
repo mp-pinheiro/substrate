@@ -36,13 +36,13 @@ const file = `${repo}/${workflow}`;
 const before = readFileSync(file, "utf8");
 const edit = `\nname: omp${level}\n`;
 const approved = await probe.runTool(probe.writeEvent("approved", workflow), ctx, () => appendFileSync(file, edit));
-assert(!JSON.stringify(approved).includes("needs the user's approval"), "approved omp write was flagged");
+assert(!JSON.stringify(approved).includes("no approval was recorded"), "approved omp write was flagged");
 const opaque = {
 	toolName: "bash", toolCallId: "opaque", input: { command: "echo unrelated > ordinary.yml" },
 	content: [{ type: "text", text: "done" }], isError: false,
 };
 const unexpected = await probe.runTool(opaque, ctx, () => appendFileSync(file, "\n"));
-assert(JSON.stringify(unexpected).includes("needs the user's approval") === active, "unexpected omp governed-scan decision");
+assert(JSON.stringify(unexpected).includes("no approval was recorded") === active, "unexpected omp governed-scan decision");
 assert(readFileSync(file, "utf8") === `${before}${edit}\n`, "omp probe did not edit the fixture");
 if (active) {
 	await probe.callAll("session_stop", { stop_hook_active: true }, ctx);

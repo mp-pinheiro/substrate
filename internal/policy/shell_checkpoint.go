@@ -36,7 +36,10 @@ func enclosingRepo(dir string) string {
 	}
 }
 
-func hiddenCheckpoint(argv []shArg) bool {
+func hiddenCheckpoint(name string, argv []shArg) bool {
+	if shNameProducers()[name] || shReadOnly()[name] || name == "gh" || name == "git" || name == "jj" {
+		return false
+	}
 	for i := range len(argv) - 1 {
 		cur, next := argv[i], argv[i+1]
 		if !mayBe(next, "checkpoint", false) {
@@ -169,11 +172,8 @@ func checkpointBinding(in Input, analysis *judge) (Decision, bool) {
 		return allow(), false
 	}
 	literal := !strings.ContainsAny(cmd, "$`") && !strings.Contains(cmd, "<(") && !strings.Contains(cmd, ">(") && !strings.Contains(cmd, "<<")
-	safe := literal && analysis.unsafe == 0 && analysis.checkpointCalls > 0
-	if analysis.checkpointUnresolved || (!safe && (analysis.checkpointCalls > 0 || matchAnyLine(reCheckpointCmd, cmd))) {
-		if d, blocked := checkSessionBinding(session, cmd, "checkpoint"); blocked {
-			return d, true
-		}
+	if analysis.checkpointUnresolved || analysis.checkpointCalls > 0 && len(analysis.checkpointSessions) == 0 && (!literal || analysis.unsafe != 0) {
+		return sessionBinding(session, "checkpoint", false)
 	}
 	for _, bound := range analysis.checkpointSessions {
 		if d, blocked := sessionBinding(session, "checkpoint", bound == session); blocked {
@@ -181,4 +181,109 @@ func checkpointBinding(in Input, analysis *judge) (Decision, bool) {
 		}
 	}
 	return allow(), false
+}
+
+var substrateValueOptions = wordSet("--message --path --reason --session --onto --scope --review --config --repo-root")
+
+func substrateFlags(args []shArg) (session string, help, baseline bool) {
+	for i := 0; i < len(args); i++ {
+		flag, value, attached := strings.Cut(args[i].val.first(), "=")
+		switch {
+		case flag == "--":
+			return session, help, baseline
+		case substrateValueOptions()[flag]:
+			if !attached && i+1 < len(args) {
+				i++
+				value = args[i].val.first()
+			}
+			if flag == "--session" {
+				session = value
+			}
+		case flag == "--help" && !attached:
+			help = true
+		case flag == "--tighten", flag == "--accept-regression", flag == "--update-baseline":
+			baseline = true
+		}
+	}
+	return session, help, baseline
+}
+
+func (j *judge) substrate(c *shCommand, name string, argv []shArg, flat []string) {
+	if len(flat) == 0 {
+		return
+	}
+	if !shellExact(argv[1]) {
+		j.checkpointUnresolved = j.checkpointUnresolved || mayNameCheckpoint(argv[1])
+		return
+	}
+	session, help, baseline := substrateFlags(argv[2:])
+	if flat[0] == "checkpoint" {
+		j.checkpoint(argv)
+	}
+	if help {
+		return
+	}
+	standalone := c == j.single && j.depth == 0 && j.appended == 0 && len(c.redirects) == 0
+	switch flat[0] {
+	case "verify":
+		j.verifyDenied = j.verifyDenied || !standalone || len(c.assigns) != 0 || len(flat) != 1
+	case "restructure":
+		j.restructureSessions = append(j.restructureSessions, session)
+	case "baseline":
+		if name == "substrate" && (len(flat) == 1 || containsString(flat[1:], "--update")) {
+			baseline = true
+		}
+		if name == "substrate-engine" && len(flat) > 1 && flat[1] == "merge" {
+			j.add(&finding{level: LevelBlock, label: "baseline merge driver"})
+		}
+	}
+	if baseline {
+		for _, a := range c.assigns {
+			if _, literal := a.value.literal(); !literal {
+				standalone = false
+				break
+			}
+		}
+		for _, a := range argv {
+			if _, literal := a.word.literal(); !literal {
+				standalone = false
+				break
+			}
+		}
+		j.baselineUpdate = true
+		j.baselineStandalone = standalone && (name == "substrate" && ratchetVerbs()[flat[0]] || name == "substrate-engine" && flat[0] == "gate")
+	}
+}
+
+var ratchetVerbs = wordSet("baseline bootstrap checkpoint gate update")
+
+func (j *judge) substrateScript(path string, args []shArg) {
+	if !hasKitComponent(filepath.Clean(path)) {
+		return
+	}
+	switch filepath.Base(path) {
+	case "checkpoint.sh":
+		j.checkpointScript = true
+	case "restructure.sh":
+		j.restructureScript = true
+	case "gate.sh":
+		if _, help, baseline := substrateFlags(args); baseline && !help {
+			j.baselineUpdate = true
+			j.baselineStandalone = false
+		}
+	}
+}
+
+func (j *judge) opaqueSubstrate(src string) {
+	j.verifyDenied = j.verifyDenied || matchAnyLine(reVerifyMention, src) && !matchAnyLine(reVerifyExact, src)
+	j.checkpointScript = j.checkpointScript || matchAnyLine(reCheckpointSh, src)
+	j.checkpointUnresolved = j.checkpointUnresolved || matchAnyLine(reCheckpointCmd, src)
+	j.restructureScript = j.restructureScript || matchAnyLine(reRestructureSh, src)
+	if matchAnyLine(reRestructureCmd, src) {
+		j.restructureSessions = append(j.restructureSessions, "")
+	}
+	if matchAnyLine(reBaselineFlags, src) {
+		j.baselineUpdate = true
+		j.baselineStandalone = false
+	}
 }

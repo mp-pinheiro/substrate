@@ -85,8 +85,8 @@ func TestWritesOnlyOneFile(t *testing.T) {
 		`"tool_name":"unknown","tool_input":{"path":"/tmp/a"}`: false,
 	} {
 		raw := "{" + strings.Replace(payload, `"routed"`, `"substrate_resolved_target":true`, 1) + "}"
-		if got := writesOnly("/tmp/a", []byte(raw)); got != want {
-			t.Errorf("writesOnly(%s) = %t, want %t", raw, got, want)
+		if d := outsideWriteDecision("/tmp/a", []byte(raw)); (d.Level == LevelAllow) != want {
+			t.Errorf("outside write %s: %v, want allow %t", raw, d, want)
 		}
 	}
 }
@@ -100,8 +100,12 @@ func TestWritesOnlyRefusesUnusualPaths(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := writesOnly(path, raw); got != want {
-				t.Errorf("%s to %q: got %t, want %t", tool, path, got, want)
+			d := outsideWriteDecision(path, raw)
+			if (d.Level == LevelAllow) != want {
+				t.Errorf("%s to %q: got %v, want allow %t", tool, path, d, want)
+			}
+			if strings.Contains(path, "\u00a0") && !strings.Contains(d.Message, "U+00A0") {
+				t.Errorf("%s to %q did not identify the no-break space: %q", tool, path, d.Message)
 			}
 		}
 	}
@@ -115,8 +119,9 @@ func TestWritesOnlyOneFileRefusesMemberPaths(t *testing.T) {
 		`{"tool_name":"edit","tool_input":{"path":"/tmp/a.zip:b","old_string":"x"}}`:                       false,
 		`{"tool_name":"write","substrate_resolved_target":true,"tool_input":{"file_path":"/tmp/a.zip:b"}}`: false,
 	} {
-		if got := writesOnly(member, []byte(payload)); got != want {
-			t.Errorf("writesOnly(%s) = %t, want %t", payload, got, want)
+		d := outsideWriteDecision(member, []byte(payload))
+		if (d.Level == LevelAllow) != want || (!want && !strings.Contains(d.Message, "colon (:)")) {
+			t.Errorf("outside write %s: %v, want allow %t or a colon refusal", payload, d, want)
 		}
 	}
 }

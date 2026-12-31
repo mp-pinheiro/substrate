@@ -1,65 +1,14 @@
 package policy
 
 import (
+	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
-	"github.com/mp-pinheiro/substrate/internal/config"
 	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
-var (
-	reKitMention    = lazyre.MustCompile(`(^|[^A-Za-z0-9_])\.substrate([^A-Za-z0-9_.-]|$)`)
-	xargsValueFlags = wordSet("-n -I -P -L -d -s -E -j --max-args --max-procs --delimiter")
-	fdExecFlags     = wordSet("-x --exec -X --exec-batch")
-)
-
-const codeWriteTemplate = `open\s*\([^)]*N[^)]*,\s*['"](?:[wax]|r\+)` +
-	`|open\s*\(?[^;\n]*['"]>>?['"]\s*,[^;\n]*N` +
-	`|(?:os|shutil|fs|fsp|promises|Deno|File|FileUtils|IO)\s*\.\s*(?:remove|unlink|rename|replace|truncate|chmod|chown|symlink|link|rmdir|mkdir|makedirs|rmtree|copy|move|rm|cp|write|delete|appendFile|touch|mv)\w*\s*\(?[^)\n]*N` +
-	`|(?:writeFileSync|appendFileSync|unlinkSync|rmSync|renameSync|copyFileSync|truncateSync|createWriteStream|chmodSync|mkdirSync|cpSync|file_put_contents|unlink)\s*\(?[^)\n]*N` +
-	`|Path\s*\([^)]*N[^)]*\)\s*\.\s*(?:write_text|write_bytes|unlink|touch|rename|replace|chmod|rmdir|mkdir|open\s*\(\s*['"](?:[wax]|r\+))` +
-	`|(?:^|[^=>-])>>?\s*['"]?[^'"\s;|&)]*N`
-
-type codeTarget struct {
-	write   *regexp.Regexp
-	finding *finding
-}
-
-func (j *judge) codeTargets(cfg *config.Config) []codeTarget {
-	if targets := j.targets[cfg]; targets != nil {
-		return targets
-	}
-	var targets []codeTarget
-	add := func(needle string, f *finding) {
-		if re, err := regexp.Compile(strings.ReplaceAll(codeWriteTemplate, "N", needle)); err == nil {
-			targets = append(targets, codeTarget{write: re, finding: f})
-		}
-	}
-	add(regexp.QuoteMeta(baselineName), &finding{level: LevelBlock, path: baselineName, label: "baseline"})
-	add(`\.substrate(?:/|\b)`, &finding{level: LevelBlock, path: kitDirName, label: "vendored kit"})
-	for _, needle := range codeNeedles(cfg) {
-		add(regexp.QuoteMeta(needle), &finding{level: LevelBlock, path: needle, label: "protected_paths"})
-	}
-	if j.targets == nil {
-		j.targets = make(map[*config.Config][]codeTarget)
-	}
-	j.targets[cfg] = targets
-	return targets
-}
-
-func (j *judge) codeWrites(code string, env *shEnv) {
-	if code == "" {
-		return
-	}
-	for _, target := range j.codeTargets(j.shellConfig(env)) {
-		if target.write.MatchString(code) {
-			j.add(target.finding)
-		}
-	}
-	j.add(guardCode(code))
-}
+var reKitMention = lazyre.MustCompile(`(^|[^A-Za-z0-9_])\.substrate([^A-Za-z0-9_.-]|$)`)
 
 func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, upstreamText string) {
 	for i, a := range flat {
@@ -75,6 +24,7 @@ func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, ups
 	}
 	for i, a := range flat {
 		if a != "" && a[0] != '-' {
+			j.substrateScript(a, args[i+1:])
 			j.operands(args[i+1:], env, true)
 			return
 		}
@@ -84,41 +34,74 @@ func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, ups
 		return
 	}
 	if upstreamText != "" {
-		j.add(opaque(upstreamText, j.shellConfig(env)))
+		j.nested(upstreamText, env.clone())
 	}
 }
 
 func (j *judge) interpreter(c *shCommand, name string, args []shArg, flat []string, env *shEnv, upstreamText string) {
-	codeFlags := shInlineCode[name]
-	hadCode := false
-	var files []shArg
-	skip := false
-	for i, a := range flat {
-		switch {
-		case skip:
-			skip = false
-		case containsString(codeFlags, a) && i+1 < len(flat):
-			j.codeWrites(flat[i+1], env)
-			hadCode, skip = true, true
-		case a == "-m" && i+1 < len(flat) && flat[i+1] == "json.tool":
-			return
-		case strings.HasPrefix(a, "-") && a != "-":
-		default:
-			files = append(files, args[i])
+	hadCode, inPlace := false, false
+	i := 0
+	for i < len(flat) {
+		a := flat[i]
+		if a == "--" {
+			i++
+			break
 		}
+		flag, value, attached := strings.Cut(a, "=")
+		switch name {
+		case "python":
+			if short, v := shortValue(a, "cmWX"); short != 0 {
+				switch short {
+				case 'm':
+					return
+				case 'W', 'X':
+					i++
+					if v == "" {
+						i++
+					}
+					continue
+				case 'c':
+					flag, value, attached = "-c", v, v != ""
+				}
+			}
+		case "ruby", "perl":
+			if short, v := shortValue(a, "eEi"); short != 0 {
+				flag, value, attached = "-"+string(short), v, v != ""
+				if short == 'i' {
+					inPlace = true
+				}
+			}
+		}
+		if !hadCode && containsString(shInlineCode[name], flag) {
+			if !attached && i+1 < len(flat) {
+				i++
+				value = flat[i]
+			}
+			j.codeWrites(value, name, env)
+			hadCode = true
+			i++
+			if name != "perl" && name != "ruby" {
+				break
+			}
+			continue
+		}
+		if a == "-" || !strings.HasPrefix(a, "-") {
+			break
+		}
+		i++
 	}
 	switch {
-	case name == "perl" && hasShortFlag(flat, 'i'):
-		j.operands(files, env, false)
-	case hadCode:
-		j.operands(files, env, true)
-	case len(files) > 0 && files[0].val.first() != "-":
-		j.operands(files[1:], env, true)
+	case inPlace && i <= len(args):
+		j.operands(args[i:], env, false)
+	case hadCode && i <= len(args):
+		j.operands(args[i:], env, true)
+	case i < len(flat) && flat[i] != "-":
+		j.operands(args[i+1:], env, true)
 	default:
 		if body, ok := j.stdinText(c, env); ok {
-			j.codeWrites(body, env)
+			j.codeWrites(body, name, env)
 		} else {
-			j.codeWrites(upstreamText, env)
+			j.codeWrites(upstreamText, name, env)
 		}
 	}
 }
@@ -136,75 +119,11 @@ func (j *judge) awk(args []shArg, flat []string, env *shEnv) {
 		case strings.HasPrefix(a, "-") && a != "-":
 		case !programGiven:
 			programGiven = true
-			j.codeWrites(a, env)
+			j.codeWrites(a, "awk", env)
 		case inPlace:
 			j.operands(args[i:i+1], env, false)
 		}
 	}
-}
-
-func (j *judge) execCommand(args []shArg, flat []string, start int, env *shEnv) (int, bool) {
-	end := start
-	for end < len(flat) && flat[end] != ";" && flat[end] != "+" {
-		end++
-	}
-	command, scope := unwrapCommand(args[start:end], env)
-	if len(command) == 0 || readOnlyCommand(command) {
-		return end, true
-	}
-	j.appended++
-	j.program(&shCommand{}, command, scope, nil, "")
-	j.appended--
-	return end, false
-}
-
-func (j *judge) find(args []shArg, flat []string, env *shEnv) *finding {
-	var named, root *finding
-	acting, negated, inExpression, anyRoot, reach := false, false, false, false, false
-	for i := 0; i < len(flat); i++ {
-		a := flat[i]
-		wasNegated := negated
-		negated = false
-		switch {
-		case a == "!" || a == "-not":
-			negated, inExpression = true, true
-		case fdExecFlags()[a] || a == "-exec" || a == "-execdir" || a == "-ok" || a == "-okdir":
-			end, readOnly := j.execCommand(args, flat, i+1, env)
-			acting = acting || !readOnly
-			i = end
-		case findActions()[a]:
-			acting = true
-		case findNameTests()[a] && i+1 < len(flat):
-			pruned := i+2 < len(flat) && flat[i+2] == "-prune"
-			if named == nil && !wasNegated && !pruned {
-				named = j.namePattern(flat[i+1])
-			}
-			inExpression = true
-			i++
-		case strings.HasPrefix(a, "-") || a == "(" || a == ")":
-			inExpression = true
-		case !inExpression:
-			anyRoot = true
-			reach = reach || j.reachesGoverned(args[i].val, env)
-			if root == nil {
-				root = j.classifyWord(args[i].val, env)
-			}
-		}
-	}
-	switch {
-	case root != nil:
-		named = root
-	case anyRoot && !reach, !anyRoot && !j.reachesGoverned(wordValue{values: []string{"."}, static: true}, env):
-		named = nil
-	}
-	if acting {
-		j.add(named)
-		return nil
-	}
-	if named != nil {
-		j.produced = named
-	}
-	return named
 }
 
 func (j *judge) reachesGoverned(v wordValue, env *shEnv) bool {
@@ -246,7 +165,7 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 		cwd = env.cwd
 	}
 	v := readVCSArgv(name, args, flat, cwd)
-	if v.verb == "" {
+	if v.verb == "" || outsideRepository(args, flat) {
 		return nil
 	}
 	var target *bashCheckout
@@ -283,9 +202,10 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 			return j.vcs(name, expanded, values, env)
 		}
 	}
+	exempt := vcsReadOnlyForm(v)
 	if j.bash != nil {
-		j.bash.vcs(j, v, args, target)
-	} else if v.commitForm() && governedVCSCommit(v, env) {
+		j.bash.vcs(j, v, args, target, exempt)
+	} else if !exempt && v.commitForm() && governedVCSCommit(v, env) {
 		j.add(&finding{level: LevelBlock, label: "direct commit"})
 	}
 	readOnly, treeSafe := gitReadOnly(), gitTreeSafe()
@@ -302,7 +222,7 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 			if len(flat) > at && flat[at] == "--" {
 				at++
 			}
-			if command, scope := unwrapCommand(args[at:], env); len(command) != 0 {
+			if command, scope := j.unwrapCommand(args[at:], env); len(command) != 0 {
 				if scope == env {
 					scope = env.clone()
 				}
@@ -325,24 +245,100 @@ func (j *judge) vcs(name string, args []shArg, flat []string, env *shEnv) *findi
 		scope = &scoped
 	}
 	operands, rest := args[at:], flat[at:]
-	first := ""
-	if ops := operandsOf(rest); len(ops) > 0 {
-		first = ops[0]
+	options := optionArgs(rest)
+	if name == "git" && gitOutputVerbs()[sub] {
+		j.operands(operands[:len(options)], scope, true)
+		if sub == "archive" {
+			j.shortOutputs(operands, rest, scope, "o")
+		}
 	}
 	switch {
+	case exempt:
 	case sub == "ls-files" || sub == "file/list" || sub == "files":
 		if f := j.firstGoverned(operands, scope, false); f != nil {
 			j.produced = f
 			return f
 		}
 	case readOnly[sub] || treeSafe[sub]:
-	case (sub == "stash" || sub == "worktree") && (first == "list" || first == "show"):
-	case sub == "rm" && hasLongFlag(rest, "--cached"):
+	case name == "jj" && (sub == "new" || sub == "edit" || sub == "rebase"):
+	case name == "git" && gitRevisionVerbs()[sub]:
+	case sub == "checkout" && (hasShortFlag(options, 'b') || hasShortFlag(options, 'B') || hasLongFlag(options, "--orphan")):
+	case sub == "checkout" && len(options) < len(rest):
+		j.operandsAs(operands[len(options)+1:], scope, false, writePathspec)
+	case sub == "worktree" && len(rest) > 0 && rest[0] == "add":
+		for i := 1; i < len(rest); i++ {
+			if flag, value := shortValue(rest[i], "bB"); flag != 0 && value == "" {
+				i++
+			} else if !strings.HasPrefix(rest[i], "-") {
+				j.add(j.classifyWord(operands[i].val, scope))
+				break
+			}
+		}
+	case sub == "worktree" && len(rest) > 0 && rest[0] == "list":
+	case sub == "bisect" && len(rest) > 1 && rest[0] == "run":
+		j.runWrapped(operands[1:], scope, nil, "", false)
+	case sub == "rm" && hasLongFlag(options, "--cached"):
 	default:
-		j.operands(operands, scope, false)
+		if sub == "checkout" {
+			operands = pathspecs(operands, scope)
+		}
+		j.operandsAs(operands, scope, false, writePathspec)
 	}
 	return nil
 }
+
+func outsideRepository(args []shArg, flat []string) bool {
+	outside := false
+	for i := 0; i < len(args) && strings.HasPrefix(flat[i], "-"); i++ {
+		flag, path, attached := strings.Cut(flat[i], "=")
+		value := args[i].val
+		switch flag {
+		case "-c", "--config", "--config-file", "--namespace":
+			if !attached {
+				i++
+			}
+			continue
+		case "-C", "-R", "--repository", "--git-dir", "--work-tree":
+		default:
+			continue
+		}
+		if !attached {
+			if i++; i == len(args) {
+				return false
+			}
+			value = args[i].val
+			path = value.first()
+		}
+		switch {
+		case value.outside:
+			outside = true
+		case !outside || !value.static || filepath.IsAbs(path):
+			return false
+		}
+	}
+	return outside
+}
+
+func pathspecs(args []shArg, env *shEnv) []shArg {
+	for i, arg := range args {
+		value := arg.val.first()
+		if strings.HasPrefix(value, "-") {
+			continue
+		}
+		if abs, ok := env.abs(value); ok && arg.val.static && !arg.val.glob {
+			if _, err := os.Lstat(abs); os.IsNotExist(err) {
+				return args[i+1:]
+			}
+		}
+		break
+	}
+	return args
+}
+
+var (
+	gitRevisionVerbs = wordSet("switch merge rebase cherry-pick reset")
+	gitOutputVerbs   = wordSet("diff diff-tree diff-index diff-files show log archive")
+)
 
 func governedVCSCommit(v vcsInvocation, env *shEnv) bool {
 	if v.target == "" {
@@ -359,42 +355,4 @@ func governedVCSCommit(v vcsInvocation, env *shEnv) bool {
 		gitDir = vcsRoot(v.cwd, ".git")
 	}
 	return vcsRoot(gitDir, ".substrate/VERSION") != ""
-}
-
-func (j *judge) tar(args []shArg, flat []string, env *shEnv) {
-	if len(flat) == 0 {
-		return
-	}
-	mode := flat[0]
-	if strings.HasPrefix(mode, "--") {
-		mode = ""
-	}
-	create := strings.ContainsRune(mode, 'c') || hasLongFlag(flat, "--create")
-	extract := strings.ContainsRune(mode, 'x') || hasLongFlag(flat, "--extract", "--get")
-	archive := -1
-	for i, a := range flat {
-		if (a == "-f" || a == "--file" || (i == 0 && mode != "" && strings.HasSuffix(mode, "f"))) && i+1 < len(flat) {
-			archive = i + 1
-			break
-		}
-	}
-	switch {
-	case create && archive >= 0:
-		j.operands(args[archive:archive+1], env, false)
-	case extract && !hasShortFlag(flat, 'O') && !hasLongFlag(flat, "--to-stdout") && archive >= 0:
-		j.operands(args[archive+1:], env, false)
-	}
-}
-
-func hiddenFromGlob(pattern, match string) bool {
-	want, got := strings.Split(pattern, "/"), strings.Split(match, "/")
-	if len(want) != len(got) {
-		return false
-	}
-	for i := range want {
-		if strings.HasPrefix(got[i], ".") && !strings.HasPrefix(want[i], ".") && strings.ContainsAny(want[i], "*?[") {
-			return true
-		}
-	}
-	return false
 }

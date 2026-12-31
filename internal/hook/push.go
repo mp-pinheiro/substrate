@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/authorpolicy"
+	"github.com/mp-pinheiro/substrate/internal/kitver"
 	"github.com/mp-pinheiro/substrate/internal/lazyre"
 	"github.com/mp-pinheiro/substrate/internal/policy"
 )
@@ -81,6 +82,9 @@ func runPushGate(ctx context.Context, root, substrateDir string) policy.Decision
 	output, code, err := runMergedPush(ctx, root, substrateDir+"/push-gate.sh")
 	const refusal = "push blocked: fix the failing gate checks first\n"
 	if err != nil {
+		if kitver.Major(root) >= 1 || hasCommittedCheckoutKit(ctx, root) {
+			return policy.Decision{Level: policy.LevelBlock, Message: fmt.Sprintf("push blocked: the gate could not start: %v. Ask the user to resolve the error before retrying.\n", err)}
+		}
 		return policy.Decision{Level: policy.LevelBlock, Message: refusal}
 	}
 	if code != 0 {

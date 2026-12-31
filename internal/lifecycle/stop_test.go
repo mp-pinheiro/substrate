@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mp-pinheiro/substrate/internal/canonjson"
@@ -196,6 +197,11 @@ func TestReasonTextOrdering(t *testing.T) {
 		" Run direct verification, then: substrate checkpoint --session sess-1 --message 'type(scope): subject'. Never push."
 	if got != want {
 		t.Fatalf("reasonText() =\n%q\nwant\n%q", got, want)
+	}
+	note := " Automatic checkpoint failed without a recovery report. Preserve the pending work and hand this raw output to the user: checkpoint blocked: establish initial debt explicitly with: substrate baseline"
+	got = d.reasonText("sess-1", note, t.TempDir())
+	if !strings.HasSuffix(got, note) || strings.Contains(got, "substrate checkpoint --session") {
+		t.Fatalf("missing baseline got conflicting stop instructions: %q", got)
 	}
 }
 

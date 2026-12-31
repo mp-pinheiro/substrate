@@ -122,6 +122,9 @@ func pathInput(e env, payload hookPayload, major int) (policy.Input, *config.Con
 		return in, nil, nil
 	}
 	cfg, _ := config.LoadConfig(paths.ConfigPath)
+	if major >= 1 && policy.InvalidConfigDecision(cfg).Level == policy.LevelBlock {
+		return in, cfg, nil
+	}
 	if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
 		return in, cfg, fmt.Errorf("evaluate write policy: %w", err)
 	}
@@ -138,7 +141,7 @@ func dispatchProtectPaths(ctx context.Context, e env, payload hookPayload) int {
 		return 0
 	}
 	if err != nil {
-		return failVerifierPolicy(err)
+		return render(in, policy.VerifierPolicyDecision(cfg, err))
 	}
 	return render(in, protectWriteDecision(ctx, e, payload, in, cfg, major >= 1))
 }
@@ -150,7 +153,7 @@ func dispatchCheckHard(e env, payload hookPayload) int {
 		return 0
 	}
 	if err != nil {
-		return failVerifierPolicy(err)
+		return render(in, policy.VerifierPolicyDecision(cfg, err))
 	}
 	path := in.FilePath
 	if major >= 1 && filepath.IsAbs(path) {
@@ -195,8 +198,13 @@ func bashProtectDecision(e env, in policy.Input, loadConfig func(string) (*confi
 			corrupt = true
 		} else {
 			cfg = loaded
+			if major >= 1 {
+				if d := policy.InvalidConfigDecision(cfg); d.Level == policy.LevelBlock {
+					return d
+				}
+			}
 			if err := policy.ConfigureVerifier(cfg, paths.SubstrateDir, major); err != nil {
-				return policy.Decision{Level: policy.LevelBlock, Message: fmt.Sprintf("blocked: %v\n", err)}
+				return policy.VerifierPolicyDecision(cfg, err)
 			}
 		}
 	}
@@ -222,11 +230,6 @@ func otherOwnedCheckout(metadata, session, target string) (string, string, error
 		}
 	}
 	return other, otherSession, nil
-}
-
-func failVerifierPolicy(err error) int {
-	fmt.Fprintf(os.Stderr, "blocked: %v\n", err)
-	return 2
 }
 
 func dispatchEnforceJJ(e env, payload hookPayload) int {

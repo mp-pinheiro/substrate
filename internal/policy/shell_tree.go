@@ -15,6 +15,7 @@ type shCommand struct {
 	group     *shList
 	subshell  bool
 	function  bool
+	negated   bool
 	loopVar   string
 	loopWords []shWord
 }
@@ -22,6 +23,7 @@ type shCommand struct {
 type shPipeline struct {
 	cmds       []*shCommand
 	background bool
+	andNext    bool
 }
 
 type shList struct {
@@ -114,6 +116,7 @@ func (p *shParser) list(end string) *shList {
 			}
 		}
 		pipeline.background = p.isOp("&")
+		pipeline.andNext = p.isOp("&&")
 		list.pipelines = append(list.pipelines, pipeline)
 	}
 	return list
@@ -125,10 +128,14 @@ var shTransparentKeywords = map[string]bool{
 }
 
 func (p *shParser) command(end string) []*shCommand {
+	negated := false
 	for {
 		word := p.keyword()
 		if word == "" || word == end || !shTransparentKeywords[word] {
 			break
+		}
+		if word == "!" {
+			negated = !negated
 		}
 		p.pos++
 	}
@@ -149,7 +156,9 @@ func (p *shParser) command(end string) []*shCommand {
 	case "[[":
 		return []*shCommand{p.testClause()}
 	}
-	return []*shCommand{p.simple()}
+	command := p.simple()
+	command.negated = negated
+	return []*shCommand{command}
 }
 
 func (p *shParser) group() *shCommand {

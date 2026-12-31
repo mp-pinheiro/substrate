@@ -20,19 +20,38 @@ func ProtectPathsV1(in Input, cfg *config.Config, repoRoot string) Decision {
 	return protectPaths(in, cfg, repoRoot, max(1, kitver.Major(repoRoot)))
 }
 
+func InvalidConfigDecision(cfg *config.Config) Decision {
+	const repair = " Every agent write and command is blocked until the user repairs it.\n"
+	switch {
+	case cfg == nil:
+		return block("blocked: substrate.json is corrupt." + repair)
+	case !cfg.PathRulesValid(1):
+		return block("blocked: %s."+repair, config.PathRulesHint)
+	case cfg.Present && !cfg.ContractsValid():
+		return block("blocked: substrate.json contracts entries need name, regen and paths." + repair)
+	}
+	return allow()
+}
+
 func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Decision {
 	path := in.FilePath
 	if path == "" {
 		return allow()
 	}
-	if cfg == nil {
-		return block("blocked: substrate.json is corrupt — fix it before writing anything else\n")
-	}
-	if cfg.Present && !cfg.ContractsValid() {
-		return block("blocked: substrate.json contracts entries need name/regen/paths — fix the config\n")
-	}
-	if cfg.Present && !cfg.PathRulesValid(major) {
-		return block("blocked: %s: fix the config\n", config.PathRulesHint)
+	if major >= 1 {
+		if d := InvalidConfigDecision(cfg); d.Level == LevelBlock {
+			return d
+		}
+	} else {
+		if cfg == nil {
+			return block("blocked: substrate.json is corrupt — fix it before writing anything else\n")
+		}
+		if cfg.Present && !cfg.ContractsValid() {
+			return block("blocked: substrate.json contracts entries need name/regen/paths — fix the config\n")
+		}
+		if cfg.Present && !cfg.PathRulesValid(major) {
+			return block("blocked: %s: fix the config\n", config.PathRulesHint)
+		}
 	}
 
 	abs := filepath.Clean(path)
@@ -76,9 +95,10 @@ func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Deci
 		return block("blocked: %s resolves outside the repo (%s) — a parent directory is a symlink\n", path, real)
 	case inOtherCheckout(real):
 		return block("blocked: %s is in a Substrate checkout that this hook cannot check; change it from a session in that checkout\n", real)
-	case !writesOnly(real, in.Raw):
-		return block("blocked: %s is outside the repository; change it with the write tool, using exactly this absolute path\n", real)
 	default:
+		if d := outsideWriteDecision(real, in.Raw); d.Level == LevelBlock {
+			return d
+		}
 		cfg = &config.Config{}
 	}
 
@@ -120,6 +140,9 @@ func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Deci
 		}
 		for _, c := range cfg.Contracts {
 			if candidate := c.MatchOutput(false, rel, real); candidate != "" {
+				if major >= 1 {
+					return block("blocked: %s is generated from a contract. Run this command from the repository root:\n%s\n", candidate, strings.TrimSpace(c.Regen))
+				}
 				return block("blocked: %s is generated from a contract — edit the contract source; the gate regenerates (substrate.json contracts)\n", candidate)
 			}
 		}
