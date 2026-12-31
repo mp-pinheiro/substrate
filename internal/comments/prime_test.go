@@ -19,6 +19,7 @@ func TestPrimedScansMatchSingleFileScans(t *testing.T) {
 		{Name: "silent.ts", Content: []byte("export const b = 2;\n")},
 		{Name: "bytes.ts", Content: []byte("export const c = 'á';\n" + qgSlash + " Opaque byte \xff here.\n")},
 		{Name: "broken.ts", Content: []byte(comment + "\nexport const = {;\n")},
+		{Name: "ignored.ts", Content: []byte("export const d = 1; " + qgSlash + " " + ignoreDirective + "\nexport const = {;\n")},
 		{Name: "empty.ts"},
 	}
 	want := make([]FileScan, len(sources))
@@ -29,7 +30,7 @@ func TestPrimedScansMatchSingleFileScans(t *testing.T) {
 		}
 		want[i] = scan
 	}
-	if len(want[0].Findings) != 1 || !want[4].Malformed {
+	if len(want[0].Findings) != 1 || !want[4].Malformed || !want[5].Malformed {
 		t.Fatalf("fixture lost its finding or its syntax error: %+v", want)
 	}
 

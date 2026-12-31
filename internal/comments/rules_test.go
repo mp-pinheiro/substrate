@@ -55,6 +55,21 @@ func TestScanReportsMalformedAST(t *testing.T) {
 	}
 }
 
+func TestIgnoreCommentDoesNotHideLaterSyntaxErrors(t *testing.T) {
+	for _, tc := range []struct{ profile, name, source string }{
+		{"python", "sample.py", "a = 1  # " + ignoreDirective + "\nb = [1,\n"},
+		{"shell", "sample.sh", "a=1 # " + ignoreDirective + "\nb() { )\n"},
+		{"typescript", "sample.ts", "const a = 1; // " + ignoreDirective + "\nconst = {;\n"},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			scanner, lm, _ := profileScanner(t, tc.profile)
+			if got := scanCommentFixture(t, scanner, lm, tc.name, tc.source); !got.Malformed {
+				t.Errorf("%q was reported as valid", tc.source)
+			}
+		})
+	}
+}
+
 func TestSyntaxRuleReportsAFileOnce(t *testing.T) {
 	scanner, _, _ := profileScanner(t, "typescript")
 	for lang, broken := range map[string]string{
@@ -75,7 +90,7 @@ func TestSyntaxRuleReportsAFileOnce(t *testing.T) {
 			if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}" + syntaxRule(lang)
+			rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}" + syntaxRule(scanGroup{lang: lang})
 			res, err := xshell.Run(context.Background(), scanner.sgArgs[0], append(scanner.sgArgs[1:], "scan", "--inline-rules", rule, "--json=compact", path)...)
 			if err := xshell.Check(res, err); err != nil {
 				t.Fatal(err)

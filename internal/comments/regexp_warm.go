@@ -18,24 +18,24 @@ var javascriptWarm = []*lazyre.Regexp{
 	istanbulPragma, eslintLine, region,
 }
 
-func (s *Scanner) startWarm(langs map[string][]string) func() {
+func (s *Scanner) startWarm(groups map[scanGroup][]string) func() {
 	if s.warming || len(s.sgArgs) == 0 {
 		return func() {}
 	}
 	s.warming = true
-	stop := warmRegexps(langs)
+	stop := warmRegexps(groups)
 	return func() {
 		stop()
 		s.warming = false
 	}
 }
 
-func warmRegexps(langs map[string][]string) func() {
+func warmRegexps(groups map[scanGroup][]string) func() {
 	var stopped atomic.Bool
 	var set [][]*lazyre.Regexp
 	set = append(set, commonWarm)
-	for lang := range langs {
-		switch strings.ToLower(lang) {
+	for group := range groups {
+		switch strings.ToLower(group.lang) {
 		case "javascript", "js", "jsx", "typescript", "ts", "tsx":
 			set = append(set, javascriptWarm)
 		}

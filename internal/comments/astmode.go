@@ -96,7 +96,7 @@ func canonicalExt(lang string) string {
 }
 
 func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bool) (map[string][]sgMatch, error) {
-	byLang := map[string][]string{}
+	groups := map[scanGroup][]string{}
 	for _, j := range jobs {
 		if j.entry.Mode != "ast" {
 			continue
@@ -104,9 +104,10 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 		if j.entry.ASTLang == "" {
 			return nil, infraErrf("langmap: ast mode without ast_lang for %s", j.path)
 		}
-		byLang[j.entry.ASTLang] = append(byLang[j.entry.ASTLang], j.path)
+		group := scanGroup{lang: j.entry.ASTLang, ignores: checkSyntax && j.ignores}
+		groups[group] = append(groups[group], j.path)
 	}
-	if len(byLang) == 0 {
+	if len(groups) == 0 {
 		return nil, nil
 	}
 	if len(s.sgArgs) == 0 {
@@ -116,17 +117,17 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 	tmpdir := &stageDir{}
 	defer tmpdir.remove()
 
-	defer s.startWarm(byLang)()
+	defer s.startWarm(groups)()
 	set := map[string][]sgMatch{}
-	for lang, files := range byLang {
-		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, lang, files, s.Scoped)
+	for group, files := range groups {
+		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, group.lang, files, s.Scoped)
 		if stageErr != nil {
 			return nil, stageErr
 		}
 		if len(scanList) == 0 {
 			continue
 		}
-		matches, runErr := s.runASTGrep(ctx, lang, scanList, checkSyntax)
+		matches, runErr := s.runASTGrep(ctx, group, scanList, checkSyntax)
 		if runErr != nil {
 			return nil, runErr
 		}
@@ -390,7 +391,8 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, checkSyntax bool) ([]sgMatch, error) {
+func (s *Scanner) runASTGrep(ctx context.Context, group scanGroup, files []string, checkSyntax bool) ([]sgMatch, error) {
+	lang := group.lang
 	prefix := "id: c\nlanguage: " + lang
 	rule := prefix + "\nrule: {kind: comment}"
 	if s.Scoped {
@@ -418,7 +420,7 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, c
 		}
 	}
 	if checkSyntax {
-		rule += syntaxRule(lang)
+		rule += syntaxRule(group)
 	}
 	argCount := len(s.sgArgs) - 1 + 4 + len(files)
 	if s.Scoped {
@@ -477,10 +479,10 @@ func decodeMatches(out io.Reader) ([]sgMatch, error) {
 	return matches, nil
 }
 
-func syntaxRule(lang string) string {
-	prefix := "\n---\nid: " + syntaxRuleID + "\nlanguage: " + lang + "\n"
+func syntaxRule(group scanGroup) string {
+	prefix := "\n---\nid: " + syntaxRuleID + "\nlanguage: " + group.lang + "\n"
 	var root, allowedEmpty string
-	switch strings.ToLower(lang) {
+	switch strings.ToLower(group.lang) {
 	case "bash":
 		root, allowedEmpty = "program", "{kind: heredoc_body}"
 	case "javascript", "js", "jsx", "typescript", "ts", "tsx":
@@ -503,6 +505,9 @@ func syntaxRule(lang string) string {
 	missing := "{regex: '^$'}"
 	if allowedEmpty != "" {
 		missing = "{regex: '^$', not: " + allowedEmpty + "}"
+	}
+	if group.ignores {
+		return prefix + "rule:\n  any:\n    - kind: ERROR\n    - {kind: " + root + ", has: {stopBy: end, any: [" + missing + "]}}"
 	}
 	return prefix + "rule:\n  any:\n" +
 		"    - kind: ERROR\n      not: {inside: {stopBy: end, any: [{kind: ERROR}, {kind: " + root + "}]}}\n" +
