@@ -85,11 +85,7 @@ func TestHeredocsHideNoLaterComments(t *testing.T) {
 				scanner, lm, root := profileScanner(t, "shell")
 				scanner.cfg.Comment.Policy = config.PolicyDirectives
 				for _, file := range strings.Fields(files) {
-					got := scanCommentFixture(t, scanner, lm, file, tc.source)
-					if got.Malformed {
-						t.Errorf("%s was marked malformed", file)
-					}
-					assertAuthoredLines(t, got, tc.want...)
+					assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, file, tc.source), tc.want...)
 					path := filepath.Join(root, file)
 					if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
 						t.Fatal(err)
@@ -114,7 +110,7 @@ func TestShellLexerStaysFastOnUnclosedConstructs(t *testing.T) {
 	}
 }
 
-func TestUnfinishedShellScriptsStayMalformed(t *testing.T) {
+func TestShellSyntaxErrorsStayMalformed(t *testing.T) {
 	scanner, lm, _ := profileScanner(t, "shell")
 	for _, source := range []string{
 		"cat <<EOF;\nnever closed\n",
@@ -122,6 +118,9 @@ func TestUnfinishedShellScriptsStayMalformed(t *testing.T) {
 		"cat <<EOF;\nEOF\necho \"open\n",
 		"cat <<EOF;\nEOF\necho `open\n",
 		"cat <<EOF;\nEOF\necho `echo \"open " + fixtureHash + "`\n",
+		"cat <<EOF\nEOF\nif true; then\n  echo a\n",
+		"cat <<EOF\nEOF\nwhile true; do\n  echo a\n",
+		"cat <<EOF\nEOF\ncase a in\n",
 	} {
 		if got := scanCommentFixture(t, scanner, lm, "sample.sh", source); !got.Malformed {
 			t.Errorf("%q was not marked malformed", source)

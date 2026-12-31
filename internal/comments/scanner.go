@@ -205,10 +205,6 @@ func (s *Scanner) scanSourceMatches(name string, entry config.LangEntry, content
 	var malformed bool
 	if s.Scoped && entry.Mode == "ast" {
 		matches, malformed = splitSyntaxMatches(matches)
-		if malformed {
-			_, lexed := lexShellComments(name, string(content), entry)
-			malformed = !lexed
-		}
 	}
 	scanned, err := s.scanContent(name, entry, content, matches, bundle, true)
 	scanned.Malformed = malformed

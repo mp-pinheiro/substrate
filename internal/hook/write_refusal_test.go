@@ -349,6 +349,21 @@ func TestWriteRefusalUncertainAllows(t *testing.T) {
 	if d := writeFixtureDecision(t, e, "job.py", python); d.Level != policy.LevelAllow {
 		t.Fatalf("a malformed AST base blocked a write: %v", d)
 	}
+	writeReadNoteFixture(t, e.repoRoot, ".substrate/langmap.json", `{".sh":{"mode":"ast","ast_lang":"bash","markers":["#"]}}`)
+	const name = "job.sh"
+	const open = "cat <<EOF\nx\nEOF\nif true; then\n  echo a\n"
+	const complete = open + "fi\n"
+	writeReadNoteFixture(t, e.repoRoot, name, complete)
+	if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelBlock {
+		t.Fatalf("fixture was not refused on a parseable script: %v", d)
+	}
+	if d := writeFixtureDecision(t, e, name, open+writeTestComment+"\n"); d.Level != policy.LevelAllow {
+		t.Errorf("a script without its closing word was judged as exact: %v", d)
+	}
+	writeReadNoteFixture(t, e.repoRoot, name, open)
+	if d := writeFixtureDecision(t, e, name, complete+writeTestComment+"\n"); d.Level != policy.LevelAllow {
+		t.Errorf("a base without its closing word was judged as exact: %v", d)
+	}
 }
 
 func TestWriteRefusalPairsTSXRevisions(t *testing.T) {
