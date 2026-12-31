@@ -18,6 +18,12 @@ type sgOffsets struct {
 	End   int `json:"end"`
 }
 
+type sgCapture struct {
+	Range struct {
+		Bytes sgOffsets `json:"byteOffset"`
+	} `json:"range"`
+}
+
 type sgMatch struct {
 	File  string `json:"file"`
 	Text  string `json:"text"`
@@ -33,16 +39,12 @@ type sgMatch struct {
 			Decl struct {
 				Text string `json:"text"`
 			} `json:"DECL"`
-			Joined        *struct{} `json:"JOINED"`
-			DynamicImport *struct{} `json:"DYNAMIC_IMPORT"`
-			Namespace     struct {
+			Joined    *struct{} `json:"JOINED"`
+			Namespace struct {
 				Text string `json:"text"`
 			} `json:"NAMESPACE"`
-			Literal struct {
-				Range struct {
-					Bytes sgOffsets `json:"byteOffset"`
-				} `json:"range"`
-			} `json:"LITERAL"`
+			Literal   sgCapture `json:"LITERAL"`
+			Arguments sgCapture `json:"ARGUMENTS"`
 		} `json:"single"`
 	} `json:"metaVariables"`
 }
@@ -50,7 +52,12 @@ type sgMatch struct {
 func astSourceTokens(lines []string, lang string, matches []sgMatch) []sourceToken {
 	tokens := make([]sourceToken, 0, len(matches))
 	lua := strings.EqualFold(lang, "lua")
+	var imports []sgOffsets
 	for _, match := range matches {
+		if match.Rule == dynamicImportRuleID {
+			imports = append(imports, match.Meta.Single.Arguments.Range.Bytes)
+			continue
+		}
 		start, end := match.Range.Bytes.Start, match.Range.Bytes.End
 		if lua && luaCommentBlock(match.Text)[0] == "" {
 			if newline := strings.IndexByte(match.Text, '\n'); newline >= 0 {
@@ -61,12 +68,13 @@ func astSourceTokens(lines []string, lang string, matches []sgMatch) []sourceTok
 			first: start, last: end,
 			pythonDoc: match.Rule == "doc", joined: match.Meta.Single.Joined != nil, decl: match.Meta.Single.Decl.Text,
 			bareString: match.Rule == bareStringRuleID, literal: match.Meta.Single.Literal.Range.Bytes,
-			dynamicImport: match.Meta.Single.DynamicImport != nil,
 			inStatement: match.Rule == statementCommentRuleID, luaDoc: match.Rule == luaDocRuleID,
 			closesNamespace: match.Rule == namespaceRuleID, namespace: match.Meta.Single.Namespace.Text,
 		})
 	}
-	return orderSourceTokens(lines, tokens)
+	tokens = orderSourceTokens(lines, tokens)
+	markDynamicImports(tokens, imports)
+	return tokens
 }
 
 func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bool) (map[string][]sgMatch, error) {
@@ -185,13 +193,9 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, stage astStage, c
 		case "python", "py":
 			rule += pythonStringRules
 		case "javascript", "js", "jsx", "typescript", "ts", "tsx":
-			rule = prefix + javascriptCommentRule
 			typescript := normalized == "typescript" || normalized == "ts" || normalized == "tsx"
-			if typescript {
-				rule += typescriptImportGuard
-			}
-			rule += "    - {kind: comment}\n---\nid: " + bareStringRuleID + "\nlanguage: " + lang + javascriptStringRule
-			rule += jsStatementCommentRule(lang, typescript)
+			rule += "\n---\nid: " + bareStringRuleID + "\nlanguage: " + lang + javascriptStringRule
+			rule += jsStatementCommentRule(lang, typescript) + dynamicImportRule(lang, typescript)
 		case "go", "golang":
 			rule += statementCommentRule(lang, goStatementParents)
 		case "c":
@@ -337,10 +341,12 @@ func isPythonAST(lang string) bool {
 const pythonStatementUtils = `
   single-expression:
     kind: expression_statement
-    not: {has: {nthChild: {position: 2, ofRule: {not: {kind: comment}}}}}
+    not:
+      has:
+        not: {any: [{kind: comment}, {regex: '^,$', not: {kind: ERROR}}]}
+        follows: {stopBy: end, not: {kind: comment}}
   primary-doc-position:
     all:
-      - nthChild: {position: 1, ofRule: {not: {kind: comment}}}
       - any:
           - inside: {kind: module}
           - inside:
@@ -349,6 +355,7 @@ const pythonStatementUtils = `
                 any: [{kind: function_definition}, {kind: class_definition}]
                 field: body
                 has: {field: name, pattern: $DECL}
+      - not: {follows: {stopBy: end, not: {kind: comment}}}
   class-body:
     inside:
       kind: block
@@ -356,8 +363,9 @@ const pythonStatementUtils = `
   simple-assignment:
     kind: assignment
     not: {has: {field: right, kind: assignment}}
+  semicolon: {regex: '^;$', not: {kind: ERROR}}
   instance-parameter:
-    nthChild: {position: 1, ofRule: {not: {kind: comment}}}
+    not: {follows: {stopBy: end, not: {any: [{kind: comment}, {regex: '^\($', not: {kind: ERROR}}]}}}
     any:
       - {kind: identifier, pattern: $INSTANCE}
       - {kind: typed_parameter, has: {kind: identifier, pattern: $INSTANCE}}
@@ -375,19 +383,16 @@ const pythonStatementUtils = `
   attribute-doc-position:
     any:
       - all:
-          - any: [{inside: {kind: module}}, {matches: class-body}]
+          - not: {not: {any: [{inside: {kind: module}}, {matches: class-body}]}}
           - follows:
-              stopBy: {nthChild: n, not: {kind: comment}}
+              stopBy: {not: {any: [{kind: comment}, {matches: semicolon}]}}
               kind: expression_statement
               has:
                 matches: simple-assignment
                 has: {field: left, kind: identifier, pattern: $DECL}
       - all:
-          - inside:
-              kind: block
-              inside: {field: body, matches: initializer}
           - follows:
-              stopBy: {nthChild: n, not: {kind: comment}}
+              stopBy: {not: {any: [{kind: comment}, {matches: semicolon}]}}
               kind: expression_statement
               has:
                 matches: simple-assignment
@@ -397,6 +402,7 @@ const pythonStatementUtils = `
                   all:
                     - has: {field: object, kind: identifier, pattern: $INSTANCE}
                     - has: {field: attribute, kind: identifier, pattern: $DECL}
+          - not: {not: {inside: {kind: block, inside: {field: body, matches: initializer}}}}
   doc-position:
     all:
       - matches: single-expression
@@ -423,12 +429,6 @@ rule:
 rule:
   all:
     - matches: single-expression
-    - not:
-        any:
-          - matches: primary-doc-position
-          - all:
-              - matches: attribute-doc-position
-              - has: {matches: text-literal, stopBy: {not: {kind: parenthesized_expression}}}
     - has:
         stopBy: {not: {kind: parenthesized_expression}}
         pattern: $LITERAL
@@ -436,37 +436,12 @@ rule:
           - {kind: string}
           - {kind: concatenated_string, pattern: $JOINED}
         not: {has: {kind: interpolation, stopBy: end}}
-`
-
-const javascriptCommentRule = `
-rule:
-  kind: comment
-  any:
-    - all:
-        - inside:
-            stopBy: end
-            kind: arguments
-            inside:
-              field: arguments
-              kind: call_expression
-              has: {field: function, kind: import, pattern: $DYNAMIC_IMPORT}
-`
-
-const typescriptImportGuard = `        - not:
-            inside:
-              stopBy: end
-              any:
-                - {kind: type_annotation}
-                - {kind: type_alias_declaration}
-                - {kind: type_parameter}
-                - {kind: type_arguments}
-                - {kind: type_query}
-                - {kind: implements_clause}
-                - {kind: extends_type_clause}
-                - {kind: type_predicate_annotation}
-                - {kind: asserts_annotation}
-                - nthChild: {position: 2, ofRule: {not: {kind: comment}}}
-                  inside: {any: [{kind: as_expression}, {kind: satisfies_expression}]}
+    - not:
+        any:
+          - matches: primary-doc-position
+          - all:
+              - matches: attribute-doc-position
+              - has: {matches: text-literal, stopBy: {not: {kind: parenthesized_expression}}}
 `
 
 const javascriptStringRule = `
@@ -512,6 +487,5 @@ rule:
       - not:
           follows:
             stopBy: end
-            nthChild: n
-            not: {any: [{kind: comment}, {kind: hash_bang_line}, {matches: prologue-string}]}
+            not: {any: [{kind: comment}, {kind: hash_bang_line}, {regex: '^\{$', not: {kind: ERROR}}, {matches: prologue-string}]}
 `

@@ -59,7 +59,6 @@ func orderSourceTokens(lines []string, tokens []sourceToken) []sourceToken {
 				if previous.first == t.first && previous.last == t.last {
 					previous.inStatement = previous.inStatement || t.inStatement
 					previous.luaDoc = previous.luaDoc || t.luaDoc
-					previous.dynamicImport = previous.dynamicImport || t.dynamicImport
 					if t.closesNamespace {
 						previous.closesNamespace, previous.namespace = true, t.namespace
 					}
@@ -144,7 +143,7 @@ func extractSourceComments(name, source string, lines []string, entry config.Lan
 		parts[i] = part
 	}
 	if luaDocs && strings.EqualFold(entry.ASTLang, "lua") {
-		markLuaDocLines(parts, tokens, code)
+		markLuaDocLines(source, parts, tokens, code)
 	}
 
 	spans := parts[:0]

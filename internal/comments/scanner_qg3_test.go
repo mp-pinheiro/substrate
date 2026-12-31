@@ -104,9 +104,13 @@ func TestLuaDocsMustPrecedeTopLevelBindings(t *testing.T) {
 	}{
 		{"local declaration", qgDash + "-Caches the default answer.\nlocal answer = 42\nreturn answer\n", nil},
 		{"global declaration", qgDash + "-Caches the default answer.\nanswer = 42\n", nil},
-		{"function body", "local function f()\n  " + qgDash + "-Now we use the vendor implementation.\n  local answer = 42\n  return answer\nend\n", []int{2}},
+		{"function body", "local function f()\n  local base = 40\n  " + qgDash + "-Caches the default answer.\n  local answer = base + 2\n  return answer\nend\n", []int{3}},
 		{"detached before function", qgDash + "-Explains the cache here.\n\nlocal function f() return 42 end\nreturn f\n", []int{1}},
 		{"expression rather than declaration", qgDash + "-Explains the cache here.\nf()\nreturn 42\n", []int{1}},
+		{"code between two docs", qgDash + "-Explains the cache here.\nf()\n" + qgDash + "-Caches the default answer.\nlocal answer = 42\nreturn answer\n", []int{1}},
+		{"carriage return inside the doc", qgDash + "-Explains the cache here.\r" + qgDash + "-Caches the default answer.\nlocal answer = 42\nreturn answer\n", nil},
+		{"four dashes above a doc", qgDash + "--Explains the cache here.\n" + qgDash + "-Caches the default answer.\nlocal answer = 42\nreturn answer\n", []int{1}},
+		{"empty statement before the declaration", qgDash + "-Explains the cache here.\n;\nlocal answer = 42\nreturn answer\n", []int{1}},
 		{"after final return", "return 42\n" + qgDash + "-TODO: revise the computation.\n", []int{2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

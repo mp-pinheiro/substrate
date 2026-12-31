@@ -438,7 +438,7 @@ func TestExtractPythonAttributeDocstrings(t *testing.T) {
 		"    timeout: int = 30",
 		`    (r"Request " "timeout in seconds.")`,
 		"    @trace",
-		"    def __init__(config: 'Config'):",
+		"    def __init__(config: 'Config', other):",
 		"        config.transport = make_transport()",
 		`        """`,
 		"        Socket transport selected for this request.",
@@ -459,12 +459,14 @@ func TestExtractPythonAttributeDocstrings(t *testing.T) {
 		`b"Bytes are not an attribute docstring."`,
 		"label = 'payload'",
 		`f"Formatted text is not an attribute docstring."`,
+		`retries = 3; "Attempts before giving up."`,
 	}, "\n") + "\n"
 	got := scanCommentFixture(t, scanner, lm, "config.py", source)
 	want := []DocSpan{
 		{Start: 2, End: 2, TextLine: 2, Text: "Global fallback delay.", Decl: "GLOBAL_TIMEOUT"},
 		{Start: 5, End: 5, TextLine: 5, Text: "Request timeout in seconds.", Decl: "timeout"},
 		{Start: 9, End: 11, TextLine: 10, Text: "Socket transport selected for this request.", Decl: "transport"},
+		{Start: 28, End: 28, TextLine: 28, Text: "Attempts before giving up.", Decl: "retries"},
 	}
 	if !slices.Equal(got.Docs, want) {
 		t.Errorf("docstrings = %+v, want %+v", got.Docs, want)
@@ -505,10 +507,11 @@ func TestExtractBarePythonStringContexts(t *testing.T) {
 		"        " + fixtureHash + " gate:allow-comment",
 		"        ' A continuation.'",
 		"    )",
+		"    'This is a tuple of one string',",
 		"    return value",
 	}, "\n") + "\n"
 	got := scanCommentFixture(t, scanner, lm, "contexts.py", source)
-	assertAuthoredLines(t, got, 1, 3, 8)
+	assertAuthoredLines(t, got, 1, 3, 8, 12)
 	if len(got.Docs) != 2 || got.Docs[0].Start != 1 || got.Docs[1].Start != 3 {
 		t.Errorf("docstrings = %+v, want the module and function docs only", got.Docs)
 	}
@@ -564,8 +567,12 @@ func TestExtractWebpackDirectiveContexts(t *testing.T) {
 		"type T = import(" + option + " './fixture').T;",
 		"const runtime = import(" + option + " './fixture') as Promise<T>;",
 		"const typed = stub as import(" + option + " './fixture').T;",
+		"const early = " + option + " import('./fixture');",
+		"const outer = import(pick(import('./fixture')) + " + option + " './fixture');",
+		"const text = import((() => { 'webpackPrefetch: true'; return './fixture'; })());",
+		"const whole = stub as import(" + option + " './fixture');",
 	}, "\n") + "\n"
-	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "imports.ts", source), 6, 7, 9)
+	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "imports.ts", source), 6, 7, 9, 10, 12, 13)
 }
 
 func TestTerraformHeredocsEndAtTheDelimiter(t *testing.T) {
