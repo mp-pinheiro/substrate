@@ -3,8 +3,9 @@ set -uo pipefail
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
 [ -n "$(profile_files python | head -n 1)" ] || exit 0
-[ -f "$REPO_ROOT/.importlinter" ] || exit 0
-grep -Eq '^[[:space:]]*[^#;[:space:]]' "$REPO_ROOT/.importlinter" || exit 0
+[ -e "$REPO_ROOT/.importlinter" ] || [ -L "$REPO_ROOT/.importlinter" ] || exit 0
+config=$(tr '\r' '\n' < "$REPO_ROOT/.importlinter") || die_infra "could not read .importlinter: the gate cannot pass blind"
+grep -Eq '^[[:space:]]*[^#;[:space:]]' <<< "${config#$'\xef\xbb\xbf'}" || exit 0
 
 require_bin lint-imports "pipx install import-linter"
 require_bin python3 "import-linter needs Python"
@@ -20,8 +21,10 @@ root, view = sys.argv[1:]
 config = configparser.ConfigParser()
 with open(os.path.join(root, ".importlinter")) as source:
     config.read_file(source)
-options = config["importlinter"]
+options = config["importlinter"] if "importlinter" in config else {}
 names = {name.split(".")[0] for name in options.get("root_packages", options.get("root_package", "")).split()}
+if not names:
+    sys.exit(1)
 search = os.environ.get("PYTHONPATH", "")
 entries = ["", *(search.split(os.pathsep) if search else [])]
 root = os.path.realpath(root)
@@ -37,13 +40,13 @@ for index, entry in enumerate(entries):
             if os.path.exists(os.path.join(path, candidate)):
                 os.symlink(os.path.join(path, candidate), os.path.join(shown, candidate))
 print(os.pathsep.join(os.path.join("..", str(index)) for index in range(1, len(entries))))
-' "$REPO_ROOT" "$view") || die_infra "could not read the root packages from .importlinter: the gate cannot pass blind"
+' "$REPO_ROOT" "$view") || die_infra "could not read the root packages from .importlinter: set root_packages, or comment out every line to turn the check off"
 
 linter=$(type -P lint-imports)
 [[ $linter == /* ]] || linter=$PWD/$linter
 export COLUMNS=200
 out=""
-if ! grep -Eiq '^[[:space:]]*contract_types[[:space:]]*[=:]' "$REPO_ROOT/.importlinter"; then
+if ! grep -Eiq '^[[:space:]]*contract_types[[:space:]]*[=:]' <<< "$config"; then
     out=$(cd "$view/0" && PYTHONPATH=$search "$linter" --no-cache --config "$REPO_ROOT/.importlinter" 2>&1)
     rc=$?
 fi

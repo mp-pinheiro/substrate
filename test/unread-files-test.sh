@@ -124,8 +124,14 @@ expect 1 "$imports" '-   lib.values -> dags.daily'
 PYTHONPATH=.:$PWD expect 1 "$imports" '-   lib.values -> dags.daily'
 cp .importlinter "$T/importlinter"
 sed -i 's/^Root_Packages/Root_Pakages/' .importlinter
-expect 3 "$imports"
-sed -i 's/^/# /' .importlinter
+expect 3 "$imports" 'could not read the root packages from .importlinter: set root_packages'
+{ printf '\357\273\277'; sed 's/^/# /' "$T/importlinter"; } > .importlinter
+expect 0 "$imports"
+{ printf '# contracts\r'; tr '\n' '\r' < "$T/importlinter"; } > .importlinter
+expect 1 "$imports" '-   lib.values -> dags.daily'
+ln -sf missing .importlinter
+expect 3 "$imports" 'could not read .importlinter: the gate cannot pass blind'
+rm .importlinter
 expect 0 "$imports"
 mv "$T/importlinter" .importlinter
 mkdir src

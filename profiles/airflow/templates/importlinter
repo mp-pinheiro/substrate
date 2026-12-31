@@ -1,7 +1,7 @@
 # Import contracts (import-linter): https://import-linter.readthedocs.io
 # This template ships inactive. To activate, uncomment the sections below and
-# adjust the package names — the gate check (62-import-linter.sh) runs
-# lint-imports only once root_packages is set.
+# adjust the package names. The gate check (62-import-linter.sh) stays
+# inactive while every line is a comment.
 #
 # Airflow layering: shared library code must never depend on DAG definitions.
 #
