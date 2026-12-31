@@ -3,16 +3,16 @@
 package gate
 
 var RegistryDigests = map[string]string{
-	"20-duplication.sh":            "4fd16b78dc348ecfb6334e89974777958d5e47df4130d129cdfa5f7d8ffbb2e8",
+	"20-duplication.sh":            "0cc4553a253bc3892f86ef646f30884470d0837626a49bedd158aa7af5248b8c",
 	"45-contract-drift.sh":         "9932a92dbb6a2999e4d1401bcc939d1b19a3f83acddc9374bb12fd151647c898",
 	"50-gitleaks.sh":               "a9e76caa0df16005c43846f3f1e4d0fa81b1b05c2d304727eb95bb37b8ddb9de",
-	"59-actionlint.sh":             "e7efe8a0a9181da1e98b144d73e6841c4a5a8077968f833f1676f6d43e572db9",
-	"60-ruff.sh":                   "127d984763d53bee428da8911a7486021722c1cde64b39f2f43fb014f24529a4",
-	"60-shellcheck.sh":             "937f965abff42dbfb141d7bd4fae535e2748ddd8b07edffd6cbcce0eb35274ee",
-	"61-py-syntax.sh":              "bd781efa01551a88b7bfd5947e75be33501b3e6eefdae2d700de9a8c1c1c95bc",
+	"59-actionlint.sh":             "2ab2f6b35bd9ffad264539c7c61a39eec53b24035bb53e68727988bd9b088810",
+	"60-ruff.sh":                   "517d139e8526af9fa63f3df1b54ac3b2cea2273f1f9fa0fe5f2c6b4e70144b00",
+	"60-shellcheck.sh":             "4fc313bb85e387f8fec1f4b8be1c396fe1d645754b67101bc3da17becdd78ce8",
+	"61-py-syntax.sh":              "22587ebee9c4a703a3c1f48f68ed40a48e901f60457bd9c1931f4123c5afde44",
 	"62-import-linter.sh":          "a3fa6aa92277dfc247fde45337477e968d881be23dc35abd8bbe4e1f81fb761b",
-	"63-vulture.sh":                "10eb00f2d3f9af2945f763182fd250d6a2bd8f57b05c2d2174f9635fb8de82e5",
-	"64-constructs.sh":             "d38dc65bac6be028095c9e6aa2f5d7b296aae674351802dac4de630d8b36810a",
+	"63-vulture.sh":                "d4a468c3a79da68982f1a7ca371f5ede33bf5733f3c38c8da0a49ed82ed407f0",
+	"64-constructs.sh":             "a1954f9576ae03dbd6a02398f5c29ba1a2863557ab23288926cc3fd5061ba784",
 	"65-python-dependency-lock.sh": "71bf402c9679a092f343c60be4e45f211669ddfd9de9c51707cba26ee7e9273e",
 	"71-kit-tsc.sh":                "4a3546962ea4b88bb9a72c26c86702d13f0badf0e6668a4be8fcb83bf51d9bb4",
 	"75-go-build.sh":               "b1270dae0bd3edd89ead3231e3083906734d6a55ac9546ea9657d8e578ebcba9",

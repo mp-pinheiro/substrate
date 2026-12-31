@@ -57,10 +57,9 @@ jq --arg root "$REPO_ROOT" \
     "$compile_db" > "$norm_dir/compile_commands.json" \
     || die_infra "failed to normalize compile_commands.json"
 
-out=$(clang-tidy -p "$norm_dir" --quiet --config='{}' \
+out=$(run_batched targets clang-tidy -p "$norm_dir" --quiet --config='{}' \
     '--checks=-*,bugprone-*,performance-*' \
-    '--warnings-as-errors=bugprone-*,performance-*' \
-    "${targets[@]}" 2>&1)
+    '--warnings-as-errors=bugprone-*,performance-*' 2>&1)
 rc=$?
 if grep -qF 'Compile command not found' <<< "$out"; then
     printf '%s\n' "$out"

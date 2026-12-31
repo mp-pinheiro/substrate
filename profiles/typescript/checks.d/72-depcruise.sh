@@ -20,11 +20,26 @@ protect_dash_paths files
 # the latest release on every run — version drift in the verdict path).
 require_bin depcruise "profile toolchain — see profiles/typescript/profile.json"
 
-errf=$(mktemp)
-out=$(depcruise --config "$REPO_ROOT/.dependency-cruiser.cjs" --output-type json "${files[@]}" 2>"$errf")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+scan=("${files[@]}")
+if ! paths_fit_arguments files; then
+    write_path_list files "$work/files" depcruise
+    cat > "$work/arguments.cjs" <<'JS'
+const { readFileSync } = require("node:fs");
+const marker = "@substrate-files:";
+const at = process.argv.findIndex((argument) => argument.startsWith(marker));
+if (at > 0) {
+    const files = readFileSync(process.argv[at].slice(marker.length), "utf8").split("\n").filter(Boolean);
+    process.argv = [...process.argv.slice(0, at), ...files];
+}
+JS
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$work/arguments.cjs\""
+    scan=("@substrate-files:$work/files")
+fi
+out=$(depcruise --config "$REPO_ROOT/.dependency-cruiser.cjs" --output-type json "${scan[@]}" 2>"$work/errors")
 rc=$?
-err=$(cat "$errf")
-rm -f "$errf"
+err=$(cat "$work/errors")
 
 if [ "$rc" -ne 0 ]; then
     printf '%s\n' "${err:-$out}"

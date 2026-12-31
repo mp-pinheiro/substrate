@@ -17,7 +17,7 @@ require_bin ruff "profile toolchain — see profiles/python/profile.json"
 # default, so a void XDG_CONFIG_HOME kills both spellings.
 out=$(
     export XDG_CONFIG_HOME=/substrate-nonexistent
-    ruff check --no-cache --quiet "${files[@]}" 2>&1
+    run_batched files ruff check --no-cache --quiet 2>&1
 )
 rc=$?
 case "$rc" in

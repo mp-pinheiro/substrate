@@ -20,7 +20,7 @@ SUITES=(
     comment-debt-test completion-test
     duplication-report-test engine-rollback-test forge-run-state-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test
     golden-ledger-test
-    golden-vectors-test governed-scan-test import-linter-packaging-test init-idempotent-test kit-embed-test maintenance-test
+    golden-vectors-test governed-scan-test import-linter-packaging-test init-idempotent-test kit-embed-test long-file-lists-test maintenance-test
     marker-scope-test
     omp-checkouts-test
     parity-test

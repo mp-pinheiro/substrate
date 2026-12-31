@@ -33,12 +33,9 @@ min_tokens=$(cfg '.duplication.min_tokens')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-safe_argument_bytes=524288
 scan=("${files[@]}")
-printf '%s\n' "${files[@]}" > "$work/files"
-if [ "$(wc -c < "$work/files")" -gt "$safe_argument_bytes" ]; then
-    jq -Rr . "$work/files" | cmp -s - "$work/files" \
-        || die_infra "a source file name is not UTF-8, and jscpd cannot read one from a list this long — the gate cannot pass blind"
+if ! paths_fit_arguments files; then
+    write_path_list files "$work/files" jscpd
     if ! "${JSCPD[@]}" --debug > "$work/settings.json" 2> "$work/settings.log" \
         || ! jq -e --arg root "$(pwd -P)" --rawfile files "$work/files" '
             ($root | gsub("(?<meta>[][{}*?\\\\])"; "\\\(.meta)") + "/**/") as $inside

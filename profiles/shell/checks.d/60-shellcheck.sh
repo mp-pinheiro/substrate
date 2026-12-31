@@ -54,8 +54,9 @@ sc_parallel() {
     while [ "$start" -lt "$n" ]; do
         local end=$(( start + batch ))
         [ "$end" -gt "$n" ] && end=$n
+        # shellcheck disable=SC2034 # run_batched reads the array by name
         local slice=("${sc_files[@]:start:end-start}")
-        shellcheck "${sc_args[@]}" "$@" "${slice[@]}" >"$out_dir/$idx.out" 2>&1 &
+        run_batched slice shellcheck "${sc_args[@]}" "$@" >"$out_dir/$idx.out" 2>&1 &
         pids+=($!)
         idx=$((idx+1)); start=$end
     done

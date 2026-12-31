@@ -21,7 +21,7 @@ fi
 # --ignore-local-config drops the user layer AND nested in-repo .sqlfluff gate:allow-comment
 # files: only the pinned --config applies. Per-dir sqlfluff configs are
 # unsupported — same stance as luacheck.
-out=$(sqlfluff lint --nocolor --ignore-local-config --config "$sf_config" "${files[@]}" 2>&1)
+out=$(run_batched files sqlfluff lint --nocolor --ignore-local-config --config "$sf_config" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0

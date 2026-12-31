@@ -17,7 +17,18 @@ if [ -f "$REPO_ROOT/.luacheckrc" ]; then
 else
     lc_args=(--no-config --no-default-config)
 fi
-out=$(luacheck --no-color "${lc_args[@]}" "${files[@]}" 2>&1)
+scan=("${files[@]}")
+if ! paths_fit_arguments files; then
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    {
+        printf 'local files = {}\nfor file in ([=====[\n'
+        printf '%s\n' "${files[@]}"
+        printf ']=====]):gmatch("[^\\n]+") do files[#files + 1] = file end\nbuild = {modules = files}\n'
+    } > "$work/files.rockspec"
+    scan=("$work/files.rockspec")
+fi
+out=$(luacheck --no-color "${lc_args[@]}" "${scan[@]}" 2>&1)
 rc=$?
 case "$rc" in
     0) exit 0 ;;

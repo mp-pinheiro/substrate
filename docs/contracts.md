@@ -108,6 +108,10 @@ Executable bash. Environment: `REPO_ROOT` (cwd), `SUBSTRATE_DIR`, `CONFIG`, `LAN
 
 A tracked file may be named like a flag (`-x.py`). A check that passes inventory paths as arguments calls `protect_dash_paths <array-name>` on its list first: entries that start with `-` gain a `./` prefix, and every other entry stays byte for byte as it was.
 
+A long file list does not fit on one command line, which Linux limits to about 2 MB by default. A check that passes inventory paths as arguments calls `run_batched <array-name> <command> [args...]`. It appends the paths to the command, runs the command as often as needed with up to 512 KB of paths each time, and returns the highest exit status. An ast-grep check calls `sg_json_batched <array-name> [args...]`, which leaves the matches of all runs in `SG_JSON` as one array.
+
+A tool that needs every file in one run must not be batched. `vulture`, for example, ignores an unused argument when any other file uses the same name, so half of the files can produce findings that the full list does not. When `paths_fit_arguments <array-name>` fails, such a check writes the paths with `write_path_list <array-name> <file> <tool>` and has the tool read them from that file, as `63-vulture.sh` does.
+
 A check that runs a package through `bunx` calls `bunx_locked <bunx-args>`. Concurrent `bunx` runs of one package race its install directory under `TMPDIR` (reproduced on bun 1.3.14 with `typescript@6.0.3`), so `bunx_locked` holds a per-user lock file there for the length of the run.
 
 Runner inputs (set by the caller, not by a check): `SUBSTRATE_FILE_LIST` scopes the inventory to a file of paths, used verbatim; `SUBSTRATE_GATE_JOBS` caps concurrency (default `nproc`) and, because reporting lags submission, moves where disabled-check warnings appear in stdout; `SUBSTRATE_CLAIMS_OUT` publishes the resolved CLAIMS table for byte-comparison; `SUBSTRATE_NATIVE_CHECKS` is the space-separated set of check names the engine dispatches natively from its embedded registry, which have no bash body on disk by design.

@@ -18,7 +18,7 @@ if [ ! -f "$st_config" ]; then
     st_config="$SUBSTRATE_DIR/profiles/lua/templates/stylua.toml"
     warn "no repo .stylua.toml — checking under the kit template"
 fi
-out=$(stylua --check --config-path "$st_config" "${files[@]}" 2>&1)
+out=$(run_batched files stylua --check --config-path "$st_config" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0

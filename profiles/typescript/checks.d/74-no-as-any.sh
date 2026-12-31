@@ -39,12 +39,12 @@ rule:
 
 ts_out='[]'
 if [ ${#ts_files[@]} -gt 0 ]; then
-    sg_json scan --inline-rules "$ts_rule" --json=compact "${ts_files[@]}"
+    sg_json_batched ts_files scan --inline-rules "$ts_rule" --json=compact
     ts_out=$SG_JSON
 fi
 tsx_out='[]'
 if [ ${#tsx_files[@]} -gt 0 ]; then
-    sg_json scan --inline-rules "$tsx_rule" --json=compact "${tsx_files[@]}"
+    sg_json_batched tsx_files scan --inline-rules "$tsx_rule" --json=compact
     tsx_out=$SG_JSON
 fi
 

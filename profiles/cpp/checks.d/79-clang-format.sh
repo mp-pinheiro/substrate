@@ -18,7 +18,7 @@ protect_dash_paths files
 
 require_bin clang-format "profile toolchain — see profiles/cpp/profile.json"
 
-out=$(clang-format --dry-run -Werror -style="file:$REPO_ROOT/.clang-format" "${files[@]}" 2>&1)
+out=$(run_batched files clang-format --dry-run -Werror -style="file:$REPO_ROOT/.clang-format" 2>&1)
 rc=$?
 [ "$rc" -eq 0 ] && exit 0
 printf '%s\n' "$out"
