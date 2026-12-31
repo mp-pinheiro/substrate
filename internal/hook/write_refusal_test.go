@@ -400,6 +400,48 @@ func TestWriteRefusalChecksJSONPatchRenameDestination(t *testing.T) {
 	}
 }
 
+func TestWriteHookAllowsOnlyPlainWritesOutside(t *testing.T) {
+	e := writeFixture(t, writeString(writeDirectives))
+	away := t.TempDir()
+	outside, inside := filepath.Join(away, "kept.yml"), filepath.Join(e.repoRoot, "kept.yml")
+	for _, dir := range []string{away, filepath.Join(away, "folder"), e.repoRoot} {
+		writeReadNoteFixture(t, dir, "kept.yml", writeTestSource)
+	}
+	if err := os.Symlink(filepath.Join(away, "folder"), filepath.Join(e.repoRoot, "link")); err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(e.repoRoot, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", away)
+	text := writeTestSource + writeTestComment + "\n"
+	for _, c := range []struct {
+		tool, name string
+		fields     map[string]any
+		want       policy.Level
+	}{
+		{"Write", outside, map[string]any{"content": text}, policy.LevelAllow},
+		{"Edit", outside, map[string]any{"old_string": "steady", "new_string": "ready"}, policy.LevelAllow},
+		{"write", outside, map[string]any{"content": text}, policy.LevelAllow},
+		{"Write", e.repoRoot + "/link/../kept.yml", map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", relative, map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", "~/kept.yml", map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", "@" + outside, map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", "file://" + outside, map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", outside + "\n", map[string]any{"content": text}, policy.LevelBlock},
+		{"Write", outside, map[string]any{"content": text, "path": inside}, policy.LevelBlock},
+		{"NotebookEdit", outside, map[string]any{"new_source": "1", "notebook_path": inside}, policy.LevelBlock},
+		{"edit", outside, map[string]any{"edits": []map[string]any{{"op": "update", "rename": inside + ".new"}}}, policy.LevelBlock},
+		{"edit", inside, map[string]any{"edits": []map[string]any{{"op": "update", "rename": outside + ".new"}}}, policy.LevelBlock},
+	} {
+		d := writePolicyCase(t, e, c.tool, c.name, "default", "PreToolUse", c.fields)
+		if d.Level != c.want || c.want == policy.LevelBlock && !strings.Contains(d.Message, "change it with the write tool") {
+			t.Errorf("%s %q %v: got %v, want level %v", c.tool, c.name, c.fields, d, c.want)
+		}
+	}
+}
+
 func TestWriteRefusalSkipIgnoredOnlyWhenUntracked(t *testing.T) {
 	e := writeFixture(t, writeString(writeDirectives))
 	writeReadNoteFixture(t, e.repoRoot, ".gitignore", "scratch/\n")

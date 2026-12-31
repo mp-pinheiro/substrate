@@ -31,7 +31,13 @@ func resolveEnv(ctx context.Context, name string, payload hookPayload) env {
 	substrateDir := os.Getenv("SUBSTRATE_DIR")
 	if repoRoot == "" {
 		repoRoot, _ = os.Getwd()
-		if root := payloadCheckout(ctx, name, repoRoot, payload, false); root != "" && root != repoRoot {
+		root := payloadCheckout(ctx, name, repoRoot, payload, false)
+		if target := payloadFilePath(payload.value); root == "" && name == "protect-paths" && filepath.IsAbs(target) {
+			if session := findPayloadCheckout(ctx, name, repoRoot, repoRoot, false); session != "" && relativeEditPath(session, target) == "" {
+				root = session
+			}
+		}
+		if root != "" && root != repoRoot {
 			repoRoot, substrateDir = root, ""
 		}
 	}

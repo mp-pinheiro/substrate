@@ -72,8 +72,14 @@ func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Deci
 		real = strings.TrimPrefix(real, repoRoot+"/")
 	case real == repoRoot:
 		real = "."
-	default:
+	case major < 1 || !ok || real != abs:
 		return block("blocked: %s resolves outside the repo (%s) — a parent directory is a symlink\n", path, real)
+	case inOtherCheckout(real):
+		return block("blocked: %s is in a Substrate checkout that this hook cannot check; change it from a session in that checkout\n", real)
+	case !writesOnly(real, in.Raw):
+		return block("blocked: %s is outside the repository; change it with the write tool, using exactly this absolute path\n", real)
+	default:
+		cfg = &config.Config{}
 	}
 
 	if d, hit := hardRule(rel); hit {

@@ -46,7 +46,7 @@ for nested in tools/linter tracked/linter; do
     git -C "$nested" add inside.yml
     git -C "$nested" -c user.name=fixture -c user.email=fixture@example.net -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm nested
 done
-for probe in write-refusal-probe cross-kit-write-probe; do
+for probe in write-refusal-probe cross-kit-write-probe outside-write-probe; do
     env -u WSL_INTEROP -u WSL_DISTRO_NAME HOME="$T" bun "$KIT_ROOT/test/lib/$probe.ts" "$KIT_ROOT" "$PWD" "$T/legacy"
 done
 printf '%s passed\n' "$SUITE"
