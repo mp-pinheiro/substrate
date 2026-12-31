@@ -51,7 +51,6 @@ for i in {1..270}; do printf 'export const only%s = %s;\n' "$i" "$i" > "${deep}f
 for i in 1 2 3; do printf '%s\nexport const tail%s = %s;\n' "$body" "$i" "$i" > "${deep}dup$i.js"; done
 printf '%s\n' "$body" > skipped/copy.js
 for i in {1..9}; do printf 'export function own%s(a, b, c) { return a - %s + b * c; }\n' "$i" "$i"; done > ./-dash.js
-printf '{"ignore":["**/build/**","skipped/**"],"minLines":4}\n' > .jscpd.json
 printf '{"duplication":{"min_tokens":35}}\n' > "$T/long-config.json"
 printf '{".js":{"mode":"ast","ast_lang":"javascript","profile":"typescript"}}\n' > "$T/long-langmap.json"
 find . -name '*.js' | sed 's|^\./||' > "$T/long-inventory"
@@ -62,16 +61,27 @@ case " \$* " in *' --config '*) : > "$T/read-a-list" ;; esac
 exec "$detector" "\$@"
 SH
 chmod +x "$T/spy/jscpd"
-: > "$T/long-metrics"
-out=$(PATH="$T/spy:$PATH" SUBSTRATE_DIR="$KIT_ROOT/core" CONFIG="$T/long-config.json" LANGMAP="$T/long-langmap.json" \
-    INVENTORY="$T/long-inventory" METRICS="$T/long-metrics" bash "$KIT_ROOT/core/checks.d/20-duplication.sh" 2>&1) \
-    || fail "a long file list failed the duplication check: $out"
-[ -e "$T/read-a-list" ] || fail "the fixture's file list was short enough to pass as arguments"
 mapfile -t files < <(sed 's|^-|./-|' "$T/long-inventory")
-"$detector" --min-tokens 35 --reporters json --output "$T/direct" "${files[@]}" >/dev/null 2>&1 || fail "jscpd refused the fixture"
-want=$(jq '.statistics.total.percentage' "$T/direct/jscpd-report.json")
-[ "$(jq 'select(.name == "dup_pct").value' "$T/long-metrics")" = "$want" ] \
-    || fail "a long file list recorded $(cat "$T/long-metrics"), want $want as with arguments"
-awk -v pct="$want" 'BEGIN { exit !(pct > 0) }' || fail "the long list fixture has no duplicates"
+
+long_list_matches_arguments() {
+    local name="$1" out want
+    printf '%s\n' "$2" > .jscpd.json
+    rm -f "$T/read-a-list"
+    : > "$T/long-metrics"
+    out=$(PATH="$T/spy:$PATH" SUBSTRATE_DIR="$KIT_ROOT/core" CONFIG="$T/long-config.json" LANGMAP="$T/long-langmap.json" \
+        INVENTORY="$T/long-inventory" METRICS="$T/long-metrics" bash "$KIT_ROOT/core/checks.d/20-duplication.sh" 2>&1) \
+        || fail "$name: a long file list failed the duplication check: $out"
+    [ -e "$T/read-a-list" ] || fail "$name: the fixture's file list was short enough to pass as arguments"
+    "$detector" --min-tokens 35 --reporters json --output "$T/direct" "${files[@]}" >/dev/null 2>&1 \
+        || fail "$name: jscpd refused the fixture"
+    want=$(jq '.statistics.total.percentage' "$T/direct/jscpd-report.json")
+    [ "$(jq 'select(.name == "dup_pct").value' "$T/long-metrics")" = "$want" ] \
+        || fail "$name: a long file list recorded $(cat "$T/long-metrics"), want $want as with arguments"
+    awk -v pct="$want" 'BEGIN { exit !(pct > 0) }' || fail "$name: the long list fixture has no duplicates"
+}
+long_list_matches_arguments 'relative globs' '{"ignore":["**/build/**","skipped/**"],"minLines":4}'
+root=$(pwd -P)
+long_list_matches_arguments 'absolute pattern' "{\"absolute\":true,\"pattern\":\"$root/ddd*/**\",\"minLines\":4}"
+long_list_matches_arguments 'absolute ignore' "{\"absolute\":true,\"ignore\":[\"$root/skipped/**\"],\"minLines\":4}"
 
 printf 'duplication-report-test: empty scan records 0, report without a percentage is red, long lists match arguments\n'

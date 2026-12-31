@@ -45,8 +45,10 @@ if [ "$(wc -c < "$work/files")" -gt "$safe_argument_bytes" ]; then
             | with_entries(.key |= gsub("_(?<first>.)"; .first | ascii_upcase))
             | .ignorePattern = .ignorePatterns
             | .maxSize |= tostring
-            | .ignore |= map($inside + sub("^/+"; ""))
-            | if (.pattern // "") == "" then del(.pattern) else .pattern |= $inside + sub("^(\\./)+"; "") end
+            | if .absolute then . else
+                .ignore |= map($inside + sub("^/+"; ""))
+                | if (.pattern // "") == "" then del(.pattern) else .pattern |= $inside + sub("^(\\./)+"; "") end
+              end
             | .path = [$files | rtrimstr("\n") | split("\n")[] | "\($root)/\(.)"]
             | del(.paths, .ignorePatterns, .outputDir, .reporters, .workers)
         ' "$work/settings.json" > "$work/config.json"; then
