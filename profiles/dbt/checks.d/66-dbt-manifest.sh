@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# Manifest discipline: incremental models must declare a unique_key, and the
-# undocumented-model count is ratcheted. jq-only — no dbt runtime needed.
 set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
+# shellcheck source=../helpers/parse.sh
+source "$SUBSTRATE_DIR/profiles/dbt/helpers/parse.sh"
 
 manifest="$REPO_ROOT/target/manifest.json"
-if [ ! -f "$manifest" ]; then
+has_manifest=0
+if config_file_exists "$manifest"; then
+    has_manifest=1
+fi
+parse_disabled=$(jq 'any((.checks.disabled // [])[]; contains("65-dbt-parse.sh"))' "$CONFIG")
+if config_file_exists "$REPO_ROOT/dbt_project.yml" && [ "$parse_disabled" != true ] \
+    && { have dbt || [ "$has_manifest" -eq 0 ]; }; then
+    work=$(mktemp -d) || die_infra "Could not create a directory for the dbt manifest. Check the temporary directory."
+    trap 'rm -rf "$work"' EXIT
+    dbt_parse "$work" --write-json
+    manifest="$work/target/manifest.json"
+elif [ "$has_manifest" -eq 0 ]; then
     warn "no target/manifest.json — manifest discipline inactive (run: dbt parse)"
     exit 0
 fi
-jq -e . "$manifest" >/dev/null 2>&1 || die_infra "target/manifest.json is not valid JSON — regenerate with dbt parse"
+jq -e '.nodes | type == "object"' "$manifest" >/dev/null 2>&1 \
+    || die_infra "dbt did not provide a readable manifest with model nodes. Fix the dbt configuration and rerun the gate."
 
 findings=$(jq -r '
     .nodes // {} | to_entries[]

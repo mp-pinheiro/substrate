@@ -7,7 +7,7 @@ source "$SUBSTRATE_DIR/gate-lib.sh"
 
 [ -n "$(profile_files terraform)" ] || exit 0
 
-if [ ! -f "$REPO_ROOT/.tflint.hcl" ]; then
+if ! config_file_exists "$REPO_ROOT/.tflint.hcl"; then
     warn ".tflint.hcl absent — tflint inactive (substrate init installs a template)"
     exit 0
 fi

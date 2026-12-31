@@ -12,7 +12,7 @@ protect_dash_paths files
 
 require_bin luacheck "profile toolchain — see profiles/lua/profile.json"
 
-if [ -f "$REPO_ROOT/.luacheckrc" ]; then
+if config_file_exists "$REPO_ROOT/.luacheckrc"; then
     lc_args=(--config "$REPO_ROOT/.luacheckrc")
 else
     lc_args=(--no-config --no-default-config)
@@ -28,7 +28,7 @@ if ! paths_fit_arguments files; then
     } > "$work/files.rockspec" || die_infra "could not write the file list for luacheck — the gate cannot pass blind"
     scan=("$work/files.rockspec")
 fi
-out=$(luacheck --no-color "${lc_args[@]}" "${scan[@]}" 2>&1)
+out=$(luacheck --no-color --no-cache "${lc_args[@]}" "${scan[@]}" 2>&1)
 rc=$?
 case "$rc" in
     0) exit 0 ;;

@@ -4,23 +4,14 @@
 set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
+# shellcheck source=../helpers/parse.sh
+source "$SUBSTRATE_DIR/profiles/dbt/helpers/parse.sh"
 
-if [ ! -f "$REPO_ROOT/dbt_project.yml" ]; then
+if ! config_file_exists "$REPO_ROOT/dbt_project.yml"; then
     warn "no dbt_project.yml — dbt profile inactive; drop the profile from substrate.json or add a dbt project"
     exit 0
 fi
 
-require_bin dbt "profile toolchain — see profiles/dbt/profile.json"
-
-export DBT_PROFILES_DIR="$SUBSTRATE_DIR/profiles/dbt/profiles"
-out=$(dbt parse --no-version-check 2>&1)
-rc=$?
-if [ "$rc" -eq 0 ]; then
-    exit 0
-fi
-if [ "$rc" -eq 1 ] || grep -qE 'Compilation Error|Parsing Error' <<< "$out"; then
-    printf '%s\n' "$out"
-    exit 1
-fi
-printf '%s\n' "$out"
-die_infra "dbt crashed (rc=$rc) — fix the dbt installation or the vendored duckdb profile"
+work=$(mktemp -d) || die_infra "Could not create a directory for dbt. Check the temporary directory."
+trap 'rm -rf "$work"' EXIT
+dbt_parse "$work" --no-write-json

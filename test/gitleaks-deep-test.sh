@@ -32,8 +32,9 @@ git init -q --bare "$T/history-origin.git"
 canary+='A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
 init_scan_repo "$T/history-repo"
+printf 'retired.txt -diff\n' > .gitattributes
 printf '%s\n' "$canary" > retired.txt
-git add retired.txt
+git add retired.txt .gitattributes
 git commit -qm 'chore: add retired credential'
 printf 'safe\n' > retired.txt
 git add retired.txt
@@ -42,7 +43,11 @@ git remote add origin "$T/history-origin.git"
 git push -q -u origin main
 "$KIT_ROOT/bin/substrate" init --profile base --vcs git >/dev/null 2>&1 || fail "history fixture init failed"
 substrate-engine gate --update-baseline >/dev/null 2>&1 || fail "history fixture baseline failed"
-if "$KIT_ROOT/bin/substrate" gate --deep --no-cache > "$T/history.out" 2>&1; then
+git config color.diff always
+mkdir -p .git/substrate
+key=$(substrate-engine gitleaks-deep-key) || fail "history fixture old cache key failed"
+jq -n --arg key "$key" '{key:$key,status:"passed"}' > .git/substrate/gitleaks-deep.json
+if "$KIT_ROOT/bin/substrate" gate --deep > "$T/history.out" 2>&1; then
     fail "deep scan missed a secret in reachable history"
 fi
 if ! grep -Fq 'retired.txt' "$T/history.out"; then
@@ -102,7 +107,7 @@ if grep -Fq 'gitleaks/gitleaks-action' "$KIT_ROOT/core/ci/github-gate.yml"; then
     fail "consumer CI still carries a second full-history scanner"
 fi
 
-ENGINE_BIN=$(engine_build fail go "$T" "$(cat VERSION)") || exit 1
+ENGINE_BIN=$(engine_build fail go "$T" "$(cat "$KIT_ROOT/VERSION")") || exit 1
 
 assert_key_parity() {
     local repo="$1" label="$2" bash_key go_key

@@ -14,7 +14,7 @@ protect_dash_paths files
 require_bin stylua "prebuilt binary — https://github.com/JohnnyMorganz/StyLua/releases"
 
 st_config="$REPO_ROOT/.stylua.toml"
-if [ ! -f "$st_config" ]; then
+if ! config_file_exists "$st_config"; then
     st_config="$SUBSTRATE_DIR/profiles/lua/templates/stylua.toml"
     warn "no repo .stylua.toml — checking under the kit template"
 fi

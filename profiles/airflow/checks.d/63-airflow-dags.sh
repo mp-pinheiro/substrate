@@ -5,14 +5,14 @@ set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
-if [ ! -d "$REPO_ROOT/dags" ]; then
+if ! config_file_exists "$REPO_ROOT/dags" directory; then
     warn "no dags/ directory — airflow check inactive (drop the airflow profile if unused)"
     exit 0
 fi
 
 require_bin python3 "profile toolchain — see profiles/airflow/profile.json"
 
-out=$(python3 "$SUBSTRATE_DIR/profiles/airflow/helpers/dag_integrity.py" dags 2>&1)
+out=$(python3 -B "$SUBSTRATE_DIR/profiles/airflow/helpers/dag_integrity.py" dags 2>&1)
 rc=$?
 case "$rc" in
     0)

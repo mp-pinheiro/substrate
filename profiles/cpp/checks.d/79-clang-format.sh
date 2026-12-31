@@ -5,7 +5,7 @@ set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
-if [ ! -f "$REPO_ROOT/.clang-format" ]; then
+if ! config_file_exists "$REPO_ROOT/.clang-format"; then
     warn "no .clang-format at repo root — formatting check inactive"
     exit 0
 fi

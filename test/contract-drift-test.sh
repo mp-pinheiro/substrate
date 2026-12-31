@@ -39,6 +39,23 @@ git add -A
 git commit -qm regen
 env -u CI substrate-engine gate --update-baseline >/dev/null 2>&1 || fail "in-sync directory contract not green"
 
+drift_check() {
+    git ls-files > "$T/.git/drift-inventory"
+    SUBSTRATE_DIR="$PWD/.substrate" REPO_ROOT="$PWD" CONFIG="$PWD/substrate.json" \
+        INVENTORY="$T/.git/drift-inventory" .substrate/checks.d/45-contract-drift.sh
+}
+jq '.contracts[0].regen = "LC_ALL=C bash gen.sh"' substrate.json > s.tmp && mv s.tmp substrate.json
+drift_check || fail "a generator with an environment assignment was rejected"
+cp substrate.json "$T/.git/valid-config"
+for patch in '.contracts = true' '.contracts[0].paths = []' '.contracts[0].paths = [""]'; do
+    jq "$patch" "$T/.git/valid-config" > substrate.json
+    out=$(drift_check 2>&1)
+    rc=$?
+    [ "$rc" -eq 3 ] && [[ "$out" == *'contracts must be an array'* ]] \
+        || fail "malformed contracts exited $rc: $out"
+done
+mv "$T/.git/valid-config" substrate.json
+
 jq '.contracts[0].regen = "substrate-no-such-generator-xyz"' substrate.json > s.tmp && mv s.tmp substrate.json
 git add -A && git commit -qm break-gen
 out=$(env CI=1 substrate-engine gate 2>&1)
@@ -58,4 +75,4 @@ hook_rc=$?
 [ "$hook_rc" -eq 2 ] || fail "hook did not fail closed on malformed contracts (rc=$hook_rc)"
 grep -q "contracts entries need" <<< "$hook_out" || fail "malformed-contracts block message wrong (syntax-error rc=2 also lands here): $hook_out"
 
-printf 'contract-drift-test: 5 cases green\n'
+printf 'contract-drift-test: contract validation, regeneration, drift and hook protection passed\n'

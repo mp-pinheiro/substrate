@@ -34,7 +34,7 @@ rc=0
 # repo has its own rc — the upward walk then stops at repo ancestors
 # before ever reaching HOME.
 sc_args=(-S warning)
-if [ ! -f "$REPO_ROOT/.shellcheckrc" ]; then
+if ! config_file_exists "$REPO_ROOT/.shellcheckrc"; then
     sc_args+=(--norc)
 fi
 # Split the named array into ceil(n/sc_max) concurrent batches; each batch's

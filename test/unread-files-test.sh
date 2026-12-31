@@ -153,6 +153,7 @@ printf 'import os\n\nfrom importlinter import Contract, ContractCheck\n\n\nclass
 sed -i -e 's/^type = forbidden/type = no_legacy/' -e '/^Root_Packages/i contract_types =\n    no_legacy: lib.contracts.NoLegacy' .importlinter
 mkdir legacy
 PYTHONPATH=src expect 1 "$imports" 'legacy exists'
+[ -z "$(find src -name __pycache__)" ] || fail "import-linter created bytecode in the source tree"
 
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/lint-imports"
 chmod +x "$T/stub/lint-imports"

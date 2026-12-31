@@ -41,6 +41,45 @@ scan_green "clean Git tree failed"
 
 printf '%s\n' "$canary" > tracked.txt
 scan_red "Git tracked modification" tracked.txt
+for setting in color.ui color.diff; do
+    git config "$setting" always
+    scan_red "Git tracked modification with $setting" tracked.txt
+    git config --unset "$setting"
+done
+printf 'tracked.txt -diff\n' > .gitattributes
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.diff GIT_CONFIG_VALUE_0=always \
+    scan_red "Git tracked modification with attributes and config from the environment" tracked.txt
+(
+    source "$SUBSTRATE_DIR/gate-lib.sh"
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=substrate.probe GIT_CONFIG_VALUE_0=retained
+    export GIT_CONFIG_KEY_1=color.diff GIT_CONFIG_VALUE_1=always
+    export GIT_CONFIG_PARAMETERS="'color.ui=always' 'substrate.parameters=retained'"
+    prepare_gitleaks_scan
+    [ "$(git config --get substrate.probe)" = retained ] && [ "$(git config --get substrate.parameters)" = retained ] \
+        && [ "$(git config --get color.diff)" = false ] && [ "$(git config --get color.ui)" = false ]
+) || fail "Git runtime config was lost or a color override remained active"
+rm .gitattributes
+git restore -- tracked.txt
+mkdir "$T/old-git"
+cat > "$T/old-git/git" <<SH
+#!/usr/bin/env bash
+case "\$1" in --attr-source*) printf 'unknown option: %s\n' "\$1" >&2; exit 129 ;; esac
+exec "$(type -P git)" "\$@"
+SH
+chmod +x "$T/old-git/git"
+printf '*.sh text eol=lf\n' > .gitattributes
+out=$(PATH="$T/old-git:$PATH" .substrate/checks.d/50-gitleaks.sh 2>&1) || fail "old Git failed a clean tree: $out"
+[ -z "$out" ] || fail "old Git warned without a hiding attribute: $out"
+printf '*.png binary\n' > .gitattributes
+out=$(PATH="$T/old-git:$PATH" .substrate/checks.d/50-gitleaks.sh 2>&1) || fail "old Git failed on a binary attribute: $out"
+[[ "$out" == *'Upgrade Git to 2.41 or newer'* ]] || fail "old Git did not warn about hidden files: $out"
+rm .gitattributes
+printf '%s\n' "$canary" > tracked.txt
+: > .gitleaks.toml
+out=$(.substrate/checks.d/50-gitleaks.sh 2>&1)
+rc=$?
+[ "$rc" -eq 3 ] && [[ "$out" == *'.gitleaks.toml is empty'* ]] || fail "empty gitleaks config exited $rc: $out"
+rm .gitleaks.toml
 git restore -- tracked.txt
 
 printf '%s\n' "$canary" > staged.txt

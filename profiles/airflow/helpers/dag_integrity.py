@@ -42,7 +42,7 @@ def deep_findings(root: str, compiled: list[str], dag_class: type) -> list[str]:
         module = importlib.util.module_from_spec(spec)
         try:
             spec.loader.exec_module(module)
-        except Exception as err:
+        except (Exception, SystemExit) as err:
             findings.append(f"{path} — import failed: {err!r} — fix the DAG module")
             continue
         dags = [v for v in vars(module).values() if isinstance(v, dag_class)]

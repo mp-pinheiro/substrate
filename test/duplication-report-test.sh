@@ -63,25 +63,61 @@ SH
 chmod +x "$T/spy/jscpd"
 mapfile -t files < <(sed 's|^-|./-|' "$T/long-inventory")
 
-long_list_matches_arguments() {
-    local name="$1" out want
-    printf '%s\n' "$2" > .jscpd.json
+run_duplication() {
+    local expected="$1" match="${2:-}" out rc
     rm -f "$T/read-a-list"
     : > "$T/long-metrics"
     out=$(PATH="$T/spy:$PATH" SUBSTRATE_DIR="$KIT_ROOT/core" CONFIG="$T/long-config.json" LANGMAP="$T/long-langmap.json" \
-        INVENTORY="$T/long-inventory" METRICS="$T/long-metrics" bash "$KIT_ROOT/core/checks.d/20-duplication.sh" 2>&1) \
-        || fail "$name: a long file list failed the duplication check: $out"
+        INVENTORY="$T/long-inventory" METRICS="$T/long-metrics" bash "$KIT_ROOT/core/checks.d/20-duplication.sh" 2>&1)
+    rc=$?
+    [ "$rc" -eq "$expected" ] && [[ "$out" == *"$match"* ]] \
+        || fail "duplication check exited $rc, want $expected with '$match': $out"
+}
+
+long_list_matches_arguments() {
+    local name="$1" want
+    printf '%s\n' "$2" > .jscpd.json
+    run_duplication 0
     [ -e "$T/read-a-list" ] || fail "$name: the fixture's file list was short enough to pass as arguments"
     "$detector" --min-tokens 35 --reporters json --output "$T/direct" "${files[@]}" >/dev/null 2>&1 \
         || fail "$name: jscpd refused the fixture"
     want=$(jq '.statistics.total.percentage' "$T/direct/jscpd-report.json")
-    [ "$(jq 'select(.name == "dup_pct").value' "$T/long-metrics")" = "$want" ] \
+    [ "$(jq '.value' "$T/long-metrics")" = "$want" ] \
         || fail "$name: a long file list recorded $(cat "$T/long-metrics"), want $want as with arguments"
     awk -v pct="$want" 'BEGIN { exit !(pct > 0) }' || fail "$name: the long list fixture has no duplicates"
 }
+long_list_matches_arguments 'no settings' '{}'
 long_list_matches_arguments 'relative globs' '{"ignore":["**/build/**","skipped/**"],"minLines":4}'
 root=$(pwd -P)
 long_list_matches_arguments 'absolute pattern' "{\"absolute\":true,\"pattern\":\"$root/ddd*/**\",\"minLines\":4}"
 long_list_matches_arguments 'absolute ignore' "{\"absolute\":true,\"ignore\":[\"$root/skipped/**\"],\"minLines\":4}"
 
-printf 'duplication-report-test: empty scan records 0, report without a percentage is red, long lists match arguments\n'
+mkdir "$T/large"
+cd "$T/large" || fail "large file fixture"
+{
+    printf '/*'
+    head -c 1050000 /dev/zero | tr '\000' x
+    printf '*/\n%s\n' "$body"
+} > large1.js
+cp large1.js large2.js
+printf '%s\n' large1.js large2.js > "$T/long-inventory"
+run_duplication 0
+jq -e '.value > 0' "$T/long-metrics" >/dev/null || fail "jscpd skipped files larger than 1 MB"
+for name in .jscpd.json package.json; do
+    for setting in '"ignore":["**/large2.js"]' '"maxSize":"1mb"'; do
+        settings="{$setting}"
+        [ "$name" = .jscpd.json ] || settings="{\"jscpd\":$settings}"
+        printf '%s\n' "$settings" > "$name"
+        run_duplication 0
+        jq -e '.value == 0' "$T/long-metrics" >/dev/null || fail "$name with $setting was not used"
+    done
+    rm "$name"
+done
+if [ "$(id -u)" -eq 0 ]; then
+    mv large2.js large2.off
+else
+    chmod 000 large2.js
+fi
+run_duplication 3 'cannot read large2.js'
+
+printf 'duplication-report-test: empty and missing reports, large and unreadable files, and long file lists passed\n'

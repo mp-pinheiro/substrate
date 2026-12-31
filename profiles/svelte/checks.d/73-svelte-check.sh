@@ -22,12 +22,15 @@ grep -q ' COMPLETED ' <<< "$out" \
     || { printf '%s\n' "$out"; die_infra "svelte-check did not complete (rc=$rc) — cannot pass blind"; }
 
 FOUND=0
+parsed_error=0
+diagnostic='^[0-9]+ (ERROR|WARNING) "(([^"\\]|\\.)*)" ([0-9]+):[0-9]+ "(.*)"$'
 while IFS= read -r line; do
-    if [[ "$line" =~ ^[0-9]+\ (ERROR|WARNING)\ \"([^\"]+)\"\ ([0-9]+):[0-9]+\ \"(.*)\"$ ]]; then
+    if [[ "$line" =~ $diagnostic ]]; then
         sev="${BASH_REMATCH[1]}"
-        f="${BASH_REMATCH[2]}"
-        lno="${BASH_REMATCH[3]}"
-        msg="${BASH_REMATCH[4]}"
+        f="${BASH_REMATCH[2]//\\\"/\"}"
+        lno="${BASH_REMATCH[4]}"
+        msg="${BASH_REMATCH[5]}"
+        [ "$sev" != ERROR ] || parsed_error=1
         scan_target "$f" || continue
         if [ "$sev" = "ERROR" ]; then
             printf '%s:%s — %s — fix the component (svelte-check)\n' "$f" "$lno" "$msg"
@@ -35,7 +38,14 @@ while IFS= read -r line; do
         else
             warn "$f:$lno — $msg (svelte-check warning, non-blocking)"
         fi
+    elif [[ "$line" =~ ^[0-9]+\ ERROR\  ]]; then
+        printf '%s\n' "$line"
+        die_infra "svelte-check returned an unreadable error. Fix the reported problem or repair svelte-check."
     fi
 done <<< "$out"
 
+if [ "$rc" -ne 0 ] && [ "$parsed_error" -eq 0 ]; then
+    printf '%s\n' "$out"
+    die_infra "svelte-check failed without a readable error. Fix the reported problem or repair svelte-check."
+fi
 exit "$FOUND"

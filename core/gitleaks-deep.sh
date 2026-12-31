@@ -22,7 +22,10 @@ case "${1:-}" in
     *) printf 'usage: %s [--no-cache|--print-key]\n' "$0" >&2; exit 2 ;;
 esac
 
-key=$(gitleaks_deep_key) || die_infra "cannot compute deep-scan cache key"
+prepare_gitleaks_scan
+state=$(gitleaks_deep_key) || die_infra "cannot compute deep-scan cache key"
+key=$(printf '2:%s\n' "$state" | sha256sum | cut -d ' ' -f 1) \
+    || die_infra "Could not version the deep scan cache key. Repair the hashing tools."
 if [ "$print_key" -eq 1 ]; then
     printf '%s\n' "$key"
     exit 0

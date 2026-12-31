@@ -6,11 +6,28 @@ set -uo pipefail
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
 compile_db="$REPO_ROOT/compile_commands.json"
-if [ ! -f "$compile_db" ]; then
+if ! config_file_exists "$compile_db"; then
     warn "no compile_commands.json at repo root — clang-tidy inactive (export it via CMAKE_EXPORT_COMPILE_COMMANDS=ON or bear)"
     exit 0
 fi
-jq -e . "$compile_db" >/dev/null 2>&1 || die_infra "compile_commands.json is not valid JSON — regenerate it"
+
+norm_dir=$(mktemp -d) || die_infra "Could not create a directory for the compile database. Check the temporary directory."
+trap 'rm -rf "$norm_dir"' EXIT
+normalized="$norm_dir/compile_commands.json"
+jq -se --arg root "$REPO_ROOT" '
+    if length == 1 and (.[0] | type == "array") then
+        .[0] | map(
+            if (.file | type != "string" or length == 0) then error("missing file")
+            elif (.command | type == "string" and length > 0)
+                or (.arguments | type == "array" and length > 0 and all(.[]; type == "string"))
+            then .directory |= (if . == null or . == "" then $root
+                elif type != "string" then error("invalid directory")
+                elif startswith("/") then . else $root + "/" + . end)
+            else error("missing compile command") end
+        )
+    else error("expected an array of compile commands") end
+' "$compile_db" > "$normalized" \
+    || die_infra "compile_commands.json is not a readable compile database. Regenerate it for this checkout."
 
 files=()
 mapfile -t files < <(profile_files cpp cpp)
@@ -20,42 +37,22 @@ protect_dash_paths files
 
 require_bin clang-tidy "profile toolchain — see profiles/cpp/profile.json"
 
-# gate:allow-comment Only files the compile database can build are lintable;
-# entries resolve file against directory, both possibly relative to the repo
-# root — the db location clang-tidy -p is pointed at.
 declare -A in_db=()
-while IFS=$'\t' read -r dir file; do
-    [ -n "$file" ] || continue
-    case "$file" in
-        /*) p="$file" ;;
-        *)
-            case "$dir" in
-                /*) p="$dir/$file" ;;
-                *) p="$REPO_ROOT/$dir/$file" ;;
-            esac
-            ;;
-    esac
-    in_db["$(realpath -m "$p")"]=1
-done < <(jq -r '.[] | [(.directory // "."), .file] | @tsv' "$compile_db")
+jq -j '.[] | (if .file | startswith("/") then .file else .directory + "/" + .file end), "\u0000"' \
+    "$normalized" > "$norm_dir/paths" \
+    || die_infra "Could not read file paths in compile_commands.json. Regenerate the compile database."
+while IFS= read -r -d '' path; do
+    in_db["$(realpath -m "$path")"]=1
+done < "$norm_dir/paths"
 
 targets=()
 for f in "${files[@]}"; do
     [ -n "${in_db[$(realpath -m "$REPO_ROOT/$f")]:-}" ] && targets+=("$f")
 done
 if [ ${#targets[@]} -eq 0 ]; then
-    warn "no claimed C/C++ files appear in compile_commands.json — nothing to lint"
+    warn "compile_commands.json lists none of the claimed C or C++ files, so clang-tidy linted nothing. Regenerate it for this checkout."
     exit 0
 fi
-
-# gate:allow-comment clang-tidy does not resolve a relative "directory"
-# against the db location; feed it a normalized copy with directories
-# absolutized against the repo root so fixture and consumer dbs both work.
-norm_dir=$(mktemp -d)
-trap 'rm -rf "$norm_dir"' EXIT
-jq --arg root "$REPO_ROOT" \
-    'map(.directory = ((.directory // ".") | if startswith("/") then . else $root + "/" + . end))' \
-    "$compile_db" > "$norm_dir/compile_commands.json" \
-    || die_infra "failed to normalize compile_commands.json"
 
 out=$(run_batched targets clang-tidy -p "$norm_dir" --quiet --config='{}' \
     '--checks=-*,bugprone-*,performance-*' \

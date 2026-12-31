@@ -20,6 +20,7 @@ log_opts=$(pending_gitleaks_log_opts) \
     || die_infra "cannot construct the pending Git/JJ scan range"
 index=$(pending_git_index) \
     || die_infra "cannot stage the pending Git working state"
+prepare_gitleaks_scan
 rc=0
 if [ -n "$log_opts" ]; then
     gitleaks git --no-banner --redact --verbose --log-opts="$log_opts" >>"$report" 2>&1

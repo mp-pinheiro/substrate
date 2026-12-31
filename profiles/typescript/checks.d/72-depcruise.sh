@@ -5,7 +5,7 @@ set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
-if [ ! -f "$REPO_ROOT/.dependency-cruiser.cjs" ]; then
+if ! config_file_exists "$REPO_ROOT/.dependency-cruiser.cjs"; then
     warn "no .dependency-cruiser.cjs — dependency-cruiser inactive (substrate init installs a template)"
     exit 0
 fi
@@ -15,6 +15,8 @@ mapfile -t files < <(profile_files typescript typescript)
 
 [ ${#files[@]} -gt 0 ] || exit 0
 protect_dash_paths files
+[ -s "$REPO_ROOT/.dependency-cruiser.cjs" ] \
+    || die_infra ".dependency-cruiser.cjs is empty. Restore the dependency rules before running the gate."
 
 # global depcruise, pinned by the ci install line (bunx would re-resolve gate:allow-comment
 # the latest release on every run — version drift in the verdict path).
@@ -38,7 +40,7 @@ JS
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$preload\""
     scan=("@substrate-files:$work/files")
 fi
-out=$(depcruise --config "$REPO_ROOT/.dependency-cruiser.cjs" --output-type json "${scan[@]}" 2>"$work/errors")
+out=$(depcruise --no-cache --config "$REPO_ROOT/.dependency-cruiser.cjs" --output-type json "${scan[@]}" 2>"$work/errors")
 rc=$?
 err=$(cat "$work/errors")
 

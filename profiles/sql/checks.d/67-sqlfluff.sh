@@ -14,7 +14,7 @@ protect_dash_paths files
 require_bin sqlfluff "profile toolchain — see profiles/sql/profile.json"
 
 sf_config="$REPO_ROOT/.sqlfluff"
-if [ ! -f "$sf_config" ]; then
+if ! config_file_exists "$sf_config"; then
     sf_config="$SUBSTRATE_DIR/profiles/sql/templates/sqlfluff.cfg"
     warn "no repo .sqlfluff — linting under the kit template"
 fi
@@ -23,6 +23,12 @@ fi
 # unsupported — same stance as luacheck.
 out=$(run_batched files sqlfluff lint --nocolor --ignore-local-config --config "$sf_config" 2>&1)
 rc=$?
+if grep -qF 'Skipping to avoid parser lock' <<< "$out"; then
+    warn "SQLFluff did not lint the claimed files over its size limit. Raise large_file_skip_byte_limit in .sqlfluff to lint them."
+fi
+if grep -qF 'ignored by an ignore pattern' <<< "$out"; then
+    warn "SQLFluff did not lint the claimed files that .sqlfluffignore names."
+fi
 if [ "$rc" -eq 0 ]; then
     exit 0
 fi
