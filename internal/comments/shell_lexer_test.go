@@ -72,6 +72,7 @@ func TestHeredocsHideNoLaterComments(t *testing.T) {
 			{"substitution as the delimiter", "cat <<$(a b)\n" + body + "$(a b)\n" + note, []int{4}},
 			{"regular expression", "cat <<EOF;\nEOF\n[[ $x =~ ^(#|a)# ]] " + note, []int{3}},
 			{"extended pattern", "shopt -s extglob\ncat <<EOF>out\n" + body + "EOF\necho +(#|a)\n" + note, []int{6}},
+			{"function name with a plus", "log+() { :; }\ncat <<EOF>out\n" + body + "EOF\n" + note, []int{5}},
 			{"shift in an array subscript", "x=([1<<0]=a [1<<1]=b)\n" + note, []int{2}},
 			{"space in an array subscript", "cat <<EOF;\nEOF\nx=([a #b]=c)\n" + note, []int{4}},
 			{"brackets in an array", "cat <<EOF;\nEOF\nx=([a #b]* " + note + ")\n" + note, []int{3, 5}},

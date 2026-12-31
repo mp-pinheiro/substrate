@@ -76,8 +76,12 @@ func parsesInBash(ctx context.Context, name string, content []byte, entry config
 	if _, lexed := lexShellComments(name, string(content), entry); !lexed {
 		return false
 	}
-	res, err := xshell.RunStdin(ctx, "", content, "bash", "-p", "-n", "-O", "extglob")
-	return err == nil && res.Code == 0
+	for _, extglob := range []string{"-O", "+O"} {
+		if res, err := xshell.RunStdin(ctx, "", content, "bash", "-p", "-n", extglob, "extglob"); err == nil && res.Code == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (x *shellLexer) finished() bool {

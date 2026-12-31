@@ -224,7 +224,7 @@ The path hook rebuilds the file as it will look after the edit and refuses the c
 - CRLF line endings or `NotebookEdit`;
 - an omp block operation (`*`), a register paste, or a patch section that does not match the file;
 - an omp `sloppy` edit without a unique exact match, or an omp magic edit;
-- an unreadable committed configuration, or a before or after text that does not parse.
+- an unreadable committed configuration, or a before or after text that the scanner's parser rejects.
 
 Exact omp hashline ranges, gaps, moves, removals and same-section cuts and pastes are rebuilt, and so are an omp `sloppy` edit with a unique exact match and hashline text without the patch envelope. Path protection covers every edit form. In a file the comment policy scans, an edit that adds a recognized generated-file header asks for approval, because the header exempts the whole file, and a session that cannot ask is refused. In an uncertain edit to such a file, a marker token or text that looks like a generated-file header in the inserted text or in a magic instruction asks. When every step of such an edit places exactly, the hook checks the complete result instead and asks only about new markers or a new generated-file header, including one that a deletion forms. Without ast-grep, edits to AST-mode files pass with a warning that names the skipped file.
 
