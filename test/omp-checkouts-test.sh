@@ -91,6 +91,11 @@ for layout in git jj-noncolocated jj-colocated; do
         seed "$layout" 1.0.0 "$layout-neighbors" > "$T/seed.log" 2>&1 || fail "neighbors $layout fixture: $(cat "$T/seed.log")"
         probe "$layout" 1.0.0 neighbors || fail "1.x $layout credited work to the wrong session"
     fi
+    if [ "$layout" = git ]; then
+        seed git 1.0.0 git-subagents > "$T/seed.log" 2>&1 || fail "subagents fixture: $(cat "$T/seed.log")"
+        "$engine" workspace new topic --from main --json > "$T/seed.log" 2>&1 || fail "subagents workspace: $(cat "$T/seed.log")"
+        probe git 1.0.0 subagents || fail "omp left a subagent outside Substrate"
+    fi
     seed "$layout" 0.4.7 > "$T/seed.log" 2>&1 || fail "0.x $layout fixture: $(cat "$T/seed.log")"
     probe "$layout" 0.4.7 legacy || fail "0.x $layout changed checkout behavior"
     probe "$layout" 0.4.7 mixed "$T/$layout-1.0.0" || fail "mixed-kit $layout blocked outcome routing"

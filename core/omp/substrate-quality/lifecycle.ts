@@ -8,6 +8,7 @@ import {
 	engineObserve,
 	engineStatus,
 	handlerBudgetMs,
+	isSubagent,
 	kitV1,
 	ledgerSession,
 	settleWithin,
@@ -198,6 +199,7 @@ async function evaluateStop(
 
 function registerSessionLifecycle(pi: ExtensionAPI): void {
 	pi.on("session_stop", async (event, ctx) => {
+		if (isSubagent(ctx)) return;
 		const roots = checkoutRoots(ctx, checkoutRoot(ctx.cwd));
 		if (roots.length === 0) return;
 		const release = new AbortController();

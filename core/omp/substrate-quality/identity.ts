@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { checkoutRoot, restoreCheckouts } from "./checkouts";
 import { engineVersion, findGateRoot, refreshReport } from "./policy";
-import { ledgerSession, observeToolPhase, readRuntimeState, runtimeStatePath } from "./runtime";
+import { isSubagent, ledgerSession, observeToolPhase, readRuntimeState, runtimeStatePath } from "./runtime";
 
 const IDENTITY_PATH = fileURLToPath(import.meta.url);
 const MODULE_ROOT = dirname(IDENTITY_PATH);
@@ -80,13 +80,14 @@ function runtimeSummary(cwd: string): string {
 }
 
 function initializeRuntime(pi: ExtensionAPI): boolean {
-	const global = globalThis as typeof globalThis & { __substrateQualityLoaded?: boolean };
-	if (global.__substrateQualityLoaded) return false;
-	global.__substrateQualityLoaded = true;
+	const global = globalThis as typeof globalThis & { __substrateQualityLoaded?: unknown };
+	const copy = global.__substrateQualityLoaded;
+	if (typeof copy === "string" && copy !== EXTENSION_PATH && existsSync(copy)) return false;
+	global.__substrateQualityLoaded = EXTENSION_PATH;
 	pi.setLabel(`Substrate ${EXTENSION_HASH.slice(0, 8)}`);
 	pi.on("session_start", async (_event, ctx) => {
 		const root = checkoutRoot(ctx.cwd);
-		if (!root) return;
+		if (!root || isSubagent(ctx)) return;
 		restoreCheckouts(ctx, root);
 		// report.sh's write_report stages into a gitignored temp file (see
 		// core/report.sh ensure_report_ignored), so this can run unlocked.

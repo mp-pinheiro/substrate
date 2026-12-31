@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bootProbe } from "./pi-probe";
 
@@ -138,6 +138,65 @@ if (mode === "neighbors") {
 	expectPending("the visitor stop", "CLAUDE.md blocked.txt hand.txt second.txt shared.txt", await stop(visitor));
 	expectPending("the helper stop", "CLAUDE.md hand.txt shared.txt", await stop(helper));
 	assert(problems.length === 0, problems.join("\n"));
+	process.exit(0);
+}
+
+if (mode === "subagents") {
+	const unvisited = join(main, ".workspaces", "flags-only");
+	const starter = join(plain, "sessions", "2026-01-01T00-00-00-000Z_checkout-probe");
+	mkdirSync(join(starter, "Worker"), { recursive: true });
+	writeFileSync(`${starter}.jsonl`, `{"type":"title","title":""}\n${JSON.stringify({ type: "session", version: 3, id: "checkout/probe", cwd: main })}\n`);
+	writeFileSync(join(starter, "Worker.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "worker" })}\n`);
+	const bound = await Promise.all([bootProbe(extension), bootProbe(extension)]);
+	const [worker, nested] = ["Worker.jsonl", "Worker/Nested.jsonl"].map((file, index) => {
+		const who = bound[index].context(main, undefined, file, join(starter, file));
+		const refused = async (event: Record<string, unknown>) =>
+			(await bound[index].callAll("tool_call", event, who)).some((result) => result && typeof result === "object" && "block" in result);
+		const write = (path: string) => bound[index].runTool(bound[index].writeEvent(`${file}-${++call}`, path), who, () => appendFileSync(path, `${file}\n`));
+		return { probe: bound[index], who, refused, write };
+	});
+	for (const agent of [worker, nested]) {
+		assert(await agent.refused(agent.probe.writeEvent(`${++call}`, join(main, "protected.txt"))), "A subagent wrote a protected path");
+		assert(await agent.refused(bashEvent("git commit -am 'fix: skip the checkpoint'")), "A subagent committed directly");
+		assert(await agent.refused(agent.probe.writeEvent(`${++call}`, join(main, "CLAUDE.md"))), "A subagent changed an ask path without a question");
+	}
+	const waiting = { toolName: "wait", toolCallId: "wait", input: {}, content: [], isError: false };
+	await blocks(waiting);
+	await worker.write(join(main, "work.txt"));
+	await nested.write(join(topic, "second.txt"));
+	await probe.resultAll(waiting, ctx);
+	const prompted = JSON.stringify(await worker.probe.callAll("before_agent_start", { systemPrompt: [] }, worker.who));
+	assert(prompted.includes("This session is a subagent"), `A subagent did not learn that it shares ownership ${prompted}`);
+	assert((await worker.probe.callAll("session_stop", { stop_hook_active: false }, worker.who)).length === 0 && mainPosition() === before,
+		"A subagent's stop committed or blocked");
+	const saved = [await checkpoint("fix: commit the files of a subagent", main), await checkpoint("fix: commit the files of a nested subagent", topic)];
+	assert(checkpointText(saved[0]).includes(`Other checkouts still have pending agent-owned work: ${topic}`), "The main session did not learn which checkout its subagent used");
+	assert(saved.every((outcome) => !outcome.isError) && committed(main, "work.txt").includes("Worker.jsonl") && committed(topic, "second.txt").includes("Nested.jsonl"),
+		`The main session could not commit its subagents' files ${saved.map(checkpointText).join("\n")}`);
+	for (const event of [
+		{ toolName: "eval", input: { code: "write" } },
+		{ toolName: "ast_edit", input: { paths: [join(unvisited, "*.txt")] } },
+		{ toolName: "write", input: { path: "conflict://1" } },
+	]) {
+		const root = event.toolName === "ast_edit" ? unvisited : main;
+		const reply = JSON.stringify(await use({ ...event, toolCallId: `scan-${++call}`, content: [], isError: false },
+			() => appendFileSync(join(root, "protected.txt"), "changed\n")) ?? null);
+		assert(reply.includes("fix before proceeding") && reply.includes("protected.txt"), `${event.toolName} changed a protected file without a report ${reply}`);
+		writeFileSync(join(root, "protected.txt"), "seed\n");
+	}
+	const engine = process.env.SUBSTRATE_ENGINE_BIN;
+	const broken = join(plain, "broken-engine");
+	for (const [scan, expected] of [["exit 3", "scan failed with exit 3"], ["kill -9 $$", "scan failed with exit"], ["echo junk", "scan failed: unreadable"]]) {
+		writeFileSync(broken, `#!/usr/bin/env bash\n[ "$2" != changed-files-scan ] || { ${scan}; exit; }\nexec '${engine}' "$@"\n`, { mode: 0o755 });
+		process.env.SUBSTRATE_ENGINE_BIN = broken;
+		const reply = JSON.stringify(await fileWrite(main, "work.txt", "written without a scan") ?? null);
+		process.env.SUBSTRATE_ENGINE_BIN = engine;
+		assert(reply.includes("fix before proceeding") && reply.includes(expected), `A scan ending in ${scan} looked clean ${reply}`);
+	}
+	const gone = bashEvent(`git -C '${topic}' status --porcelain`);
+	assert((await blocks(gone)).length === 0, "A read-only command in a checkout was refused");
+	rmSync(topic, { recursive: true, force: true });
+	await probe.resultAll(gone, ctx);
 	process.exit(0);
 }
 

@@ -1,7 +1,7 @@
 // User-scoped OMP enforcement installed by `substrate bootstrap`. Repository
 // behavior comes from the target repo's vendored scripts and substrate.json.
 import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
 	bashCheckout,
@@ -13,8 +13,8 @@ import {
 	fileTargets,
 	markWritten,
 	observedFingerprint,
-	ompOperand,
 	rememberCheckout,
+	toolOperand,
 } from "./substrate-quality/checkouts";
 import type { ToolInput } from "./substrate-quality/checkouts";
 import { initializeRuntime, writeRuntimeState } from "./substrate-quality/identity";
@@ -46,6 +46,7 @@ import {
 	engineStatus,
 	handlerBudgetMs,
 	isReadOnlyTool,
+	isSubagent,
 	kitV1,
 	ledgerSession,
 	observeToolPhase,
@@ -208,8 +209,14 @@ async function trackingTargets(event: ToolInput, ctx: SessionContext): Promise<S
 		else pathsByRoot.set(root, { root, paths: [path], primary: true, modern });
 	}
 	if (pathsByRoot.size > 0) return [...pathsByRoot.values()];
-	const root = toolPath(event.input) ? null : checkoutRoot(ctx.cwd);
-	return root ? [{ root, primary: true }] : [];
+	const operand = toolPath(event.input);
+	if (operand && !/^conflict:\/\//i.test(operand)) return [];
+	for (const path of "paths" in event.input && Array.isArray(event.input.paths) ? event.input.paths : []) {
+		const root = checkoutRoot(dirname(resolve(ctx.cwd, `${String(path).split(/[*?[{]/, 1)[0]}x`)));
+		if (root && kitV1(root)) rememberCheckout(ctx, root);
+	}
+	const session = checkoutRoot(ctx.cwd);
+	return checkoutRoots(ctx, session).map((root) => ({ root, primary: root === session }));
 }
 
 export default function substrateQuality(pi: ExtensionAPI): void {
@@ -426,8 +433,11 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 			: "";
 		const others = selection?.otherPending ?? [];
 		const pending = others.length > 0 ? `\nOther checkouts still have pending agent-owned work: ${others.join(", ")}` : "";
+		const shared = isSubagent(ctx)
+			? "\nThis session is a subagent and shares one ownership record with the session that started it. Leave changes uncommitted unless the task asks for a commit, because a checkpoint commits every pending path that the whole session owns in that checkout, including files of other subagents."
+			: "";
 		const prompt = scoped ? event.systemPrompt.filter((part) => !part.startsWith(`${SUBSTRATE_POLICY}\n`)) : event.systemPrompt;
-		return { systemPrompt: [...prompt, `${SUBSTRATE_POLICY}\n${ownership}${routing}${pending}`] };
+		return { systemPrompt: [...prompt, `${SUBSTRATE_POLICY}\n${ownership}${routing}${pending}${shared}`] };
 	});
 	registerReadNote(pi);
 
@@ -439,7 +449,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 		if (event.toolName !== "write" && event.toolName !== "edit" && event.toolName !== "apply_patch") return;
 		const targets = (await fileTargets(event, ctx.cwd)).filter(({ modern }) => event.toolName !== "apply_patch" || modern);
 		if (targets.length === 0) return;
-		const primary = ompOperand(toolPath(event.input));
+		const primary = toolOperand(event.toolName, toolPath(event.input));
 		const operand = primary ? isAbsolute(primary) ? primary : resolve(ctx.cwd, primary) : undefined;
 		const hashlineDisplay = event.toolName === "write" && targets.some(({ modern }) => modern) &&
 			"content" in event.input && typeof event.input.content === "string" &&
@@ -546,6 +556,8 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 
 	const scans = new Map<string, ToolObservation[]>();
 	const scanKey = (session: string, tool: string) => `${session}\0${tool}`;
+	const observed = async (key: string, event: ToolInput, ctx: SessionContext): Promise<ToolObservation[]> =>
+		(scans.get(key) ?? await trackingTargets(event, ctx)).filter(({ root }) => existsSync(root));
 
 	pi.on("tool_call", async (event, ctx) => {
 		const targets: ToolObservation[] = await trackingTargets(event, ctx);
@@ -569,7 +581,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// non-read-only tool call; the engine owns snapshot/fingerprint/reconcile.
 	pi.on("tool_result", async (event, ctx) => {
 		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
-		const targets: ToolObservation[] = scans.get(key) ?? await trackingTargets(event, ctx);
+		const targets = await observed(key, event, ctx);
 		if (targets.length === 0) return;
 		await settleWithin(Promise.all(targets.map(async (target) => {
 			const paths = event.isError ? undefined : target.paths;
@@ -586,7 +598,7 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 	// mirrors: changed-files-scan.sh — only proven read-only tools/actions skip scanning, so unknown tools stay covered
 	pi.on("tool_result", async (event, ctx) => {
 		const key = scanKey(ctx.sessionManager.getSessionId(), event.toolCallId);
-		const targets = scans.get(key) ?? await trackingTargets(event, ctx);
+		const targets = await observed(key, event, ctx);
 		scans.delete(key);
 		const eligible = targets.filter((target: ToolObservation) => target.primary || target.changed);
 		if (eligible.length === 0) return;
@@ -605,10 +617,10 @@ export default function substrateQuality(pi: ExtensionAPI): void {
 				}),
 			});
 			if (deadline.aborted) return null;
-			const status = result.exitCode === 0 ? "pass" : "fail";
+			const decision = hookDecision(result, "the changed-files scan failed");
+			const status = decision.level === "block" ? "fail" : "pass";
 			writeRuntimeState(root, { lastScan: { status, at: new Date().toISOString() } });
-			const warning = status === "pass" ? hookDecision(result, "unreadable scan report") : null;
-			const output = status === "fail" ? result.stderr.trim() : warning?.level === "warn" ? warning.reason : "";
+			const output = decision.reason;
 			const report = output && eligible.length > 1 ? `Checkout ${root}\n${output}` : output;
 			return { blocking: status === "fail" ? report : "", warning: status === "pass" ? report : "" };
 		}));

@@ -33,6 +33,7 @@ const cases: [tool: string, input: object, reason: string][] = [
 	["edit", { input: script(`\u0085/../..${guarded}`) }, listed],
 	["edit", tagged(`${inside}#0000`, `MV\u00a0${guarded}`), listed],
 	["edit", tagged(`${inside}#0000`, `MV:${guarded}`), listed],
+	["edit", tagged(`${inside}#0000`, `MV [[${guarded}]]`), ""],
 	["edit", tagged(`${guarded}\u0085 #0000 `, put), listed],
 	["edit", tagged(`"${guarded}"#0000`, put), listed],
 	["edit", tagged(`Update File: ${guarded}#0000`, put), listed],

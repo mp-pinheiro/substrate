@@ -1,7 +1,7 @@
 type ProbeContext = {
 	cwd: string;
 	hasUI: boolean;
-	sessionManager: { getSessionId(): string };
+	sessionManager: { getSessionId(): string; getSessionFile(): string | undefined };
 	ui: {
 		notify(message: string, type: string): void;
 		confirm(title: string, message: string): Promise<boolean>;
@@ -53,11 +53,12 @@ export function createProbe() {
 		cwd: string,
 		approval: ProbeApproval = { hasUI: false, approve: false },
 		session = "probe-session",
+		transcript?: string,
 	): ProbeContext {
 		return {
 			cwd,
 			hasUI: approval.hasUI,
-			sessionManager: { getSessionId: () => session },
+			sessionManager: { getSessionId: () => session, getSessionFile: () => transcript },
 			ui: {
 				notify(message: string, type: string) {
 					notifications.push({ message, type });

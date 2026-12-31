@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findGateRoot, firstVcsInvocation, leadingCommand, physicalPath, toolPath } from "./policy";
 import type { VcsInvocation } from "./policy";
-import { engineStatus, gitDir, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, withRootLock } from "./runtime";
+import { engineStatus, gitDir, kitV1, ledgerSession, sessionLedgerPrefix, slopKitV1, taskSession, withRootLock } from "./runtime";
 import type { OwnershipStatus, SessionContext, SlopKitMemo } from "./runtime";
 
 type Ledger = {
@@ -85,11 +85,11 @@ function metadataDir(root: string, shared = kitV1(root)): string | null {
 	return canonical(jj);
 }
 
-function sessionState(ctx: SessionContext): SessionCheckouts {
-	const id = ctx.sessionManager.getSessionId();
+function sessionState(ctx: SessionContext, id = ctx.sessionManager.getSessionId()): SessionCheckouts {
 	let state = sessions.get(id);
 	if (!state) {
-		state = { ledgers: new Map() };
+		const starter = taskSession(ctx);
+		state = { ledgers: starter === id ? new Map() : sessionState(ctx, starter).ledgers };
 		sessions.set(id, state);
 	}
 	return state;
@@ -141,9 +141,7 @@ function restoreCheckouts(ctx: SessionContext, root: string): void {
 
 function checkoutRoots(ctx: SessionContext, base: string | null): string[] {
 	const roots = base ? [base] : [];
-	const known = sessions.get(ctx.sessionManager.getSessionId())?.ledgers;
-	if (!known) return roots;
-	for (const root of known.keys()) {
+	for (const root of sessionState(ctx).ledgers.keys()) {
 		if (root !== base && kitV1(root)) roots.push(root);
 	}
 	return roots;
@@ -203,12 +201,18 @@ function registeredOperand(path: string): boolean {
 		(!NON_DRIVE_SCHEME.test(path) && /[/\\]local:\/\/(?=[^/]|$)/i.test(path));
 }
 
+function toolOperand(toolName: string, path: string): string | null {
+	return ompOperand(toolName === "write" ? unwrapped(path) : path);
+}
+
+function unwrapped(path: string): string {
+	const header = HASHLINE_HEADER.exec(path.trimEnd());
+	return header?.[1] ?? header?.[2] ?? path;
+}
+
 function ompOperand(path: string, write = true): string | null {
 	if (write) {
-		for (let pair = 0; pair < 2; pair++) {
-			const header = HASHLINE_HEADER.exec(path.trimEnd());
-			path = header?.[1] ?? header?.[2] ?? path;
-		}
+		path = unwrapped(path);
 		const raw = path.trim();
 		if (URI_LIKE_WRITE.test(raw) && !win32.isAbsolute(raw) && !/^file:\/\//i.test(raw)) return null;
 	}
@@ -322,7 +326,7 @@ async function resolveFileTargets(event: ToolInput, cwd: string): Promise<FileTa
 	let session: Promise<string | null> | undefined;
 	const add = async (raw: string, extra: boolean) => {
 		if (!raw) return;
-		const normalized = writes ? ompOperand(raw) : raw;
+		const normalized = writes ? toolOperand(event.toolName, raw) : raw;
 		if (normalized) {
 			const path = writes && isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
 			const parent = dirname(path);
@@ -415,5 +419,6 @@ export {
 	rememberCheckout,
 	restoreCheckouts,
 	slopCheckoutRoot,
+	toolOperand,
 };
 export type { CheckoutSelection, ToolInput };

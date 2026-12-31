@@ -5,7 +5,7 @@
 // internal/lifecycle and is deleted — one home for policy (issue #12 rc #3).
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { engineVersion, runCommand, toolPath } from "./policy";
 
 const TRACKING_READ_ONLY_TOOLS: Record<string, true> = {
@@ -32,7 +32,7 @@ const TRACKING_LSP_READ_ONLY_ACTIONS: Record<string, true> = {
 function isReadOnlyTool(toolName: string, input: object): boolean {
 	if (TRACKING_READ_ONLY_TOOLS[toolName]) return true;
 	const path = toolPath(input);
-	if (/^[a-z][a-z0-9+.-]+:\/\//i.test(path) && !/^file:\/\//i.test(path)) return true;
+	if (/^[a-z][a-z0-9+.-]+:\/\//i.test(path) && !/^(?:file|conflict):\/\//i.test(path)) return true;
 	if (toolName !== "lsp" || !("action" in input)) return false;
 	return Boolean(TRACKING_LSP_READ_ONLY_ACTIONS[String(input.action ?? "")]);
 }
@@ -55,10 +55,35 @@ function readRuntimeState(root: string): Record<string, unknown> {
 	}
 }
 
-type SessionContext = { cwd: string; sessionManager: { getSessionId(): string } };
+type SessionManager = { getSessionId(): string; getSessionFile?(): string | undefined };
+type SessionContext = { cwd: string; sessionManager: SessionManager };
+
+const transcriptSessions = new Map<string, string>();
+
+function transcriptSession(path: string): string {
+	let session = transcriptSessions.get(path);
+	if (session === undefined) {
+		session = /_([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/.exec(path)?.[1] ??
+			/^\{"type":"session"[^\n]*?"id":"([^"]+)"/m.exec(readFileSync(path, "utf8"))?.[1] ?? "";
+		transcriptSessions.set(path, session);
+	}
+	return session;
+}
+
+function taskSession({ sessionManager }: Pick<SessionContext, "sessionManager">): string {
+	let starter: string | undefined;
+	for (let folder = dirname(sessionManager.getSessionFile?.() ?? "/"); existsSync(`${folder}.jsonl`); folder = dirname(folder)) {
+		starter = `${folder}.jsonl`;
+	}
+	return (starter && transcriptSession(starter)) || sessionManager.getSessionId();
+}
+
+function isSubagent(ctx: Pick<SessionContext, "sessionManager">): boolean {
+	return taskSession(ctx) !== ctx.sessionManager.getSessionId();
+}
 
 function sessionLedgerPrefix(ctx: Pick<SessionContext, "sessionManager">): string {
-	const session = ctx.sessionManager.getSessionId().replace(/[^A-Za-z0-9._-]/g, "-");
+	const session = taskSession(ctx).replace(/[^A-Za-z0-9._-]/g, "-");
 	return `substrate-omp-${session}-`;
 }
 
@@ -308,6 +333,7 @@ export {
 	gitDir,
 	handlerBudgetMs,
 	isReadOnlyTool,
+	isSubagent,
 	kitV1,
 	ledgerSession,
 	observeToolPhase,
@@ -317,6 +343,7 @@ export {
 	settleWithin,
 	slopKitV1,
 	stopInFlight,
+	taskSession,
 	trackStop,
 	withRootLock,
 };
