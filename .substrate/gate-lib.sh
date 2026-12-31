@@ -274,6 +274,41 @@ protect_dash_paths() {
     [ "${#_dash_paths[@]}" -eq 0 ] || _dash_paths=("${_dash_paths[@]/#-/./-}")
 }
 
+PATH_ARGUMENT_BYTES=524288
+
+paths_fit_arguments() {
+    local -n _fit_paths=$1
+    local joined
+    printf -v joined '%s\n' "${_fit_paths[@]}"
+    [ "${#joined}" -le "$PATH_ARGUMENT_BYTES" ]
+}
+
+run_batched() {
+    local -n _batch_paths=$1
+    shift
+    local start=0 end bytes rc worst=0
+    while ((start < ${#_batch_paths[@]})); do
+        bytes=0
+        for ((end = start; end < ${#_batch_paths[@]}; end++)); do
+            ((bytes += ${#_batch_paths[end]} + 1))
+            ((end == start || bytes <= PATH_ARGUMENT_BYTES)) || break
+        done
+        rc=0
+        "$@" "${_batch_paths[@]:start:end - start}" || rc=$?
+        ((rc <= worst)) || worst=$rc
+        start=$end
+    done
+    return "$worst"
+}
+
+write_path_list() {
+    local -n _list_paths=$1
+    printf '%s\n' "${_list_paths[@]}" > "$2" \
+        || die_infra "could not write the file list for $3 — the gate cannot pass blind"
+    jq -Rr . "$2" | cmp -s - "$2" \
+        || die_infra "a source file name is not UTF-8, and $3 cannot read one from a list this long — the gate cannot pass blind"
+}
+
 bunx_locked() {
     if have flock; then
         flock "${TMPDIR:-/tmp}/substrate-bunx-$(id -u).lock" bunx "$@"
@@ -304,12 +339,25 @@ sg_json() {
         || die_infra "ast-grep did not return a JSON array: the gate cannot pass blind"
 }
 
+sg_json_append() {
+    sg_json "$@"
+    SG_BATCHES+=$SG_JSON
+}
+
+sg_json_batched() {
+    SG_BATCHES=""
+    run_batched "$1" sg_json_append "${@:2}"
+    SG_JSON=$(jq -sc 'add // []' <<< "$SG_BATCHES") \
+        || die_infra "could not join the ast-grep results: the gate cannot pass blind"
+}
+
 sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     resolve_sg
+    # shellcheck disable=SC2034 # sg_json_batched reads the array by name
     local sg_paths=("$@")
     protect_dash_paths sg_paths
-    sg_json run --lang "$lang" --pattern "$pattern" --json=compact "${sg_paths[@]}"
+    sg_json_batched sg_paths run --lang "$lang" --pattern "$pattern" --json=compact
     jq -e 'length > 0' <<< "$SG_JSON" >/dev/null || return 1
     jq -c '.[]' <<< "$SG_JSON"
 }

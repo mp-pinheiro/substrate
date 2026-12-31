@@ -13,14 +13,14 @@ protect_dash_paths files
 
 resolve_sg
 
-sg_json run --pattern 'cursor.execute($SQL)' --lang python --json=compact "${files[@]}"
+sg_json_batched files run --pattern 'cursor.execute($SQL)' --lang python --json=compact
 sql1=$SG_JSON
-sg_json run --pattern 'cursor.execute($SQL, $$$REST)' --lang python --json=compact "${files[@]}"
+sg_json_batched files run --pattern 'cursor.execute($SQL, $$$REST)' --lang python --json=compact
 sql2=$SG_JSON
-sg_json run --pattern 'try:
+sg_json_batched files run --pattern 'try:
     $$$BODY
 except Exception:
-    pass' --lang python --json=compact "${files[@]}"
+    pass' --lang python --json=compact
 swallow=$SG_JSON
 
 report=""

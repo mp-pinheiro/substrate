@@ -16,7 +16,26 @@ protect_dash_paths files
 
 require_bin vulture "pipx install vulture"
 
-out=$(vulture --min-confidence 80 "${files[@]}" 2>&1)
+scan=("${files[@]}")
+if ! paths_fit_arguments files; then
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    write_path_list files "$work/files" vulture
+    settings='{}'
+    if grep -qs vulture pyproject.toml; then
+        settings=$(python3 -c '
+import json, tomllib
+with open("pyproject.toml", "rb") as source:
+    print(json.dumps(tomllib.load(source).get("tool", {}).get("vulture", {})))
+') || die_infra "could not read [tool.vulture] from pyproject.toml (a file list this long needs Python 3.11 or later) — the gate cannot pass blind"
+    fi
+    jq -Rrn --argjson settings "$settings" '
+        "[tool.vulture]", ($settings + {paths: [inputs]} | to_entries[] | "\(.key | tojson) = \(.value | tojson)")
+    ' "$work/files" > "$work/vulture.toml" || die_infra "could not write the vulture file list"
+    scan=(--config "$work/vulture.toml")
+fi
+
+out=$(vulture --min-confidence 80 "${scan[@]}" 2>&1)
 rc=$?
 case "$rc" in
     0)

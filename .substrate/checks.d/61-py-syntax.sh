@@ -15,7 +15,7 @@ require_bin python3 "profile toolchain — see profiles/python/profile.json"
 
 cache=$(mktemp -d)
 export PYTHONPYCACHEPREFIX="$cache"
-out=$(python3 -m py_compile "${files[@]}" 2>&1)
+out=$(run_batched files python3 -m py_compile 2>&1)
 rc=$?
 rm -rf "$cache"
 case "$rc" in
