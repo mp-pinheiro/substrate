@@ -362,6 +362,7 @@ func (j *judge) program(c *shCommand, argv []shArg, env *shEnv, upstream *findin
 	case shDestinations()[name]:
 		j.destination(args, flat, env)
 	default:
+		j.guardRemoval(name, args, env)
 		j.operands(args, env, !shFileOperands()[name])
 	}
 	return nil

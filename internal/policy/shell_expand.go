@@ -233,7 +233,7 @@ func (j *judge) classifyValue(value string, glob bool, env *shEnv) *finding {
 		return j.classifyAbs(abs, strings.HasSuffix(value, "/"))
 	}
 	pattern := strings.ReplaceAll(abs, "**", "*")
-	if !j.dirReaches(filepath.Dir(pattern[:strings.IndexAny(pattern, "*?[")] + "x")) {
+	if dir := filepath.Dir(pattern[:strings.IndexAny(pattern, "*?[")] + "x"); !j.dirReaches(dir) && !guardDirectory(dir) {
 		return nil
 	}
 	matches, err := filepath.Glob(pattern)
@@ -255,7 +255,14 @@ func (j *judge) classifyValue(value string, glob bool, env *shEnv) *finding {
 }
 
 func (j *judge) classifyAbs(abs string, dirHint bool) *finding {
+	var guard *finding
 	for _, candidate := range [2]string{abs, j.realPath(abs)} {
+		if guard == nil {
+			guard = guardFinding(candidate)
+		}
+		if guard != nil && guard.level == LevelBlock {
+			return guard
+		}
 		root, own := j.governedRoot(candidate)
 		if root == "" || root == candidate {
 			continue
@@ -279,7 +286,7 @@ func (j *judge) classifyAbs(abs string, dirHint bool) *finding {
 			return f
 		}
 	}
-	return nil
+	return guard
 }
 
 func (j *judge) realPath(abs string) string {
@@ -384,7 +391,7 @@ func builtInAsk(rel, base string) *finding {
 	if rel == policyFileName {
 		return &finding{level: LevelAsk, path: rel, label: "policy"}
 	}
-	return nil
+	return guardFinding(rel)
 }
 
 func (j *judge) classifyText(value string) *finding {

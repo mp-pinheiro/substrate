@@ -58,6 +58,7 @@ func (j *judge) codeWrites(code string, env *shEnv) {
 			j.add(target.finding)
 		}
 	}
+	j.add(guardCode(code))
 }
 
 func (j *judge) shell(c *shCommand, args []shArg, flat []string, env *shEnv, upstreamText string) {

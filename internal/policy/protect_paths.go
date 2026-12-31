@@ -88,6 +88,17 @@ func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Deci
 	if d, hit := hardRule(real); hit {
 		return d
 	}
+	guard := allow()
+	if major >= 1 {
+		for _, candidate := range [2]string{rel, real} {
+			if guard.Level == LevelAllow {
+				guard = guardWriteDecision(repoRoot, candidate)
+			}
+		}
+		if guard.Level == LevelBlock {
+			return guard
+		}
+	}
 	if cfg.Present {
 		for _, g := range cfg.ProtectedPaths {
 			if g == "" {
@@ -124,7 +135,7 @@ func protectPaths(in Input, cfg *config.Config, repoRoot string, major int) Deci
 			return d
 		}
 	}
-	return allow()
+	return guard
 }
 
 func CheckpointDecision(name string, cfg *config.Config, major int) Decision {

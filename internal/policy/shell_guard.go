@@ -70,6 +70,8 @@ func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decisio
 			return directCommitDecision()
 		case f.label == "baseline merge driver":
 			return block("BLOCKED: run the baseline merge driver through Git, or use substrate baseline resolve\n")
+		case f.level == LevelBlock && f.label == guardInstalled:
+			return block("BLOCKED: Bash command can change %s, which is part of Substrate's installed guard, and only its installer changes it; the user can run substrate bootstrap\n", f.path)
 		case f.level == LevelBlock && f.redirect:
 			return block("BLOCKED: shell redirection targets governed path %s (%s)\n", f.path, f.label)
 		case f.level == LevelBlock:
@@ -91,6 +93,8 @@ func wholeCommandDecision(in Input, cfg *config.Config, analysis *judge) Decisio
 		return askInstructionFile(asked.path)
 	case asked.label == "policy":
 		return askPolicyFile()
+	case asked.label == guardSettings:
+		return ask("Bash command can change %s, which can switch off the hooks that run Substrate. Approve only after reviewing the command.", asked.path)
 	case asked.label == "verifier configuration":
 		return ask("Bash command can change %s (verifier configuration declared by a Substrate profile). Approve only after reviewing the command; the checkpoint leaves the result for you to commit.", asked.path)
 	}
