@@ -271,7 +271,9 @@ require_bin_ci() {
 
 protect_dash_paths() {
     local -n _dash_paths=$1
-    [ "${#_dash_paths[@]}" -eq 0 ] || _dash_paths=("${_dash_paths[@]/#-/./-}")
+    [ "${#_dash_paths[@]}" -gt 0 ] || return 0
+    _dash_paths=("${_dash_paths[@]/#-/./-}")
+    _dash_paths=("${_dash_paths[@]/#@/./@}")
 }
 
 PATH_ARGUMENT_BYTES=524288
@@ -349,6 +351,10 @@ sg_json_batched() {
     run_batched "$1" sg_json_append "${@:2}"
     SG_JSON=$(jq -sc 'add // []' <<< "$SG_BATCHES") \
         || die_infra "could not join the ast-grep results: the gate cannot pass blind"
+}
+
+sg_pattern_batched() {
+    sg_json_batched "$1" run --config /dev/null --lang "$2" --pattern "$3" --json=compact
 }
 
 sg_scan() {

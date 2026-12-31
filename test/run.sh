@@ -15,7 +15,7 @@ unset SUBSTRATE_SUITE_RESULTS
 # Explicit, never a glob: test/ also holds capture-*.sh, which REWRITE frozen vectors.
 SUITES=(
     ab-hooks-test ab-stop-test ast-grep-checks-test baseline-floor-test baseline-merge-test baseline-test battery-path-test bootstrap-test bunx-lock-test
-    changed-scan-test
+    changed-scan-test check-isolation-test
     checkout-receipts-test checkpoint-test claims-table-test claude-checkouts-test comment-colon-test commit-forms-test contract-drift-test doctor-attestation-test
     comment-debt-test completion-test
     duplication-report-test engine-rollback-test forge-run-state-test gate-empty-checks-test gitleaks-deep-test gitleaks-scope-test
