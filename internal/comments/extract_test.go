@@ -2,9 +2,11 @@ package comments
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -99,6 +101,150 @@ func TestExtractASTHeadersAndInvalidUTF8(t *testing.T) {
 				t.Fatalf("findings from on-disk source = %+v, want %s:2 with original text", findings, path)
 			}
 		})
+	}
+}
+
+func TestExtractKeepsCommentsBesideIgnoreComments(t *testing.T) {
+	for _, tc := range []struct{ profile, name, marker, code, text string }{
+		{"python", "sample.py", fixtureHash, "value = 1", `text = "%s"`},
+		{"shell", "sample.sh", fixtureHash, "value=1", `text="%s"`},
+		{"typescript", "sample.ts", fixtureSlash + fixtureSlash, "const value = 1;", `const text = "%s";`},
+		{"lua", "sample.lua", "-" + "-", "local value = 1", `local text = "%s"`},
+		{"go", "sample.go", fixtureSlash + fixtureSlash, "var value = 1", `var text = "%s"`},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			scanner, lm, root := profileScanner(t, tc.profile)
+			scanner.cfg.Comment.Policy = config.PolicyDirectives
+			ignore := tc.marker + " " + ignoreDirective
+			note := tc.marker + " The registry owns the \xe9 value."
+			text := fmt.Sprintf(tc.text, `\`+ignoreDirective+` \x0`+ignoreDirective)
+			for source, want := range map[string][]string{
+				text + "\n":               nil,
+				text + "\n" + note + "\n": {"2 " + note},
+				ignore + "\n\n" + note + "\n" + tc.code + "\n":                     {"1 " + ignore, "3 " + note},
+				tc.code + "\n" + ignore + "\n" + tc.code + " " + note + "\n":       {"2 " + ignore, "3 " + note},
+				tc.code + " " + ignore + ": c\n" + tc.code + "\n" + note + "\n":    {"1 " + ignore + ": c", "3 " + note},
+				ignore + "\n\n" + tc.code + " " + ignore + " and " + ignore + "\n": {"1 " + ignore, "3 " + ignore + " and " + ignore},
+			} {
+				path := filepath.Join(root, tc.name)
+				if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				onDisk, err := scanner.ScanFiles(context.Background(), lm, []string{path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				scanned := scanCommentFixture(t, scanner, lm, tc.name, source)
+				if scanned.Malformed {
+					t.Errorf("%q was marked malformed", source)
+				}
+				for label, findings := range map[string][]Finding{"content": scanned.Findings, "file": onDisk} {
+					var got []string
+					for _, f := range findings {
+						at := strings.Index(f.Text, tc.marker)
+						if f.Rule == config.RuleAuthored && at >= 0 {
+							got = append(got, strconv.Itoa(f.Line)+" "+f.Text[at:])
+						}
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("%s %q: comments %q, want %q", label, source, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestExtractKeepsHeredocsNamedLikeTheIgnoreDirective(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "shell")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	note := fixtureHash + " The registry owns the value.\n"
+	for _, delimiter := range []string{ignoreDirective, "'" + ignoreDirective + "'", `"` + ignoreDirective + `"`, `\` + ignoreDirective, `ast-grep-\ignore`, `ast-grep-ignor\e`} {
+		source := fixtureHash + " " + ignoreDirective + "\n\ncat <<" + delimiter + "\n" + note + ignoreDirective + "\n" + note + "value=1\n"
+		got := scanCommentFixture(t, scanner, lm, "sample.sh", source)
+		if got.Malformed {
+			t.Errorf("a heredoc delimited by %s was marked malformed", delimiter)
+		}
+		assertAuthoredLines(t, got, 1, 6)
+	}
+	collision := "cat <<ast-grep-ignorx\n" + ignoreDirective + "\nit's\nast-grep-ignorx\n" + note + "value=1 " + fixtureHash + " " + ignoreDirective + "\n"
+	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "sample.sh", collision), 5, 6)
+}
+
+func TestExtractFindsCommentsBesideEveryIgnoreCommentKind(t *testing.T) {
+	scanner, _, root := profileScanner(t, "typescript")
+	block := fixtureSlash + "* " + ignoreDirective + " *" + fixtureSlash + "\n"
+	line := fixtureSlash + fixtureSlash + " The registry owns the value.\n"
+	for _, tc := range []struct{ lang, ext, source string }{
+		{"javascript", ".js", "<!-" + "- " + ignoreDirective + "\n" + line + "value();\n"},
+		{"typescript", ".ts", "<!-" + "- " + ignoreDirective + "\n" + line + "value();\n"},
+		{"tsx", ".tsx", "<!-" + "- " + ignoreDirective + "\n" + line + "value();\n"},
+		{"css", ".css", fixtureSlash + fixtureSlash + " " + ignoreDirective + "\n" + fixtureSlash + "* The registry owns the value. *" + fixtureSlash + "\na { top: 0 }\n"},
+		{"dart", ".dart", block + line + "var value = 1;\n"},
+		{"scala", ".scala", block + line + "val value = 1\n"},
+		{"swift", ".swift", block + line + "let value = 1\n"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			path := filepath.Join(root, "sample"+tc.ext)
+			if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			set, err := scanner.extractAST(context.Background(), []scanJob{{path: path, entry: config.LangEntry{Mode: "ast", ASTLang: tc.lang}}}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, match := range set[path] {
+				if match.Range.Start.Line == 1 && strings.Contains(match.Text, "The registry owns the value.") {
+					return
+				}
+			}
+			t.Errorf("the comment after %q was not found: %+v", tc.source, set[path])
+		})
+	}
+}
+
+func TestExtractIgnoresTheRepositoryASTConfig(t *testing.T) {
+	scanner, lm, root := profileScanner(t, "typescript")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	if err := os.WriteFile(filepath.Join(root, "sgconfig.yml"), []byte("languageGlobs:\n  tsx: ['*.ts']\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	note := fixtureSlash + "/ The registry owns the value.\n"
+	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "sample.ts", "const value = 1;\n"+note), 2)
+	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "sample.ts", fixtureSlash+"/ "+ignoreDirective+"\n\n"+note), 1, 3)
+}
+
+func TestExtractRefusesAFailedDetector(t *testing.T) {
+	scanner, lm, root := profileScanner(t, "shell")
+	detector := strings.Join(scanner.sgArgs, " ")
+	scanner.sgArgs = []string{filepath.Join(root, "detector")}
+	source := []byte("value='" + ignoreDirective + "'\n")
+	for _, tc := range []struct {
+		command, output string
+		code            int
+		refused         bool
+	}{
+		{"run", "[]", 1, false},
+		{"run", "[]", 2, true},
+		{"run", "", 1, true},
+		{"scan", "[]", 0, false},
+		{"scan", "[]", 1, true},
+	} {
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %s ]; then printf '%s'; exit %d; fi\nexec %s \"$@\"\n", tc.command, tc.output, tc.code, detector)
+		if err := os.WriteFile(scanner.sgArgs[0], []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scanner.Scan(context.Background(), lm, "sample.sh", source); (err != nil) != tc.refused {
+			t.Errorf("%s printing %q with exit code %d: err = %v, want refused = %t", tc.command, tc.output, tc.code, err, tc.refused)
+		}
 	}
 }
 

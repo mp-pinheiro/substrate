@@ -55,9 +55,10 @@ func TestScanReportsMalformedAST(t *testing.T) {
 	}
 }
 
-func TestIgnoreCommentDoesNotHideLaterSyntaxErrors(t *testing.T) {
+func TestIgnoreCommentsHideNoSyntaxErrors(t *testing.T) {
 	for _, tc := range []struct{ profile, name, source string }{
 		{"python", "sample.py", "a = 1  # " + ignoreDirective + "\nb = [1,\n"},
+		{"python", "sample.py", "a = 1\n# " + ignoreDirective + "\nb = [1,\n"},
 		{"shell", "sample.sh", "a=1 # " + ignoreDirective + "\nb() { )\n"},
 		{"typescript", "sample.ts", "const a = 1; // " + ignoreDirective + "\nconst = {;\n"},
 	} {
@@ -90,7 +91,7 @@ func TestSyntaxRuleReportsAFileOnce(t *testing.T) {
 			if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}" + syntaxRule(scanGroup{lang: lang})
+			rule := "id: c\nlanguage: " + lang + "\nrule: {kind: comment}" + syntaxRule(lang)
 			res, err := xshell.Run(context.Background(), scanner.sgArgs[0], append(scanner.sgArgs[1:], "scan", "--inline-rules", rule, "--json=compact", path)...)
 			if err := xshell.Check(res, err); err != nil {
 				t.Fatal(err)

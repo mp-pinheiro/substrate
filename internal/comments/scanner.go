@@ -37,20 +37,8 @@ func NewScanner(cfg *config.Config) *Scanner {
 }
 
 type scanJob struct {
-	path    string
-	entry   config.LangEntry
-	ignores bool
-}
-
-type scanGroup struct {
-	lang    string
-	ignores bool
-}
-
-const ignoreDirective = "ast-grep-ignore"
-
-func sourceJob(path string, entry config.LangEntry, content []byte) scanJob {
-	return scanJob{path: path, entry: entry, ignores: bytes.Contains(content, []byte(ignoreDirective))}
+	path  string
+	entry config.LangEntry
 }
 
 type scanState struct {
@@ -182,14 +170,14 @@ func (s *Scanner) ScanPair(ctx context.Context, lm *config.LangMap, name string,
 
 func (s *Scanner) scanASTPair(ctx context.Context, name string, contents [2][]byte, entries [2]config.LangEntry) (FileScan, FileScan, error) {
 	var jobs [2]scanJob
-	defer s.startWarm(map[scanGroup][]string{{lang: entries[0].ASTLang}: nil})()
+	defer s.startWarm(map[string][]string{entries[0].ASTLang: nil})()
 	for i, content := range contents {
 		path, err := stageSourceAST(name, content)
 		if err != nil {
 			return FileScan{}, FileScan{}, err
 		}
 		defer func() { _ = os.Remove(path) }()
-		jobs[i] = sourceJob(path, entries[i], content)
+		jobs[i] = scanJob{path: path, entry: entries[i]}
 	}
 	astSet, err := s.extractAST(ctx, jobs[:], true)
 	if err != nil {
@@ -241,7 +229,7 @@ func (s *Scanner) extractSourceAST(ctx context.Context, name string, content []b
 		return nil, err
 	}
 	defer func() { _ = os.Remove(path) }()
-	astSet, err := s.extractAST(ctx, []scanJob{sourceJob(path, entry, content)}, checkSyntax)
+	astSet, err := s.extractAST(ctx, []scanJob{{path: path, entry: entry}}, checkSyntax)
 	if err != nil {
 		return nil, err
 	}

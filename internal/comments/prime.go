@@ -39,7 +39,7 @@ func (s *Scanner) Prime(ctx context.Context, lm *config.LangMap, sources []Sourc
 		if err != nil {
 			return
 		}
-		jobs = append(jobs, sourceJob(path, entry, source.Content))
+		jobs = append(jobs, scanJob{path: path, entry: entry})
 		keys = append(keys, primedKey{lang: entry.ASTLang, sum: sha256.Sum256(source.Content)})
 	}
 	if len(jobs) < 2 {

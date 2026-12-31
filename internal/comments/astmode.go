@@ -6,12 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mp-pinheiro/substrate/internal/xshell"
 )
@@ -72,31 +68,8 @@ func astSourceTokens(lines []string, lang string, matches []sgMatch) []sourceTok
 	return orderSourceTokens(lines, tokens)
 }
 
-func canonicalExt(lang string) string {
-	switch lang {
-	case "bash":
-		return ".sh"
-	case "typescript":
-		return ".ts"
-	case "javascript":
-		return ".js"
-	case "go":
-		return ".go"
-	case "lua":
-		return ".lua"
-	case "python":
-		return ".py"
-	case "cpp":
-		return ".cpp"
-	case "yaml":
-		return ".yml"
-	default:
-		return ".txt"
-	}
-}
-
 func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bool) (map[string][]sgMatch, error) {
-	groups := map[scanGroup][]string{}
+	byLang := map[string][]string{}
 	for _, j := range jobs {
 		if j.entry.Mode != "ast" {
 			continue
@@ -104,10 +77,9 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 		if j.entry.ASTLang == "" {
 			return nil, infraErrf("langmap: ast mode without ast_lang for %s", j.path)
 		}
-		group := scanGroup{lang: j.entry.ASTLang, ignores: checkSyntax && j.ignores}
-		groups[group] = append(groups[group], j.path)
+		byLang[j.entry.ASTLang] = append(byLang[j.entry.ASTLang], j.path)
 	}
-	if len(groups) == 0 {
+	if len(byLang) == 0 {
 		return nil, nil
 	}
 	if len(s.sgArgs) == 0 {
@@ -117,17 +89,17 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 	tmpdir := &stageDir{}
 	defer tmpdir.remove()
 
-	defer s.startWarm(groups)()
+	defer s.startWarm(byLang)()
 	set := map[string][]sgMatch{}
-	for group, files := range groups {
-		scanList, tmpmap, stageErr := stageASTFiles(tmpdir, group.lang, files, s.Scoped)
+	for lang, files := range byLang {
+		scanList, tmpmap, stageErr := s.stageASTFiles(ctx, tmpdir, lang, files)
 		if stageErr != nil {
 			return nil, stageErr
 		}
 		if len(scanList) == 0 {
 			continue
 		}
-		matches, runErr := s.runASTGrep(ctx, group, scanList, checkSyntax)
+		matches, runErr := s.runASTGrep(ctx, lang, scanList, checkSyntax)
 		if runErr != nil {
 			return nil, runErr
 		}
@@ -204,195 +176,7 @@ func validateASTSource(name, source string, matches []sgMatch) error {
 	return nil
 }
 
-type stagedASTFile struct {
-	path, original string
-}
-
-type stageDir struct {
-	path string
-}
-
-func (d *stageDir) join(name string) (string, error) {
-	if d.path == "" {
-		path, err := os.MkdirTemp("", "substrate-comments-")
-		if err != nil {
-			return "", fmt.Errorf("comments: create ast-grep tmp dir: %w", err)
-		}
-		d.path = path
-	}
-	return filepath.Join(d.path, name), nil
-}
-
-func (d *stageDir) remove() {
-	if d.path != "" {
-		_ = os.RemoveAll(d.path)
-	}
-}
-
-func stageASTFiles(tmpdir *stageDir, lang string, files []string, scoped bool) ([]string, map[string]stagedASTFile, error) {
-	if scoped {
-		return stageScopedASTFiles(tmpdir, lang, files)
-	}
-	scanList := make([]string, 0, len(files))
-	tmpmap := map[string]stagedASTFile{}
-	cext := canonicalExt(lang)
-	for _, f := range files {
-		if strings.Contains(filepath.Base(f), ".") {
-			scanList = append(scanList, f)
-			continue
-		}
-		t, err := tmpdir.join(strings.ReplaceAll(f, "/", "_") + cext)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := copyFile(f, t); err != nil {
-			return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", f, err)
-		}
-		tmpmap[t] = stagedASTFile{path: f}
-		scanList = append(scanList, t)
-	}
-	return scanList, tmpmap, nil
-}
-
-func stageScopedASTFiles(tmpdir *stageDir, lang string, files []string) ([]string, map[string]stagedASTFile, error) {
-	exts := astExtensions(lang)
-	if exts == "" {
-		return nil, nil, infraErrf("comment gate: no ast-grep extension for language %q", lang)
-	}
-	canonical, _, _ := strings.Cut(exts, " ")
-	scanList := make([]string, 0, len(files))
-	staged := map[string]stagedASTFile{}
-	for i, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, nil, infraErrf("comment gate: read AST source %s: %w", path, err)
-		}
-		var original string
-		if !utf8.Valid(data) {
-			original = string(data)
-			for j := 0; j < len(data); {
-				r, n := utf8.DecodeRune(data[j:])
-				if r == utf8.RuneError && n == 1 {
-					data[j] = 'x'
-				}
-				j += n
-			}
-		}
-		if original == "" && astExtensionMatches(path, exts) {
-			scanList = append(scanList, path)
-			continue
-		}
-		dest, err := tmpdir.join(strconv.Itoa(i) + canonical)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := os.WriteFile(dest, data, 0o600); err != nil {
-			return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", path, err)
-		}
-		staged[dest] = stagedASTFile{path: path, original: original}
-		scanList = append(scanList, dest)
-	}
-	return scanList, staged, nil
-}
-
-func astExtensionMatches(path, exts string) bool {
-	base := filepath.Base(path)
-	ext := filepath.Ext(base)
-	if ext == "" || ext == base {
-		return false
-	}
-	for exts != "" {
-		var match string
-		match, exts, _ = strings.Cut(exts, " ")
-		if ext == match {
-			return true
-		}
-	}
-	return false
-}
-
-func astExtensions(lang string) string {
-	switch strings.ToLower(lang) {
-	case "bash":
-		return ".sh .bash .bats .cgi .command .env .fcgi .ksh .tmux .tool .zsh"
-	case "c":
-		return ".c .h"
-	case "cc", "c++", "cpp", "cxx":
-		return ".cpp .cc .hpp .c++ .hh .cxx .cu .ino"
-	case "cs", "csharp":
-		return ".cs"
-	case "css":
-		return ".css .scss"
-	case "dart":
-		return ".dart"
-	case "ex", "elixir":
-		return ".ex .exs"
-	case "go", "golang":
-		return ".go"
-	case "hs", "haskell":
-		return ".hs"
-	case "hcl":
-		return ".hcl"
-	case "html":
-		return ".html .htm .xhtml"
-	case "java":
-		return ".java"
-	case "javascript", "js", "jsx":
-		return ".js .cjs .mjs .jsx"
-	case "json":
-		return ".json"
-	case "kotlin", "kt":
-		return ".kt .ktm .kts"
-	case "lua":
-		return ".lua"
-	case "markdown", "md":
-		return ".md .markdown"
-	case "nix":
-		return ".nix"
-	case "php":
-		return ".php"
-	case "py", "python":
-		return ".py .py3 .pyi .bzl"
-	case "rb", "ruby":
-		return ".rb .rbw .gemspec"
-	case "rs", "rust":
-		return ".rs"
-	case "scala":
-		return ".scala .sc .sbt"
-	case "sol", "solidity":
-		return ".sol"
-	case "swift":
-		return ".swift"
-	case "ts", "typescript":
-		return ".ts .cts .mts"
-	case "tsx":
-		return ".tsx"
-	case "yaml", "yml":
-		return ".yml .yaml"
-	case "zig":
-		return ".zig"
-	default:
-		return ""
-	}
-}
-
-func copyFile(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("comments: read %s: %w", src, err)
-	}
-	mode := fs.FileMode(0o644)
-	if info, statErr := os.Stat(src); statErr == nil {
-		mode = info.Mode().Perm()
-	}
-	if err := os.WriteFile(dst, data, mode); err != nil {
-		return fmt.Errorf("comments: write %s: %w", dst, err)
-	}
-	return nil
-}
-
-func (s *Scanner) runASTGrep(ctx context.Context, group scanGroup, files []string, checkSyntax bool) ([]sgMatch, error) {
-	lang := group.lang
+func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, checkSyntax bool) ([]sgMatch, error) {
 	prefix := "id: c\nlanguage: " + lang
 	rule := prefix + "\nrule: {kind: comment}"
 	if s.Scoped {
@@ -420,26 +204,31 @@ func (s *Scanner) runASTGrep(ctx context.Context, group scanGroup, files []strin
 		}
 	}
 	if checkSyntax {
-		rule += syntaxRule(group)
+		rule += syntaxRule(lang)
 	}
 	argCount := len(s.sgArgs) - 1 + 4 + len(files)
 	if s.Scoped {
-		argCount++
+		argCount += 3
 	}
 	args := make([]string, 0, argCount)
 	args = append(args, s.sgArgs[1:]...)
 	args = append(args, "scan", "--inline-rules", rule, "--json=compact")
 	if s.Scoped {
-		args = append(args, "--")
+		args = append(args, "--config", os.DevNull, "--")
 	}
-	args = append(args, files...)
+	return s.astGrep(ctx, lang, 0, append(args, files...))
+}
 
+func (s *Scanner) astGrep(ctx context.Context, lang string, noMatch int, args []string) ([]sgMatch, error) {
 	var matches []sgMatch
+	var unreadable error
 	res, err := xshell.RunPipe(ctx, func(out io.Reader) error {
-		var err error
-		matches, err = decodeMatches(out)
-		return err
+		matches, unreadable = decodeMatches(out)
+		return unreadable
 	}, s.sgArgs[0], args...)
+	if res.Code == noMatch && unreadable == nil && len(matches) == 0 {
+		res.Code = 0
+	}
 	if err := xshell.Check(res, err); err != nil {
 		return nil, infraErrf("comment gate: ast-grep extraction failed for %s — refusing to scan blind: %w", lang, err)
 	}
@@ -479,10 +268,10 @@ func decodeMatches(out io.Reader) ([]sgMatch, error) {
 	return matches, nil
 }
 
-func syntaxRule(group scanGroup) string {
-	prefix := "\n---\nid: " + syntaxRuleID + "\nlanguage: " + group.lang + "\n"
+func syntaxRule(lang string) string {
+	prefix := "\n---\nid: " + syntaxRuleID + "\nlanguage: " + lang + "\n"
 	var root, allowedEmpty string
-	switch strings.ToLower(group.lang) {
+	switch strings.ToLower(lang) {
 	case "bash":
 		root, allowedEmpty = "program", "{kind: heredoc_body}"
 	case "javascript", "js", "jsx", "typescript", "ts", "tsx":
@@ -505,9 +294,6 @@ func syntaxRule(group scanGroup) string {
 	missing := "{regex: '^$'}"
 	if allowedEmpty != "" {
 		missing = "{regex: '^$', not: " + allowedEmpty + "}"
-	}
-	if group.ignores {
-		return prefix + "rule:\n  any:\n    - kind: ERROR\n    - {kind: " + root + ", has: {stopBy: end, any: [" + missing + "]}}"
 	}
 	return prefix + "rule:\n  any:\n" +
 		"    - kind: ERROR\n      not: {inside: {stopBy: end, any: [{kind: ERROR}, {kind: " + root + "}]}}\n" +
