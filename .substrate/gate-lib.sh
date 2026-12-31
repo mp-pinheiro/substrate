@@ -10,6 +10,42 @@ die_infra() {
     exit 3
 }
 
+config_file_exists() {
+    if [ "${2:-file}" = directory ]; then
+        [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] && return 0
+    elif [ -f "$1" ] && [ -r "$1" ]; then
+        return 0
+    fi
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        die_infra "$1 must be a readable ${2:-regular file}. Repair the path and rerun the gate."
+    fi
+    return 1
+}
+
+prepare_gitleaks_scan() {
+    if config_file_exists .gitleaks.toml && [ ! -s .gitleaks.toml ]; then
+        die_infra ".gitleaks.toml is empty. Restore its rules or remove it to use the built-in rules."
+    fi
+
+    local tree count=${GIT_CONFIG_COUNT:-0}
+    tree=$(git hash-object -t tree /dev/null) \
+        || die_infra "Git could not resolve the empty tree. Repair the Git installation."
+    if git --attr-source="$tree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        export GIT_ATTR_SOURCE="$tree"
+    elif git grep -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- .gitattributes '*/.gitattributes' 2>/dev/null; then
+        die_infra "Git hides the files that .gitattributes marks with -diff or binary from the secret scan. Upgrade Git to 2.41 or newer."
+    fi
+    [[ $count =~ ^[0-9]+$ ]] || die_infra "GIT_CONFIG_COUNT is invalid. Correct the Git environment."
+    count=$((10#$count))
+    export "GIT_CONFIG_KEY_$count=color.ui" "GIT_CONFIG_VALUE_$count=false"
+    count=$((count + 1))
+    export "GIT_CONFIG_KEY_$count=color.diff" "GIT_CONFIG_VALUE_$count=false"
+    export GIT_CONFIG_COUNT=$((count + 1))
+    if [ -n "${GIT_CONFIG_PARAMETERS:-}" ]; then
+        export GIT_CONFIG_PARAMETERS="$GIT_CONFIG_PARAMETERS 'color.ui=false' 'color.diff=false'"
+    fi
+}
+
 # Render 0x1F (US) bytes as \x1f so error messages are readable.
 render_1f() {
     printf '%s' "${1//$'\x1f'/\\x1f}"
@@ -311,12 +347,16 @@ write_path_list() {
         || die_infra "a source file name is not UTF-8, and $3 cannot read one from a list this long — the gate cannot pass blind"
 }
 
-bunx_locked() {
+bun_locked() {
     if have flock; then
-        flock "${TMPDIR:-/tmp}/substrate-bunx-$(id -u).lock" bunx "$@"
+        flock "${TMPDIR:-/tmp}/substrate-bunx-$(id -u).lock" "$@"
     else
-        bunx "$@"
+        "$@"
     fi
+}
+
+bunx_locked() {
+    bun_locked bunx "$@"
 }
 
 resolve_sg() {
@@ -445,7 +485,7 @@ go_workspace_dir() {
     esac
     go_dir="$REPO_ROOT/$directory"
     [ -d "$go_dir" ] || die_infra "$check directory does not exist: $directory"
-    if [ ! -f "$go_dir/go.mod" ]; then
+    if ! config_file_exists "$go_dir/go.mod"; then
         [ "$configured" -eq 0 ] && return 1
         die_infra "$check directory has no go.mod: $directory"
     fi

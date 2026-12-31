@@ -9,8 +9,14 @@ if [ "$workspace_rc" -eq 1 ]; then
     exit 0
 fi
 [ "$workspace_rc" -eq 0 ] || exit "$workspace_rc"
-if [ ! -f "$REPO_ROOT/.golangci.yml" ]; then
-    warn "no .golangci.yml — golangci-lint inactive (substrate init installs a template)"
+lint_config=""
+for config in "$REPO_ROOT"/.golangci.{yml,yaml,toml,json}; do
+    if config_file_exists "$config" && [ -z "$lint_config" ]; then
+        lint_config="$config"
+    fi
+done
+if [ -z "$lint_config" ]; then
+    warn "No golangci-lint configuration was found. Run substrate init to install a template."
     exit 0
 fi
 require_bin golangci-lint "profile toolchain — see profiles/go/profile.json"
@@ -22,7 +28,12 @@ fi
 [[ "$timeout" =~ ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$ && "$timeout" =~ [1-9] ]] \
     || die_infra "76-golangci.sh timeout must be a positive duration such as 10m or 1m30s: $timeout"
 
-out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --timeout "$timeout" --config "$REPO_ROOT/.golangci.yml" 2>&1)
+output=(--output.text.path=stdout)
+for format in json tab html checkstyle code-climate junit-xml teamcity sarif; do
+    output+=("--output.$format.path=")
+done
+out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --issues-exit-code 1 --fix=false \
+    --timeout "$timeout" --config "$lint_config" "${output[@]}" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0

@@ -6,11 +6,15 @@ set -uo pipefail
 # shellcheck source=../gate-lib.sh
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
-count=$(jq -r '(.contracts // []) | length' "$CONFIG")
+count=$(jq -er '
+    .contracts | if . == null then [] else . end
+    | select(type == "array" and all(.[];
+        (.name | type == "string" and length > 0)
+        and (.regen | type == "string" and test("\\S"))
+        and (.paths | type == "array" and length > 0 and all(.[]; type == "string" and length > 0))
+    )) | length
+' "$CONFIG") || die_infra "substrate.json contracts must be an array with a name, a generator and non-empty paths in each entry. Correct the contracts configuration."
 [ "$count" -gt 0 ] || exit 0
-
-jq -e '(.contracts // []) | all((.name | type == "string") and (.regen | type == "string") and (.paths | type == "array"))' "$CONFIG" >/dev/null \
-    || die_infra "substrate.json contracts entries need name/regen/paths (paths: array)"
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -25,8 +29,6 @@ i=0
 while [ "$i" -lt "$count" ]; do
     name=$(jq -r ".contracts[$i].name" "$CONFIG")
     regen=$(jq -r ".contracts[$i].regen" "$CONFIG")
-    gen_bin="${regen%% *}"
-    require_bin "$gen_bin" "contract '$name' generator — substrate.json contracts[].regen"
     if ! (cd "$scratch" && bash -c "$regen") > "$scratch/.regen-out" 2>&1; then
         cat "$scratch/.regen-out"
         die_infra "contract '$name': regen failed — the gate cannot pass blind"

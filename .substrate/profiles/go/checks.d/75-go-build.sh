@@ -11,10 +11,7 @@ fi
 [ "$workspace_rc" -eq 0 ] || exit "$workspace_rc"
 require_bin go "profile toolchain — see profiles/go/profile.json"
 
-build_output=$(mktemp -d) || die_infra "could not create isolated go build output"
-trap 'rm -rf "$build_output"' EXIT
-
-if ! out=$(cd "$go_dir" && go build -o "$build_output/" ./... 2>&1); then
+if ! out=$(cd "$go_dir" && go build -o /dev/null ./... 2>&1); then
     printf '%s\n' "$out"
     exit 1
 fi

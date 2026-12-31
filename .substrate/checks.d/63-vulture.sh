@@ -15,6 +15,7 @@ fi
 protect_dash_paths files
 
 require_bin vulture "pipx install vulture"
+config_file_exists pyproject.toml || :
 
 scan=("${files[@]}")
 if ! paths_fit_arguments files; then
@@ -53,10 +54,15 @@ case "$rc" in
         ;;
 esac
 
-count=$(grep -c '% confidence)$' <<< "$out")
+suffix='% confidence(, [0-9]+ lines?)?\)$'
+count=$(grep -Ec "\([0-9]+$suffix" <<< "$out")
+if [ "$count" -eq 0 ]; then
+    printf '%s\n' "$out"
+    die_infra "Vulture found dead code but did not report its confidence. Turn off make_whitelist in pyproject.toml."
+fi
 metric "dead_code" "$count"
 
-sure=$(grep -F '(100% confidence)' <<< "$out")
+sure=$(grep -E "\(100$suffix" <<< "$out")
 if [ -n "$sure" ]; then
     printf '%s\n' "$sure"
     printf 'delete the dead code above (or add an intentional-use reference) — vulture is 100%%-certain\n'
