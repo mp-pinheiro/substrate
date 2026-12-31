@@ -5,8 +5,9 @@ source "$SUBSTRATE_DIR/gate-lib.sh"
 [ -n "$(profile_files python | head -n 1)" ] || exit 0
 [ -e "$REPO_ROOT/.importlinter" ] || [ -L "$REPO_ROOT/.importlinter" ] || exit 0
 config=$([ -f "$REPO_ROOT/.importlinter" ] && tr '\r' '\n' < "$REPO_ROOT/.importlinter") || die_infra "could not read .importlinter: the gate cannot pass blind"
+config=$'\n'${config#$'\xef\xbb\xbf'}
 active=$'\n[[:space:]]*[^#;[:space:]]'
-[[ $'\n'${config#$'\xef\xbb\xbf'} =~ $active ]] || exit 0
+[[ $config =~ $active ]] || exit 0
 
 require_bin lint-imports "pipx install import-linter"
 require_bin python3 "import-linter needs Python"
@@ -47,7 +48,8 @@ linter=$(type -P lint-imports)
 [[ $linter == /* ]] || linter=$PWD/$linter
 export COLUMNS=200
 out=""
-if ! grep -Eiq '^[[:space:]]*contract_types[[:space:]]*[=:]' <<< "$config"; then
+contract_types=$'\n[[:space:]]*contract_types[[:space:]]*[=:]'
+if ! [[ ${config,,} =~ $contract_types ]]; then
     out=$(cd "$view/0" && PYTHONPATH=$search "$linter" --no-cache --config "$REPO_ROOT/.importlinter" 2>&1)
     rc=$?
 fi
