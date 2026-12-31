@@ -23,6 +23,11 @@ except Exception:
     pass'
 swallow=$SG_JSON
 
+sql_rows=$(jq -r '.[] | [.file, (.range.start.line + 1), (.metaVariables.single.SQL.text // "")] | @tsv' \
+    <(printf '%s' "$sql1") <(printf '%s' "$sql2")) || die_infra "could not read the ast-grep matches: the gate cannot pass blind"
+swallow_rows=$(jq -r '.[] | [.file, (.range.start.line + 1)] | @tsv' <<< "$swallow") \
+    || die_infra "could not read the ast-grep matches: the gate cannot pass blind"
+
 report=""
 sql_re="^[bBrRuUfF]*[\"']{1,3}[[:space:]]*(SELECT|INSERT|UPDATE|DELETE)([^A-Za-z0-9_]|\$)"
 while IFS=$'\t' read -r f line sqltext; do
@@ -32,13 +37,12 @@ while IFS=$'\t' read -r f line sqltext; do
     esac
     [[ "$sqltext" =~ $sql_re ]] || continue
     report+="$f:$line — inline SQL literal in cursor.execute — move SQL into the query layer (db/ or queries.py)"$'\n'
-done < <(jq -r '.[] | [.file, (.range.start.line + 1), (.metaVariables.single.SQL.text // "")] | @tsv' \
-    <(printf '%s' "$sql1") <(printf '%s' "$sql2"))
+done <<< "$sql_rows" || die_infra "could not read the ast-grep matches: the gate cannot pass blind"
 
 while IFS=$'\t' read -r f line; do
     [ -n "$f" ] || continue
     report+="$f:$line — except Exception: pass — handle or re-raise; silent except is banned"$'\n'
-done < <(jq -r '.[] | [.file, (.range.start.line + 1)] | @tsv' <<< "$swallow")
+done <<< "$swallow_rows" || die_infra "could not read the ast-grep matches: the gate cannot pass blind"
 
 if [ -n "$report" ]; then
     printf '%s' "$report"

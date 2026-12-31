@@ -357,42 +357,6 @@ sg_pattern_batched() {
     sg_json_batched "$1" run --config /dev/null --lang "$2" --pattern "$3" --json=compact
 }
 
-sg_rule_batched() {
-    local -n _rule_paths=$1
-    local _rule_files=("${_rule_paths[@]}")
-    local scan=(scan --config /dev/null --inline-rules "$2" --json=compact) directive=ast-grep-ignore
-    local inert=${directive%?}x found rc=0 path matches plain=() marked=()
-    local -A mentions=()
-    found=$(run_batched _rule_files grep -lF -e "$directive" --) || rc=$?
-    ((rc <= 1)) || die_infra "could not search the files for $directive comments: the gate cannot pass blind"
-    while IFS= read -r path; do
-        [ -z "$path" ] || mentions[$path]=1
-    done <<< "$found" || die_infra "could not read the list of files with $directive comments: the gate cannot pass blind"
-    for path in "${_rule_files[@]}"; do
-        if [ -n "${mentions[$path]:-}" ]; then marked+=("$path"); else plain+=("$path"); fi
-    done
-    SG_JSON='[]'
-    [ "${#plain[@]}" -eq 0 ] || sg_json_batched plain "${scan[@]}"
-    [ "${#marked[@]}" -gt 0 ] || return 0
-    matches=$SG_JSON
-    SG_JSON=$(
-        copy=$(mktemp -d) || die_infra "could not create a directory for ast-grep: the gate cannot pass blind"
-        trap 'rm -rf "$copy"' EXIT
-        copy=$(cd "$copy" && pwd) || die_infra "could not open the directory for ast-grep: the gate cannot pass blind"
-        copies=()
-        for path in "${marked[@]}"; do
-            [[ $path != */* ]] || mkdir -p "$copy/${path%/*}"
-            LC_ALL=C sed "s/$directive/$inert/g" < "$path" > "$copy/$path" \
-                || die_infra "could not copy $path for ast-grep: the gate cannot pass blind"
-            copies+=("$copy/$path")
-        done
-        sg_json_batched copies "${scan[@]}"
-        { printf '%s\n' "$matches" && LC_ALL=C sed "s/$inert/$directive/g" <<< "$SG_JSON"; } \
-            | jq -sc --arg copy "$copy/" '.[0] + (.[1] | map(.file |= (ltrimstr($copy) | ltrimstr("./"))))' \
-            || die_infra "could not join the ast-grep results: the gate cannot pass blind"
-    ) || exit 3
-}
-
 sg_scan() {
     local lang="$1" pattern="$2"; shift 2
     resolve_sg
