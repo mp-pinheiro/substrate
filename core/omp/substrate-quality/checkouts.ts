@@ -194,7 +194,8 @@ const OMP_SCHEME = /^(?:skill|rule|memory|out|agent|history|session|proc|cfg|ssh
 const OMP_LOCAL = /^local:\//i;
 const NON_DRIVE_SCHEME = /^(?![a-z]:[/\\])[a-z][a-z0-9+.-]*:/i;
 const HASHLINE_HEADER = /^\[(?:([\s\S]+)#[0-9a-f]{4}|([^#]+))\]$/i;
-const HASHLINE_SECTION = /^\[(?:(.+)#[0-9a-f]{4}|(.+))\]$/i;
+const HASHLINE_SECTION = /^\[(?:([\s\S]+)#[0-9a-f]{4}\p{White_Space}*|([\s\S]+))\]$/iu;
+const HASHLINE_PREFIX = /^\*{0,3}\s*(?:(?:update|add|delete|move)[^a-z0-9]*(?:file|to)?[^a-z0-9]*:)?\s*\*{0,3}\s*/i;
 const PATCH_FILE = /^\*\*\*[ \t]+(?:Add|Update|Delete|Edit)[ \t]+File:[ \t]*(.+)$/;
 
 function registeredOperand(path: string): boolean {
@@ -204,8 +205,10 @@ function registeredOperand(path: string): boolean {
 
 function ompOperand(path: string, write = true): string | null {
 	if (write) {
-		const header = HASHLINE_HEADER.exec(path.trimEnd());
-		path = header?.[1] ?? header?.[2] ?? path;
+		for (let pair = 0; pair < 2; pair++) {
+			const header = HASHLINE_HEADER.exec(path.trimEnd());
+			path = header?.[1] ?? header?.[2] ?? path;
+		}
 		const raw = path.trim();
 		if (URI_LIKE_WRITE.test(raw) && !win32.isAbsolute(raw) && !/^file:\/\//i.test(raw)) return null;
 	}
@@ -237,9 +240,13 @@ function ompOperand(path: string, write = true): string | null {
 	return path;
 }
 
+function trimmed(text: string): string {
+	return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 function patchPath(raw: string): string {
-	const path = raw.trim();
-	return path.replace(/^(['"])(.*)\1$/, "$2");
+	const path = trimmed(raw);
+	return path.replace(/^(['"])([\s\S]*)\1$/, "$2");
 }
 
 function sloppyPaths(rows: string[]): string[] {
@@ -247,7 +254,7 @@ function sloppyPaths(rows: string[]): string[] {
 	for (const row of rows) {
 		if (row === "@@:end") break;
 		if (!row.startsWith("@@:open ")) continue;
-		let path = row.slice(8).trim();
+		let path = trimmed(row.slice(8));
 		if (path.startsWith('"')) {
 			try {
 				path = JSON.parse(path);
@@ -262,7 +269,7 @@ function sloppyPaths(rows: string[]): string[] {
 
 function freeformPaths(patch: string): string[] {
 	const rows = patch.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
-	const first = rows.find((row) => row.trim() !== "") ?? "";
+	const first = rows.find((row) => trimmed(row) !== "") ?? "";
 	if (/^@@:(?:begin$|open )/.test(first)) return sloppyPaths(rows);
 	const paths: string[] = [];
 	let fenced = false;
@@ -270,9 +277,9 @@ function freeformPaths(patch: string): string[] {
 	for (const row of rows) {
 		const line = row.trim();
 		if (!dialect) {
-			if (!line || /^\*\*\*[ \t]+Begin Patch$/.test(line)) continue;
+			if (!trimmed(line) || /^\*\*\*[ \t]+Begin Patch$/.test(line)) continue;
 			if (row.startsWith("# ")) dialect = "magic";
-			else if (HASHLINE_SECTION.test(row.trimEnd())) dialect = "hashline";
+			else if (HASHLINE_SECTION.test(trimmed(row))) dialect = "hashline";
 			else if (PATCH_FILE.test(line)) dialect = "patch";
 			else break;
 		}
@@ -283,12 +290,14 @@ function freeformPaths(patch: string): string[] {
 				if (/^\s*```/.test(row)) fenced = !fenced;
 				break;
 			case "patch":
-				path = PATCH_FILE.exec(line)?.[1] ?? /^\*\*\*[ \t]+Move[ \t]+to:[ \t]*(.+)$/.exec(line)?.[1];
+				path = PATCH_FILE.exec(line)?.[1] ?? /^\*\*\*[ \t]+Move[ \t]+to:[ \t]*([\s\S]+)$/.exec(row.trimStart())?.[1];
 				break;
 			case "hashline": {
-				const header = HASHLINE_SECTION.exec(line);
-				const move = /^MV[ \t]+(.+)$/.exec(line)?.[1];
-				path = header?.[1] ?? header?.[2] ?? (move && patchPath(move));
+				const directive = trimmed(row);
+				const header = HASHLINE_SECTION.exec(directive);
+				const move = /^MV(?=[\p{White_Space}:])([\s\S]+)$/u.exec(directive)?.[1];
+				const file = header?.[1] ?? header?.[2];
+				path = file ? patchPath(file).replace(HASHLINE_PREFIX, "") : move && patchPath(move);
 				break;
 			}
 		}

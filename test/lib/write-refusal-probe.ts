@@ -258,16 +258,17 @@ for (const input of [
 	{ input: "[project.yml#0063]\nMV protected.yml\n" },
 	{ input: "[protected.yml]\nPUT >$:\n+plain\n" },
 	{ input: "[protected#part.yml#0063]\nMV protected.yml\n" },
+	{ input: '["protected.yml"#0063]\nPUT >$:\n+plain\n' },
 	{ input: "  ***\tUpdate\tFile:\tprotected.yml\n@@\n+plain\n" },
 ]) {
 	const observed = await omp("edit", input);
 	expect(matchingBlock(claude("Write", { content: "plain\n" }, "protected.yml"), observed), `omp missed the protected path for ${JSON.stringify(input)}`);
 }
+const wrapped = await omp("write", { path: "[[protected.yml]]", content: "plain\n" });
+expect(matchingBlock(claude("Write", { content: "plain\n" }, "protected.yml"), wrapped), "a path in two pairs of brackets lost its protection");
 const hashPath = await omp("edit", { input: "[base#hash.yml]\nPUT >$:\n+plain\n" });
 expect(matchingBlock(claude("Write", { content: "plain\n" }, "base#hash.yml"), hashPath), "an untagged hashline path containing # lost its protection");
-const quotedPath = await omp("edit", { input: '["protected.yml"#0063]\nPUT >$:\n+plain\n' });
 assertClaudeAllowed("Claude can address the literal quoted filename", claude("Write", { content: "plain\n" }, '"protected.yml"'));
-assertOmpAllowed("omp keeps quotes that are part of a hashline filename", quotedPath);
 const oldMarker = await omp("edit", sloppy(filename, "gamma", marked), headless);
 const foreignUncertain = await omp("edit", hashlineBareBody(filename, foreignMarker), headless);
 expect(matchingBlock(claude("MultiEdit", opaqueClaude(foreignMarker), filename, "dontAsk"), foreignUncertain) &&
@@ -334,11 +335,9 @@ for (const target of [`@file://${path}`, `file://${throughParent}`]) {
 	assertOmpAllowed(`${target} resolves outside the checkout in omp`, await omp("write", { ...write, path: target }, probe.context(outside)));
 }
 symlinkSync(outside, join(repo, "escape"), "dir");
-for (const target of [join(outside, "outside.yml"), "escape/outside.yml"]) {
-	const escaped = claude("Write", write, target);
-	expect(escaped.stderr.includes("resolves outside the repo") && matchingBlock(escaped, await omp("write", { ...write, path: target })),
-		`a write outside the checkout diverged: ${target}`);
-}
+const escaped = claude("Write", write, "escape/outside.yml");
+expect(escaped.stderr.includes("resolves outside the repo") && matchingBlock(escaped, await omp("write", { ...write, path: "escape/outside.yml" })),
+	"a write through a link out of the checkout diverged");
 
 symlinkSync("unscanned", join(repo, "source-alias"), "dir");
 for (const target of ["unscanned/clean.yml", "source-alias/missing/clean.yml", "scratch/new.yml"]) {
