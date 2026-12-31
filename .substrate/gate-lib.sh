@@ -62,14 +62,28 @@ inv_glob() {
 # unscanned ledger: scanning checks consult scan_target, never claimed alone —
 # a ledgered file is excluded from EVERY scanner, or the ledger is a lie
 _UNSCANNED_LOADED=0
-declare -a _UNSCANNED=()
+declare -A _UNSCANNED_PATHS=()
+declare -a _UNSCANNED_GLOBS=()
+load_unscanned() {
+    [ "$_UNSCANNED_LOADED" -eq 0 ] || return 0
+    local entry
+    while IFS= read -r entry; do
+        case "$entry" in
+            '') ;;
+            *[\*\?\[\\]*) _UNSCANNED_GLOBS+=("$entry") ;;
+            *) _UNSCANNED_PATHS[$entry]=1 ;;
+        esac
+    done < <(jq -r '(.unscanned // [])[]' "$CONFIG")
+    _UNSCANNED_LOADED=1
+}
+
 unscanned_match() {
-    if [ "$_UNSCANNED_LOADED" -eq 0 ]; then
-        mapfile -t _UNSCANNED < <(jq -r '(.unscanned // [])[]' "$CONFIG")
-        _UNSCANNED_LOADED=1
+    load_unscanned
+    if [ -n "${_UNSCANNED_PATHS[$1]:-}" ]; then
+        return 0
     fi
     local g
-    for g in ${_UNSCANNED[@]+"${_UNSCANNED[@]}"}; do
+    for g in ${_UNSCANNED_GLOBS[@]+"${_UNSCANNED_GLOBS[@]}"}; do
         # shellcheck disable=SC2254 # globs are the contract here
         case "$1" in
             $g) return 0 ;;
