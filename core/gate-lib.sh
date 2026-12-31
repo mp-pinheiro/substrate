@@ -334,21 +334,72 @@ resolve_sg() {
 }
 
 sg_json() {
-    local rc=0
-    SG_JSON=$("${SG[@]}" "$@") || rc=$?
-    (( rc <= 1 )) || die_infra "ast-grep exited $rc: the gate cannot pass blind"
+    local rc=0 trace line missing="" args=(--inspect summary "$@")
+    case "$1" in
+        run | scan) args=("$1" --inspect summary "${@:2}") ;;
+    esac
+    trace=$(mktemp) || die_infra "could not create a file for the ast-grep report: the gate cannot pass blind"
+    SG_JSON=$("${SG[@]}" "${args[@]}" 2> "$trace") || rc=$?
+    SG_SKIPPED=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            'sg: summary|file: '*) SG_SKIPPED=${line##*skippedFileCount=} ;;
+            'sg: '*) ;;
+            'ERROR: '*) missing=1; printf '%s\n' "$line" >&2 ;;
+            *) printf '%s\n' "$line" >&2 ;;
+        esac
+    done < "$trace"
+    rm -f "$trace"
+    (( rc <= 1 )) || die_infra "ast-grep exited $rc${SG_INPUT:+ on the text of $SG_INPUT}: the gate cannot pass blind"
     jq -se 'length == 1 and (.[0] | type == "array")' <<< "$SG_JSON" >/dev/null \
         || die_infra "ast-grep did not return a JSON array: the gate cannot pass blind"
+    [ -z "$missing" ] || die_infra "ast-grep could not open every file: the gate cannot pass blind"
 }
 
 sg_json_append() {
-    sg_json "$@"
+    local options=("${@:2:$1}") paths=() path line text skipped
+    local -A unread=()
+    for path in "${@:$1 + 2}"; do
+        if [ ! -f "$path" ] || [ -s "$path" ]; then paths+=("$path"); fi
+    done
+    [ "${#paths[@]}" -gt 0 ] || return 0
+    sg_json "${options[@]}" "${paths[@]}"
     SG_BATCHES+=$SG_JSON
+    skipped=$SG_SKIPPED
+    [[ $skipped =~ ^[0-9]+$ ]] || die_infra "ast-grep did not say how many files it skipped: the gate cannot pass blind"
+    ((skipped > 0)) || return 0
+    for path in "${paths[@]}"; do
+        [ ! -d "$path" ] || return 0
+    done
+    while IFS= read -r line; do
+        [[ $line == 'sg: entity|file|'* ]] || continue
+        path=${line#'sg: entity|file|'}
+        line=${path##*: language=}
+        [[ $line != *,appliedRuleCount=* ]] || line=""
+        unread[${path%: language=*}]=$line
+    done < <({
+        "${SG[@]}" run --inspect entity --config /dev/null --json=compact --lang bash --pattern x -- "${paths[@]}"
+        "${SG[@]}" scan --inspect entity --config /dev/null --json=compact --inline-rules 'id: read
+language: Bash
+rule: {kind: ERROR}' -- "${paths[@]}"
+    } 2>&1 >/dev/null)
+    [ "${options[-1]}" != -- ] || unset 'options[-1]'
+    for path in "${paths[@]}"; do
+        line=${unread[${path#./}]:-}
+        [ -n "$line" ] || continue
+        [ "$line" != Html ] || die_infra "ast-grep could not read $path: the gate cannot pass blind"
+        text=$(jq -Rr . < "$path") || die_infra "could not read $path: the gate cannot pass blind"
+        SG_INPUT=$path sg_json "${options[@]}" --stdin <<< "$text" || die_infra "could not pass $path to ast-grep: the gate cannot pass blind"
+        SG_BATCHES+=$(jq -c --arg path "${path#./}" --arg language "$line" 'map(select(.language == $language) | .file = $path)' <<< "$SG_JSON") \
+            || die_infra "could not read the ast-grep matches: the gate cannot pass blind"
+        ((skipped -= 1)) || :
+    done
+    ((skipped == 0)) || die_infra "ast-grep skipped files without a known reason: the gate cannot pass blind"
 }
 
 sg_json_batched() {
     SG_BATCHES=""
-    run_batched "$1" sg_json_append "${@:2}"
+    run_batched "$1" sg_json_append "$(($# - 1))" "${@:2}"
     SG_JSON=$(jq -sc 'add // []' <<< "$SG_BATCHES") \
         || die_infra "could not join the ast-grep results: the gate cannot pass blind"
 }
