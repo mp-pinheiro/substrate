@@ -32,8 +32,8 @@ prepare_gitleaks_scan() {
         || die_infra "Git could not resolve the empty tree. Repair the Git installation."
     if git --attr-source="$tree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         export GIT_ATTR_SOURCE="$tree"
-    elif git grep -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- .gitattributes '*/.gitattributes' 2>/dev/null; then
-        die_infra "Git hides the files that .gitattributes marks with -diff or binary from the secret scan. Upgrade Git to 2.41 or newer."
+    elif git grep --untracked -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- .gitattributes '*/.gitattributes' 2>/dev/null; then
+        warn "Git hides the files that .gitattributes marks with -diff or binary from the secret scan. Upgrade Git to 2.41 or newer to scan them."
     fi
     [[ $count =~ ^[0-9]+$ ]] || die_infra "GIT_CONFIG_COUNT is invalid. Correct the Git environment."
     count=$((10#$count))

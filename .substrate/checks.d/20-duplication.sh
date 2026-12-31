@@ -31,15 +31,17 @@ protect_dash_paths files
 min_tokens=$(cfg '.duplication.min_tokens')
 [ -n "$min_tokens" ] || min_tokens=35
 
+max_size=$(jq -r '(.jscpd // .).maxSize // empty' .jscpd.json package.json 2>/dev/null)
+max_size=${max_size%%$'\n'*}
+[ -n "$max_size" ] || max_size=9223372036854775807
+
 work=$(mktemp -d) || die_infra "Could not create a directory for jscpd. Check the temporary directory."
 trap 'rm -rf "$work"' EXIT
 
-printf '{}\n' > "$work/default.json" || die_infra "Could not write the jscpd configuration. Check the temporary directory."
-max_size=9223372036854775807
-scan=(--config "$work/default.json")
+scan=("${files[@]}")
 if ! paths_fit_arguments files; then
     write_path_list files "$work/files" jscpd
-    if ! "${JSCPD[@]}" --config "$work/default.json" --max-size "$max_size" --debug > "$work/settings.json" 2> "$work/settings.log" \
+    if ! "${JSCPD[@]}" --max-size "$max_size" --debug > "$work/settings.json" 2> "$work/settings.log" \
         || ! jq -e --arg root "$(pwd -P)" --rawfile files "$work/files" '
             ($root | gsub("(?<meta>[][{}*?\\\\])"; "\\\(.meta)") + "/**/") as $inside
             | with_entries(.key |= gsub("_(?<first>.)"; .first | ascii_upcase))
@@ -56,10 +58,9 @@ if ! paths_fit_arguments files; then
         die_infra "jscpd did not report its settings — the gate cannot pass blind"
     fi
     scan=(--config "$work/config.json")
-    files=()
 fi
 
-out=$("${JSCPD[@]}" --min-tokens "$min_tokens" --max-size "$max_size" --reporters json --output "$work" "${scan[@]}" "${files[@]}" 2>&1)
+out=$("${JSCPD[@]}" --min-tokens "$min_tokens" --max-size "$max_size" --reporters json --output "$work" "${scan[@]}" 2>&1)
 rc=$?
 pct=$(jq -r '.statistics.total.percentage' "$work/jscpd-report.json" 2>/dev/null)
 

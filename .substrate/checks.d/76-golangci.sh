@@ -28,12 +28,15 @@ fi
 [[ "$timeout" =~ ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$ && "$timeout" =~ [1-9] ]] \
     || die_infra "76-golangci.sh timeout must be a positive duration such as 10m or 1m30s: $timeout"
 
-output=(--output.text.path=stdout)
-for format in json tab html checkstyle code-climate junit-xml teamcity sarif; do
-    output+=("--output.$format.path=")
-done
-out=$(cd "$go_dir" && golangci-lint run --allow-serial-runners --issues-exit-code 1 --fix=false \
-    --timeout "$timeout" --config "$lint_config" "${output[@]}" 2>&1)
+args=(run --allow-serial-runners --issues-exit-code 1 --fix=false --timeout "$timeout" --config "$lint_config")
+version=$(golangci-lint --version 2>/dev/null)
+if ! [[ "$version" =~ version\ v?1\. ]]; then
+    args+=(--output.text.path=stdout)
+    for format in json tab html checkstyle code-climate junit-xml teamcity sarif; do
+        args+=("--output.$format.path=")
+    done
+fi
+out=$(cd "$go_dir" && golangci-lint "${args[@]}" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then
     exit 0
