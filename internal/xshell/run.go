@@ -143,7 +143,7 @@ func Run(ctx context.Context, name string, args ...string) (Result, error) {
 	return run(ctx, name, args, runOpts{})
 }
 
-func RunPipe(ctx context.Context, read func(io.Reader) error, name string, args ...string) (Result, error) {
+func RunPipe(ctx context.Context, stdin []byte, read func(io.Reader) error, name string, args ...string) (Result, error) {
 	out, in := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
@@ -151,7 +151,7 @@ func RunPipe(ctx context.Context, read func(io.Reader) error, name string, args 
 		_, _ = io.Copy(io.Discard, out)
 		done <- err
 	}()
-	res, err := run(ctx, name, args, runOpts{stdout: in})
+	res, err := run(ctx, name, args, runOpts{stdin: stdin, stdout: in})
 	_ = in.Close()
 	readErr := <-done
 	if err == nil && res.Code == 0 {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/mp-pinheiro/substrate/internal/xshell"
@@ -92,20 +93,20 @@ func (s *Scanner) extractAST(ctx context.Context, jobs []scanJob, checkSyntax bo
 	defer s.startWarm(byLang)()
 	set := map[string][]sgMatch{}
 	for lang, files := range byLang {
-		scanList, tmpmap, stageErr := s.stageASTFiles(ctx, tmpdir, lang, files)
+		stage, stageErr := s.stageASTFiles(ctx, tmpdir, lang, files)
 		if stageErr != nil {
 			return nil, stageErr
 		}
-		if len(scanList) == 0 {
+		if len(stage.files) == 0 {
 			continue
 		}
-		matches, runErr := s.runASTGrep(ctx, lang, scanList, checkSyntax)
+		matches, runErr := s.runASTGrep(ctx, lang, stage, checkSyntax)
 		if runErr != nil {
 			return nil, runErr
 		}
 		for _, m := range matches {
 			path := m.File
-			if staged, ok := tmpmap[path]; ok {
+			if staged, ok := stage.staged[path]; ok {
 				path = staged.path
 				if staged.original != "" {
 					lo, hi := m.Range.Bytes.Start, m.Range.Bytes.End
@@ -176,7 +177,7 @@ func validateASTSource(name, source string, matches []sgMatch) error {
 	return nil
 }
 
-func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, checkSyntax bool) ([]sgMatch, error) {
+func (s *Scanner) runASTGrep(ctx context.Context, lang string, stage astStage, checkSyntax bool) ([]sgMatch, error) {
 	prefix := "id: c\nlanguage: " + lang
 	rule := prefix + "\nrule: {kind: comment}"
 	if s.Scoped {
@@ -206,23 +207,52 @@ func (s *Scanner) runASTGrep(ctx context.Context, lang string, files []string, c
 	if checkSyntax {
 		rule += syntaxRule(lang)
 	}
-	argCount := len(s.sgArgs) - 1 + 4 + len(files)
+	options := []string{"scan", "--inline-rules", rule, "--json=compact"}
 	if s.Scoped {
-		argCount += 3
+		options = append(options, "--config", os.DevNull)
 	}
-	args := make([]string, 0, argCount)
-	args = append(args, s.sgArgs[1:]...)
-	args = append(args, "scan", "--inline-rules", rule, "--json=compact")
-	if s.Scoped {
-		args = append(args, "--config", os.DevNull, "--")
-	}
-	return s.astGrep(ctx, lang, 0, append(args, files...))
+	return s.astGrep(ctx, lang, 0, options, stage)
 }
 
-func (s *Scanner) astGrep(ctx context.Context, lang string, noMatch int, args []string) ([]sgMatch, error) {
+func (s *Scanner) astGrep(ctx context.Context, lang string, noMatch int, options []string, stage astStage) ([]sgMatch, error) {
+	args := slices.Concat(s.sgArgs[1:], options)
+	if !s.Scoped {
+		return s.detect(ctx, lang, noMatch, nil, append(args, stage.files...))
+	}
+	if len(stage.piped) == 0 {
+		return s.detect(ctx, lang, noMatch, nil, slices.Concat(args, []string{"--"}, stage.files))
+	}
+	var matches []sgMatch
+	paths := append(slices.Clone(args), "--")
+	for _, file := range stage.files {
+		if !stage.piped[file] {
+			paths = append(paths, file)
+			continue
+		}
+		source, err := os.ReadFile(file)
+		if err != nil {
+			return nil, infraErrf("comment gate: read AST source %s: %w", file, err)
+		}
+		found, err := s.detect(ctx, lang, noMatch, source, append(slices.Clone(args), "--stdin"))
+		if err != nil {
+			return nil, err
+		}
+		for i := range found {
+			found[i].File = file
+		}
+		matches = append(matches, found...)
+	}
+	if len(paths) == len(args)+1 {
+		return matches, nil
+	}
+	found, err := s.detect(ctx, lang, noMatch, nil, paths)
+	return append(matches, found...), err
+}
+
+func (s *Scanner) detect(ctx context.Context, lang string, noMatch int, source []byte, args []string) ([]sgMatch, error) {
 	var matches []sgMatch
 	var unreadable error
-	res, err := xshell.RunPipe(ctx, func(out io.Reader) error {
+	res, err := xshell.RunPipe(ctx, source, func(out io.Reader) error {
 		matches, unreadable = decodeMatches(out)
 		return unreadable
 	}, s.sgArgs[0], args...)

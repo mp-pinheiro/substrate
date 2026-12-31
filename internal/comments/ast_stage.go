@@ -7,13 +7,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-const ignoreDirective = "ast-grep-ignore"
+const (
+	ignoreDirective = "ast-grep-ignore"
+	skippedASTBytes = 3_000_000
+	skippedASTLines = 200_000
+)
+
+type astStage struct {
+	files  []string
+	staged map[string]stagedASTFile
+	piped  map[string]bool
+}
 
 type stagedASTFile struct {
 	path, original string
@@ -45,44 +54,42 @@ func (d *stageDir) remove() {
 	}
 }
 
-func (s *Scanner) stageASTFiles(ctx context.Context, tmpdir *stageDir, lang string, files []string) ([]string, map[string]stagedASTFile, error) {
+func (s *Scanner) stageASTFiles(ctx context.Context, tmpdir *stageDir, lang string, files []string) (astStage, error) {
 	if s.Scoped {
 		return s.stageScopedASTFiles(ctx, tmpdir, lang, files)
 	}
-	scanList := make([]string, 0, len(files))
-	tmpmap := map[string]stagedASTFile{}
+	stage := astStage{files: make([]string, 0, len(files)), staged: map[string]stagedASTFile{}}
 	cext := canonicalExt(lang)
 	for _, f := range files {
 		if strings.Contains(filepath.Base(f), ".") {
-			scanList = append(scanList, f)
+			stage.files = append(stage.files, f)
 			continue
 		}
 		t, err := tmpdir.join(strings.ReplaceAll(f, "/", "_") + cext)
 		if err != nil {
-			return nil, nil, err
+			return stage, err
 		}
 		if err := copyFile(f, t); err != nil {
-			return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", f, err)
+			return stage, infraErrf("comment gate: tmp copy failed for %s: %w", f, err)
 		}
-		tmpmap[t] = stagedASTFile{path: f}
-		scanList = append(scanList, t)
+		stage.staged[t] = stagedASTFile{path: f}
+		stage.files = append(stage.files, t)
 	}
-	return scanList, tmpmap, nil
+	return stage, nil
 }
 
-func (s *Scanner) stageScopedASTFiles(ctx context.Context, tmpdir *stageDir, lang string, files []string) ([]string, map[string]stagedASTFile, error) {
+func (s *Scanner) stageScopedASTFiles(ctx context.Context, tmpdir *stageDir, lang string, files []string) (astStage, error) {
+	stage := astStage{files: make([]string, 0, len(files)), staged: map[string]stagedASTFile{}, piped: map[string]bool{}}
 	exts := astExtensions(lang)
 	if exts == "" {
-		return nil, nil, infraErrf("comment gate: no ast-grep extension for language %q", lang)
+		return stage, infraErrf("comment gate: no ast-grep extension for language %q", lang)
 	}
 	canonical, _, _ := strings.Cut(exts, " ")
-	scanList := make([]string, 0, len(files))
-	staged := map[string]stagedASTFile{}
 	var ignoring []ignoringFile
 	for i, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, nil, infraErrf("comment gate: read AST source %s: %w", path, err)
+			return stage, infraErrf("comment gate: read AST source %s: %w", path, err)
 		}
 		var original string
 		if !utf8.Valid(data) {
@@ -99,35 +106,38 @@ func (s *Scanner) stageScopedASTFiles(ctx context.Context, tmpdir *stageDir, lan
 		if original != "" || !astExtensionMatches(path, exts) {
 			source, err = tmpdir.join(strconv.Itoa(i) + canonical)
 			if err != nil {
-				return nil, nil, err
+				return stage, err
 			}
 			if err := os.WriteFile(source, data, 0o600); err != nil {
-				return nil, nil, infraErrf("comment gate: tmp copy failed for %s: %w", path, err)
+				return stage, infraErrf("comment gate: tmp copy failed for %s: %w", path, err)
 			}
-			staged[source] = stagedASTFile{path: path, original: original}
+			stage.staged[source] = stagedASTFile{path: path, original: original}
+		}
+		if len(data) > skippedASTBytes && bytes.Count(data, []byte{'\n'}) >= skippedASTLines {
+			stage.piped[source] = true
 		}
 		if bytes.Contains(data, []byte(ignoreDirective)) {
-			ignoring = append(ignoring, ignoringFile{index: len(scanList), data: data})
+			ignoring = append(ignoring, ignoringFile{index: len(stage.files), data: data})
 		}
-		scanList = append(scanList, source)
+		stage.files = append(stage.files, source)
 	}
 	if len(ignoring) != 0 {
-		if err := s.disarmIgnoreComments(ctx, tmpdir, lang, canonical, ignoring, scanList, staged); err != nil {
-			return nil, nil, err
+		if err := s.disarmIgnoreComments(ctx, tmpdir, lang, canonical, ignoring, stage); err != nil {
+			return stage, err
 		}
 	}
-	return scanList, staged, nil
+	return stage, nil
 }
 
-func (s *Scanner) disarmIgnoreComments(ctx context.Context, tmpdir *stageDir, lang, ext string, files []ignoringFile, scanList []string, staged map[string]stagedASTFile) error {
-	args := slices.Concat(s.sgArgs[1:], []string{"run", "--config", os.DevNull, "--lang", lang, "--kind", commentKinds(lang), "--json=compact", "--"})
+func (s *Scanner) disarmIgnoreComments(ctx context.Context, tmpdir *stageDir, lang, ext string, files []ignoringFile, stage astStage) error {
 	comments := make(map[string][]sgMatch, len(files))
+	marked := astStage{piped: stage.piped}
 	for _, file := range files {
-		source := scanList[file.index]
+		source := stage.files[file.index]
 		comments[source] = nil
-		args = append(args, source)
+		marked.files = append(marked.files, source)
 	}
-	matches, err := s.astGrep(ctx, lang, 1, args)
+	matches, err := s.astGrep(ctx, lang, 1, []string{"run", "--config", os.DevNull, "--lang", lang, "--kind", commentKinds(lang), "--json=compact"}, marked)
 	if err != nil {
 		return err
 	}
@@ -138,7 +148,7 @@ func (s *Scanner) disarmIgnoreComments(ctx context.Context, tmpdir *stageDir, la
 		comments[match.File] = append(comments[match.File], match)
 	}
 	for _, file := range files {
-		source := scanList[file.index]
+		source := stage.files[file.index]
 		original := string(file.data)
 		if err := validateASTSource(source, original, comments[source]); err != nil {
 			return err
@@ -153,15 +163,18 @@ func (s *Scanner) disarmIgnoreComments(ctx context.Context, tmpdir *stageDir, la
 		if err := os.WriteFile(dest, file.data, 0o600); err != nil {
 			return infraErrf("comment gate: tmp copy failed for %s: %w", source, err)
 		}
-		entry, ok := staged[source]
+		entry, ok := stage.staged[source]
 		if !ok {
 			entry.path = source
 		}
 		if entry.original == "" {
 			entry.original = original
 		}
-		staged[dest] = entry
-		scanList[file.index] = dest
+		stage.staged[dest] = entry
+		stage.files[file.index] = dest
+		if stage.piped[source] {
+			stage.piped[dest] = true
+		}
 	}
 	return nil
 }

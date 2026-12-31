@@ -24,7 +24,7 @@ type scopedState struct {
 
 func (s *Scanner) scanScoped(name string, entry config.LangEntry, source string, matches []sgMatch, bundle *regexBundle, inventory bool, without int, generated bool) FileScan {
 	result := FileScan{Name: name}
-	if entry.Mode == "ast" && len(matches) == 0 {
+	if entry.Mode == "ast" && len(matches) == 0 && !lexesShell(name, source, entry) {
 		return result
 	}
 	lines := splitSourceLines(source)

@@ -83,10 +83,13 @@ func orderSourceTokens(lines []string, tokens []sourceToken) []sourceToken {
 }
 
 func extractSourceComments(name, source string, lines []string, entry config.LangEntry, matches []sgMatch, luaDocs bool) ([]sourceComment, []string) {
-	var tokens []sourceToken
-	if entry.Mode == "ast" {
+	tokens, lexed := lexShellComments(name, source, entry)
+	switch {
+	case lexed:
+		tokens = orderSourceTokens(lines, tokens)
+	case entry.Mode == "ast":
 		tokens = astSourceTokens(lines, entry.ASTLang, matches)
-	} else {
+	default:
 		tokens = lexComments(name, source, lines, entry)
 	}
 	if len(tokens) == 0 {
@@ -244,12 +247,8 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 	var open sourceToken
 	var closeBlock string
 	var quote byte
-	var quoteEscapes bool
 	var template []int
 	var heredocs []hereDelimiter
-	parenDepth := 0
-	shell := shellSourceFile(name, entry)
-	zsh := strings.HasPrefix(ext, ".zsh") || entry.Heredoc && zshShebang(lines)
 	hcl := ext == ".tf" || ext == ".tfvars" || ext == ".hcl" || entry.Profile == "terraform"
 	offset := 0
 	for row, line := range lines {
@@ -274,7 +273,7 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 				continue
 			}
 			if quote != 0 {
-				end := scanQuote(line, col, quote, quoteEscapes)
+				end := quoteEnd(line, col, quote)
 				if end == -1 {
 					break
 				}
@@ -290,51 +289,18 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 					continue
 				}
 			}
-			if (shell || zsh) && tail[0] == '$' && strings.HasPrefix(tail, "$'") {
-				quote, quoteEscapes = '\'', true
-				col += 2
-				continue
-			}
-			if parenDepth > 0 {
-				switch tail[0] {
-				case '(':
-					parenDepth++
-				case ')':
-					parenDepth--
-				case '\\':
-					col += 2
-					continue
-				case '\'', '"', '`':
-					quote, quoteEscapes = tail[0], tail[0] != '\''
-					col++
-					continue
-				}
-				col++
-				continue
-			}
 			switch tail[0] {
 			case '\'', '"', '`':
 				if hcl && tail[0] == '"' {
 					template = append(template, 0)
 				} else {
-					quote, quoteEscapes = tail[0], tail[0] != '\''
+					quote = tail[0]
 				}
 				col++
 				continue
 			case '\\':
 				col += 2
 				continue
-			case '(':
-				switch {
-				case (shell || zsh) && entry.Heredoc && strings.HasPrefix(tail, "(("):
-					parenDepth = 2
-				case zsh && zshGlobGroup(line, col):
-					parenDepth = 1
-				}
-				if parenDepth > 0 {
-					col += 2
-					continue
-				}
 			case '<':
 				if entry.Heredoc && strings.HasPrefix(tail, "<<") {
 					col += 2
@@ -358,7 +324,7 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 			}
 			found := false
 			for _, marker := range entry.Markers {
-				if strings.HasPrefix(tail, marker) && validHashPosition(line, col, marker, shell || zsh) {
+				if strings.HasPrefix(tail, marker) {
 					tokens = append(tokens, sourceToken{first: start + col, last: start + len(line), row: row})
 					found = true
 					break
@@ -378,50 +344,6 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 		tokens = append(tokens, open)
 	}
 	return tokens
-}
-
-func validHashPosition(line string, col int, marker string, shell bool) bool {
-	if marker != "#" || col == 0 || !shell || isSpaceByte(line[col-1]) {
-		return true
-	}
-	return shell && strings.ContainsRune(";&|()<>", rune(line[col-1]))
-}
-
-func zshShebang(lines []string) bool {
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "#!") {
-		return false
-	}
-	fields := strings.Fields(lines[0][2:])
-	if len(fields) == 0 {
-		return false
-	}
-	if filepath.Base(fields[0]) == "zsh" {
-		return true
-	}
-	if filepath.Base(fields[0]) != "env" {
-		return false
-	}
-	for _, field := range fields[1:] {
-		if strings.HasPrefix(field, "-") || strings.ContainsRune(field, '=') {
-			continue
-		}
-		return field == "zsh"
-	}
-	return false
-}
-
-func zshGlobGroup(line string, col int) bool {
-	tail := line[col:]
-	if !strings.HasPrefix(tail, "(#") || len(tail) < 3 {
-		return false
-	}
-	if tail[2] == 'q' {
-		return col > 0 && !isSpaceByte(line[col-1]) && !strings.ContainsRune(";&|<>(", rune(line[col-1]))
-	}
-	const flags = "aiIlbBmMsec"
-	group, _, closed := strings.Cut(tail[2:], ")")
-	return closed && group != "" && strings.ContainsRune(flags, rune(group[0])) &&
-		strings.IndexFunc(group, func(r rune) bool { return !strings.ContainsRune(flags+"0123456789,", r) }) == -1
 }
 
 func hclTemplateStep(stack []int, tail string) ([]int, int) {

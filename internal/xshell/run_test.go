@@ -44,7 +44,7 @@ func TestRunPipeBlamesAFailedCommandBeforeItsOutput(t *testing.T) {
 		flood + "exit 3":        "exited 3",
 		flood + "kill -KILL $$": "killed by signal 9 (killed)",
 	} {
-		if err := ExitErr(RunPipe(context.Background(), read, "bash", "-c", script)); err == nil || err.Error() != want {
+		if err := ExitErr(RunPipe(context.Background(), nil, read, "bash", "-c", script)); err == nil || err.Error() != want {
 			t.Errorf("%s: err = %v, want %q", script, err, want)
 		}
 	}
