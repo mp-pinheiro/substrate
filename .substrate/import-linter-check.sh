@@ -3,8 +3,13 @@ set -uo pipefail
 source "$SUBSTRATE_DIR/gate-lib.sh"
 
 [ -n "$(profile_files python | head -n 1)" ] || exit 0
-[ -f "$REPO_ROOT/.importlinter" ] || exit 0
-grep -Eq '^[[:space:]]*[^#;[:space:]]' "$REPO_ROOT/.importlinter" || exit 0
+[ -e "$REPO_ROOT/.importlinter" ] || [ -L "$REPO_ROOT/.importlinter" ] || exit 0
+grep -Eq '^[[:space:]]*[^#;[:space:]]' "$REPO_ROOT/.importlinter"
+case $? in
+    0) ;;
+    1) exit 0 ;;
+    *) die_infra "could not read .importlinter: the gate cannot pass blind" ;;
+esac
 
 require_bin lint-imports "pipx install import-linter"
 require_bin python3 "import-linter needs Python"
