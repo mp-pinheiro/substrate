@@ -255,7 +255,7 @@ func lexComments(name, source string, lines []string, entry config.LangEntry) []
 		start := offset
 		offset += len(line) + 1
 		if len(heredocs) > 0 {
-			if heredocs[0].closes(line) {
+			if heredocs[0].closes(line) || hcl && strings.TrimSpace(line) == heredocs[0].tag {
 				heredocs = heredocs[1:]
 			}
 			continue

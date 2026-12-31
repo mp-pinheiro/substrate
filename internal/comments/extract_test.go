@@ -568,6 +568,17 @@ func TestExtractWebpackDirectiveContexts(t *testing.T) {
 	assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "imports.ts", source), 6, 7, 9)
 }
 
+func TestTerraformHeredocsEndAtTheDelimiter(t *testing.T) {
+	scanner, lm, _ := profileScanner(t, "terraform")
+	scanner.cfg.Comment.Policy = config.PolicyDirectives
+	for _, operator := range []string{"<<", "<<-"} {
+		for _, closing := range []string{"EOT", "    EOT", "\tEOT  ", "    EOT\r"} {
+			source := "locals {\n  a = " + operator + "EOT\nEOTX\n    " + fixtureHash + " Body text\n" + closing + "\n  " + fixtureHash + " The registry owns the value.\n}\n"
+			assertAuthoredLines(t, scanCommentFixture(t, scanner, lm, "main.tf", source), 6)
+		}
+	}
+}
+
 func assertAuthoredLines(t *testing.T, scan FileScan, want ...int) {
 	t.Helper()
 	findings := byRule(scan, config.RuleAuthored)
