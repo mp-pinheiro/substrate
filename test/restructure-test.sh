@@ -92,29 +92,43 @@ cat > "$T/busy/jj" <<SH
 #!/usr/bin/env bash
 "$(type -P jj)" "\$@"
 rc=\$?
-case " \$* " in
-    *" \$COMMIT_AFTER "*)
-        cd "$T/other" && date +%N > other.txt && "$(type -P jj)" commit -m "feat: other work \$COMMIT_AFTER" >/dev/null 2>&1 || exit 99 ;;
-esac
+case " \$* " in *" \$AFTER "*) PATH="$PATH" bash -c "\$MEANWHILE" >/dev/null 2>&1 || exit 99 ;; esac
 exit "\$rc"
 SH
 chmod +x "$T/busy/jj"
+attempt=0
 refuse_squash() {
-    local moment="$1" expected="$2"
-    shift 2
-    if PATH="$T/busy:$PATH" COMMIT_AFTER="$moment" substrate-engine restructure --op squash --revision "$newest" "$@" \
-        --message 'refactor(shell): print words' --allow-change "$oldest" --allow-change "$newest" > "$T/out" 2>&1; then
+    local moment="$1" meanwhile="$2" expected="$3"
+    shift 3
+    attempt=$((attempt + 1))
+    if PATH="$T/busy:$PATH" AFTER="$moment" MEANWHILE="$meanwhile" substrate-engine restructure --op squash --revision "$newest" "$@" \
+        --message "refactor(shell): print words $attempt" --allow-change "$oldest" --allow-change "$newest" > "$T/out" 2>&1; then
         fail "a squash that must fail succeeded after $moment"
     fi
     grep -q "$expected" "$T/out" || fail "the failed squash did not report '$expected': $(cat "$T/out")"
     [ -z "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "a failed squash left conflicts in the repository"
-    [ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "a failed squash rewrote the commits"
     grep -q six two.sh || fail "a failed squash changed the working copy"
+}
+for moment in squash 'conflicts()'; do
+    into=(--into "$oldest")
+    expected="produced conflicts in ${oldest:0:12}; its changes were undone\$"
+    [ "$moment" = squash ] || { into=(); expected='squash requires --into; nothing was changed'; }
+    refuse_squash "$moment" "cd '$T/other' && date +%N > other.txt && jj commit -m 'feat: other work $moment'" "$expected" "${into[@]}"
+    [ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "a failed squash rewrote the commits"
     [ "$(jj log -r "description(substring:\"other work $moment\")" --no-graph -T '"found"')" = found ] \
         || fail "a failed squash discarded a commit that another workspace made after $moment"
-}
-refuse_squash squash "produced conflicts in ${oldest:0:12}; its changes were undone" --into "$oldest"
-refuse_squash 'conflicts()' 'squash requires --into; nothing was changed'
+done
+parents=$(jj log -r '::@-' --no-graph -T 'commit_id ++ "\n"')
+refuse_squash squash 'echo "echo edited" >> two.sh' 'its changes were undone$' --into "$oldest"
+grep -q edited two.sh && [ "$(jj diff --name-only)" = two.sh ] || fail "undoing a squash lost a file edit: $(cat two.sh)"
+[ "$(jj log -r '::@-' --no-graph -T 'commit_id ++ "\n"')" = "$parents" ] || fail "undoing a squash around a file edit rewrote the commits"
+[ -z "$(jj log -r 'all()' --no-graph -T 'if(divergent, change_id)')" ] || fail "undoing a squash left two versions of a commit"
+jj restore two.sh >/dev/null 2>&1 || fail "the edited file could not be restored"
+middle=$(jj log -r @-- --no-graph -T 'change_id')
+undisturbed=$(jj op log -n 1 --no-graph -T 'id.short(64)')
+refuse_squash squash "jj describe -r $middle -m 'refactor(shell): rename five'" "jj shows two versions of ${middle:0:12}" --into "$oldest"
+jj op restore "$undisturbed" >/dev/null 2>&1 || fail "the fixture could not be reset"
+stack=$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')
 jj duplicate "$newest" --destination "$seed_change" >/dev/null 2>&1 || fail "unrelated conflict fixture failed"
 [ -n "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "the unrelated fixture has no conflict"
 substrate-engine restructure --op describe --revision "$newest" --message 'refactor(shell): print the last word' \

@@ -103,6 +103,13 @@ cp large1.js large2.js
 printf '%s\n' large1.js large2.js > "$T/long-inventory"
 run_duplication 0
 jq -e '.value > 0' "$T/long-metrics" >/dev/null || fail "jscpd skipped files larger than 1 MB"
+printf '{"jscpd":{"maxSize":"1mb"}}\n' > package.json
+for settings in '{}' '{"maxSize":100}' '[]' 'null' 'not json'; do
+    printf '%s\n' "$settings" > .jscpd.json
+    run_duplication 0
+    jq -e '.value > 0' "$T/long-metrics" >/dev/null || fail "a size limit that jscpd ignores hid duplicates: $settings"
+done
+rm .jscpd.json package.json
 for name in .jscpd.json package.json; do
     for setting in '"ignore":["**/large2.js"]' '"maxSize":"1mb"'; do
         settings="{$setting}"

@@ -1,388 +1,91 @@
 package policy
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
 
-const (
-	codeName     = 'n'
-	codeString   = 's'
-	codeTemplate = 't'
-	maxCodePath  = 4096
+	"github.com/mp-pinheiro/substrate/internal/lazyre"
 )
 
 var (
-	codeFiles  = wordSet(`os shutil fs fsp promises Deno File FileUtils IO Bun`)
-	codeWrites = wordSet(`remove unlink unlinkSync rename renameSync replace truncate truncateSync chmod chmodSync
-		chown rmdir mkdir mkdirSync makedirs rmtree rm rmSync writeFile writeFileSync appendFile appendFileSync
-		writeTextFile writeTextFileSync delete touch createWriteStream file_put_contents write copy copy2
-		copytree copyfile copyFile copyFileSync move mv cp cpSync symlink symlinkSync link linkSync`)
+	reShellVariable = lazyre.MustCompile(`\$[A-Za-z_{]`)
+	codeFiles       = wordSet(`os shutil fs fsp promises Deno File FileUtils IO Bun`)
+	codeWrites      = wordSet(`remove unlink unlinkSync rename renameSync replace truncate truncateSync chmod chmodSync
+		chown rmdir mkdir mkdirSync makedirs rmtree rm rm_f rm_r rm_rf rmSync writeFile writeFileSync appendFile
+		appendFileSync writeTextFile writeTextFileSync delete touch createWriteStream file_put_contents write copy
+		copy2 copytree copyfile copyFile copyFileSync move mv cp cp_r cpSync symlink symlinkSync link linkSync`)
 	codeBareWrites = wordSet(`unlink unlinkSync renameSync truncateSync chmodSync mkdirSync makedirs rmtree rmSync
 		writeFile writeFileSync appendFile appendFileSync createWriteStream file_put_contents copytree copyfile
 		copyFile copyFileSync cpSync symlinkSync linkSync`)
 	codeStatements  = wordSet(`unlink rename copy mkdir rmdir touch chmod`)
 	codeModules     = wordSet(`fs node:fs fs/promises node:fs/promises fs-extra`)
+	codeOpens       = wordSet(`open openSync fopen`)
+	codeOpeners     = wordSet(`os io codecs gzip bz2 lzma tarfile builtins aiofiles fs fsp promises File IO`)
 	codeShells      = wordSet(`system popen exec execSync execFile execFileSync run call check_call check_output Popen getoutput spawn spawnSync execute`)
-	codeRunners     = wordSet(`os subprocess sp child_process childProcess cp Bun Kernel`)
-	codeDest        = wordSet(`copy copy2 copytree copyfile copyFile copyFileSync cp cpSync symlink symlinkSync link linkSync`)
+	codeRunners     = wordSet(`os io IO subprocess sp child_process childProcess cp Bun Kernel`)
+	codeDest        = wordSet(`copy copy2 copytree copyfile copyFile copyFileSync cp cp_r cpSync symlink symlinkSync link linkSync`)
 	codeTwoTargets  = wordSet(`rename renameSync replace move mv`)
-	codePathMethods = wordSet(`write_text write_bytes unlink touch rename replace chmod rmdir mkdir open`)
+	codePathMethods = wordSet(`write_text write_bytes unlink touch rename replace chmod rmdir mkdir`)
+	codeModifiers   = wordSet(`or and if unless while until for foreach do`)
 )
-
-type codeToken struct {
-	text string
-	kind byte
-	span int
-}
-
-func scanInlineCode(code, lang string) []codeToken {
-	var tokens []codeToken
-	var stack []int
-	prefix := ""
-	for i := 0; i < len(code); {
-		start := i
-		ch := code[i]
-		i++
-		switch {
-		case ch == ' ' || ch == '\t' || ch == '\r':
-			continue
-		case ch == '#' && (lang == "python" || lang == "ruby" || lang == "perl" || lang == "awk") ||
-			ch == '/' && i < len(code) && code[i] == '/' && lang != "python":
-			if end := strings.IndexByte(code[i:], '\n'); end >= 0 {
-				i += end
-			} else {
-				return tokens
-			}
-			continue
-		case ch == '/' && i < len(code) && code[i] == '*' && lang != "python":
-			if end := strings.Index(code[i+1:], "*/"); end >= 0 {
-				i += end + 3
-				continue
-			}
-			return tokens
-		case ch == '\'' || ch == '"' || ch == '`':
-			delimiter := code[start:i]
-			if lang == "python" && strings.HasPrefix(code[i:], delimiter+delimiter) {
-				i += 2
-				delimiter = code[start:i]
-			}
-			from := i
-			for i < len(code) && !strings.HasPrefix(code[i:], delimiter) {
-				if code[i] == '\\' && i+1 < len(code) {
-					i++
-				}
-				i++
-			}
-			if i == len(code) {
-				return tokens
-			}
-			value := code[from:i]
-			if strings.Contains(value, `\`) && !strings.ContainsAny(prefix, "rR") {
-				value = ansiCString(value)
-			}
-			i += len(delimiter)
-			kind := byte(codeString)
-			switch {
-			case ch == '`' && (lang == "ruby" || lang == "perl"):
-				kind = ch
-			case ch == '`' && strings.Contains(value, "${"), strings.ContainsAny(prefix, "fF") && strings.Contains(value, "{"):
-				kind = codeTemplate
-			}
-			prefix = ""
-			tokens = append(tokens, codeToken{kind: kind, text: value})
-			continue
-		case isNameStart(ch):
-			for i < len(code) && isNameChar(code[i]) {
-				i++
-			}
-			if lang == "python" && i < len(code) && (code[i] == '\'' || code[i] == '"') && i-start < 3 && strings.Trim(code[start:i], "bBfFrRuU") == "" {
-				prefix = code[start:i]
-				continue
-			}
-			tokens = append(tokens, codeToken{kind: codeName, text: code[start:i]})
-			continue
-		case ch == '(' || ch == '[' || ch == '{':
-			stack = append(stack, len(tokens))
-		case ch == ')' || ch == ']' || ch == '}':
-			if n := len(stack); n > 0 {
-				open := stack[n-1]
-				stack = stack[:n-1]
-				if strings.IndexByte("([{", tokens[open].kind) == strings.IndexByte(")]}", ch) {
-					tokens[open].span = len(tokens) - open
-					tokens = append(tokens, codeToken{kind: ch, span: open - len(tokens)})
-					continue
-				}
-			}
-		}
-		tokens = append(tokens, codeToken{kind: ch})
-	}
-	return tokens
-}
-
-func trimCodeLines(tokens []codeToken) []codeToken {
-	for len(tokens) > 0 && tokens[0].kind == '\n' {
-		tokens = tokens[1:]
-	}
-	for len(tokens) > 0 && tokens[len(tokens)-1].kind == '\n' {
-		tokens = tokens[:len(tokens)-1]
-	}
-	return tokens
-}
-
-func nextCodeArg(tokens []codeToken) (arg, rest []codeToken) {
-	for i := 0; i < len(tokens); i++ {
-		if tokens[i].kind == ',' {
-			return trimCodeLines(tokens[:i]), trimCodeLines(tokens[i+1:])
-		}
-		i += max(tokens[i].span, 0)
-	}
-	return trimCodeLines(tokens), nil
-}
-
-type codeText struct {
-	text string
-	path bool
-}
-
-type codeScope struct {
-	home string
-	vars map[string]codeText
-}
-
-func codeNames(tokens []codeToken, names ...string) bool {
-	if len(tokens) < 2*len(names)-1 {
-		return false
-	}
-	for i, name := range names {
-		if tokens[2*i].text != name || tokens[2*i].kind != codeName || i > 0 && tokens[2*i-1].kind != '.' {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *codeScope) expand(value string) string {
-	if value == "~" || strings.HasPrefix(value, "~/") {
-		return s.home + value[1:]
-	}
-	return value
-}
-
-func (s *codeScope) join(tokens []codeToken) (codeText, bool) {
-	joined := ""
-	for len(tokens) > 0 {
-		var arg []codeToken
-		arg, tokens = nextCodeArg(tokens)
-		part, ok := s.value(arg)
-		if !ok {
-			return codeText{}, false
-		}
-		if joined == "" || strings.HasPrefix(part.text, "/") {
-			joined = part.text
-		} else {
-			joined = strings.TrimSuffix(joined, "/") + "/" + part.text
-		}
-	}
-	return codeText{text: joined, path: true}, joined != ""
-}
-
-func (s *codeScope) primary(tokens []codeToken) (codeText, int, bool) {
-	if len(tokens) == 0 {
-		return codeText{}, 0, false
-	}
-	first := tokens[0]
-	switch first.kind {
-	case codeString:
-		return codeText{text: first.text}, 1, true
-	case codeTemplate:
-		text, ok := s.template(first.text)
-		return codeText{text: text}, 1, ok
-	case '(':
-		if first.span <= 0 {
-			return codeText{}, 0, false
-		}
-		inner, ok := s.value(tokens[1:first.span])
-		return inner, first.span + 1, ok
-	case codeName:
-	default:
-		return codeText{}, 0, false
-	}
-	at := 0
-	if codeNames(tokens, "pathlib", "Path") {
-		at = 2
-	}
-	call := func(i int) []codeToken {
-		if i < len(tokens) && tokens[i].kind == '(' && tokens[i].span > 0 {
-			return tokens[i+1 : i+tokens[i].span]
-		}
-		return nil
-	}
-	closed := func(i int) (int, bool) {
-		ok := i < len(tokens) && tokens[i].kind == '(' && tokens[i].span > 0
-		if !ok {
-			return 0, false
-		}
-		return i + tokens[i].span + 1, true
-	}
-	switch {
-	case codeNames(tokens[at:], "Path", "home"):
-		end, ok := closed(at + 3)
-		return codeText{text: s.home, path: true}, end, ok && s.home != ""
-	case tokens[at].text == "Path":
-		end, ok := closed(at + 1)
-		if !ok {
-			return codeText{}, 0, false
-		}
-		joined, ok := s.join(call(at + 1))
-		return joined, end, ok
-	case codeNames(tokens, "os", "path", "join"), codeNames(tokens, "os", "path", "expanduser"):
-		end, ok := closed(5)
-		if !ok {
-			return codeText{}, 0, false
-		}
-		joined, ok := s.join(call(5))
-		return codeText{text: s.expand(joined.text)}, end, ok
-	case codeNames(tokens, "path", "join"), codeNames(tokens, "path", "resolve"):
-		end, ok := closed(3)
-		if !ok {
-			return codeText{}, 0, false
-		}
-		joined, ok := s.join(call(3))
-		return codeText{text: joined.text}, end, ok
-	case codeNames(tokens, "os", "homedir"):
-		end, ok := closed(3)
-		return codeText{text: s.home}, end, ok && s.home != ""
-	case first.text == "homedir":
-		end, ok := closed(1)
-		return codeText{text: s.home}, end, ok && s.home != ""
-	case codeNames(tokens, "process", "env", "HOME"):
-		return codeText{text: s.home}, 5, s.home != ""
-	case codeNames(tokens, "os", "environ") && len(tokens) > 5 && tokens[3].kind == '[' && tokens[3].span == 2 && tokens[4].text == "HOME":
-		return codeText{text: s.home}, 6, s.home != ""
-	}
-	known, ok := s.vars[first.text]
-	return known, 1, ok
-}
-
-func (s *codeScope) template(text string) (string, bool) {
-	var out strings.Builder
-	for {
-		open := strings.IndexByte(text, '{')
-		if open < 0 {
-			out.WriteString(text)
-			return out.String(), true
-		}
-		end := strings.IndexByte(text[open:], '}')
-		if end < 0 {
-			return "", false
-		}
-		name := text[open+1 : open+end]
-		known, ok := s.vars[name]
-		if !ok {
-			return "", false
-		}
-		out.WriteString(strings.TrimSuffix(text[:open], "$"))
-		out.WriteString(known.text)
-		text = text[open+end+1:]
-	}
-}
-
-func (s *codeScope) value(tokens []codeToken) (codeText, bool) {
-	tokens = trimCodeLines(tokens)
-	if len(tokens) >= 3 && tokens[0].kind == codeName && tokens[1].kind == '=' {
-		tokens = trimCodeLines(tokens[2:])
-	}
-	left, at, ok := s.primary(tokens)
-	for ok && at < len(tokens) {
-		op := tokens[at].kind
-		if op == '.' && left.path && at+2 < len(tokens) && tokens[at+2].kind == '(' && tokens[at+2].span == 1 {
-			switch tokens[at+1].text {
-			case "expanduser":
-				left.text = s.expand(left.text)
-			case "resolve", "absolute":
-			default:
-				return codeText{}, false
-			}
-			at += 4
-			continue
-		}
-		if op != '+' && (op != '/' || !left.path) {
-			return codeText{}, false
-		}
-		right, used, known := s.primary(tokens[at+1:])
-		switch {
-		case !known:
-			return codeText{}, false
-		case op == '+':
-			left.text += right.text
-		case strings.HasPrefix(right.text, "/"):
-			left.text = right.text
-		default:
-			left.text = strings.TrimSuffix(left.text, "/") + "/" + right.text
-		}
-		at += used + 1
-	}
-	return left, ok
-}
-
-func (s *codeScope) writeMode(arg []codeToken) bool {
-	mode, _ := s.value(arg)
-	return mode.text != "" && (strings.IndexByte("wax>", mode.text[0]) >= 0 || mode.text[0] == 'r' && strings.Contains(mode.text, "+"))
-}
-
-func codeAssignment(tokens []codeToken, at int) ([]codeToken, bool) {
-	if at+2 >= len(tokens) || tokens[at+1].kind != '=' || tokens[at+2].kind == '=' {
-		return nil, false
-	}
-	if at > 0 {
-		prev := tokens[at-1]
-		if prev.kind != ';' && prev.kind != '\n' && prev.text != "const" && prev.text != "let" && prev.text != "var" {
-			return nil, false
-		}
-	}
-	return codeStatement(tokens, at+2), true
-}
-
-func codeStatement(tokens []codeToken, from int) []codeToken {
-	end := from
-	for end < len(tokens) && tokens[end].kind != ';' && tokens[end].kind != '\n' {
-		end += 1 + max(0, tokens[end].span)
-	}
-	return tokens[from:min(end, len(tokens))]
-}
 
 func (j *judge) codeWrites(code, lang string, env *shEnv) {
 	if code == "" {
 		return
 	}
-	scope := &codeScope{home: j.homeDir(env), vars: map[string]codeText{}}
+	env = env.clone()
+	scope := &codeScope{judge: j, env: env, lang: lang, spawns: strings.Contains(code, "child_process"), vars: map[string]codeText{}}
 	tokens := scanInlineCode(code, lang)
 	for i, token := range tokens {
-		if token.kind == '`' {
+		scope.bind(tokens, i)
+		switch {
+		case token.kind == '`':
 			j.nested(token.text, env.clone())
-		}
-		if token.kind != codeName {
-			continue
-		}
-		if expr, ok := codeAssignment(tokens, i); ok {
-			if known, ok := scope.value(expr); ok {
-				scope.vars[token.text] = known
-			} else {
-				delete(scope.vars, token.text)
+		case codeScripts()[lang] && (token.kind == codeString || token.kind == codeTemplate) && codeKind(tokens, i-1) == '$' && codeKind(tokens, i+1) != '.':
+			if command, ok := scope.value(tokens[i : i+1]); ok {
+				j.nested(command.text, env.clone())
 			}
+		}
+		if token.kind != codeName || i+1 == len(tokens) {
+			continue
 		}
 		if lang == "awk" && (token.text == "print" || token.text == "printf") {
 			j.awkCodeOutput(tokens[i+1:], scope, env)
 		}
-		if i+1 >= len(tokens) {
-			continue
-		}
 		next := tokens[i+1]
-		statement := lang == "perl" && token.text == "open" ||
+		statement := lang == "perl" && token.text == "open" || (lang == "perl" || lang == "ruby") && token.text == "chdir" ||
 			(lang == "perl" || lang == "ruby" || lang == "lua") && next.kind == codeString
 		if next.kind == '(' && next.span > 0 {
-			j.codeCall(tokens, i, tokens[i+2:i+1+next.span], lang, scope, env)
+			j.codeCall(tokens, i, tokens[i+2:i+1+next.span], scope, env)
 		} else if statement {
-			j.codeCall(tokens, i, codeStatement(tokens, i+1), lang, scope, env)
+			j.codeCall(tokens, i, codeOperands(codeStatement(tokens, i+1)), scope, env)
 		}
+	}
+}
+
+func codeOperands(tokens []codeToken) []codeToken {
+	for i := 0; i < len(tokens); i++ {
+		double := codeKind(tokens, i+1) == tokens[i].kind && (tokens[i].kind == '|' || tokens[i].kind == '&')
+		if double || tokens[i].kind == codeName && codeModifiers()[tokens[i].text] {
+			return tokens[:i]
+		}
+		i += max(0, tokens[i].span)
+	}
+	return tokens
+}
+
+func codeChainStart(tokens []codeToken, at int) int {
+	for {
+		if tokens[at].span < 0 {
+			at += tokens[at].span
+			if codeKind(tokens, at-1) == codeName {
+				at--
+			}
+		}
+		if at < 2 || tokens[at-1].kind != '.' {
+			return at
+		}
+		at -= 2
 	}
 }
 
@@ -391,73 +94,94 @@ func (s *codeScope) receiver(tokens []codeToken, at int) (name string, known cod
 		return "", codeText{}
 	}
 	last := tokens[at-2]
-	switch last.kind {
-	case codeName:
+	switch {
+	case last.kind == codeName && codeKind(tokens, at-3) != '.':
 		return last.text, s.vars[last.text]
-	case ')':
-	default:
+	case last.kind == codeName:
+		return last.text, codeText{}
+	case last.kind != ')' || last.span >= 0:
 		return ".", codeText{}
 	}
-	open := at - 2 + last.span
-	if open < 0 || last.span >= 0 {
-		return ")", codeText{}
-	}
-	if open > 0 && tokens[open-1].kind == codeName {
-		open--
-		if tokens[open].text == "require" {
-			if module, ok := s.value(tokens[open+2 : at-2]); ok {
-				if codeModules()[module.text] {
-					return "fs", codeText{}
-				}
-				return strings.TrimPrefix(module.text, "node:"), codeText{}
-			}
+	open := codeChainStart(tokens, at-2)
+	if tokens[open].text == "require" && open+1 == at-2+last.span {
+		module, _ := s.value(tokens[open+2 : at-2])
+		if codeModules()[module.text] {
+			return "fs", codeText{}
 		}
-		if open > 1 && tokens[open-1].kind == '.' {
-			open -= 2
-		}
+		return strings.TrimPrefix(module.text, "node:"), codeText{}
 	}
-	if value, ok := s.value(tokens[open : at-1]); ok {
-		known = value
-	}
+	known, _ = s.value(tokens[open : at-1])
 	return ")", known
 }
 
-func (j *judge) codeCall(tokens []codeToken, at int, args []codeToken, lang string, scope *codeScope, env *shEnv) {
+func (s *codeScope) openMode(args []codeToken, positional bool) string {
+	for first := true; len(args) > 0; first = false {
+		var arg []codeToken
+		arg, args = nextCodeArg(args)
+		name, value := codeKeyword(arg)
+		if name != "mode" && (name != "" || !first || !positional) {
+			continue
+		}
+		if mode, ok := s.value(value); ok {
+			return mode.text
+		}
+		if codeKind(value, 0) == codeString {
+			return value[0].text
+		}
+	}
+	return ""
+}
+
+func codeModeWrites(mode string) bool {
+	return mode != "" && (strings.IndexByte("wax>", mode[0]) >= 0 || strings.Contains(mode, "+"))
+}
+
+func (s *codeScope) runsCommand(name, receiver string) bool {
+	switch {
+	case !codeShells()[name]:
+		return false
+	case codeRunners()[receiver]:
+		return true
+	case receiver != "" || name == "run" || name == "call" || name == "execute":
+		return false
+	case codeScripts()[s.lang]:
+		return s.spawns
+	}
+	return name != "exec" || s.lang != "python"
+}
+
+func (j *judge) codeCall(tokens []codeToken, at int, args []codeToken, scope *codeScope, env *shEnv) {
 	name := tokens[at].text
 	receiver, known := scope.receiver(tokens, at)
 	first, rest := nextCodeArg(args)
-	second, rest := nextCodeArg(rest)
-	writes := codeFiles()[receiver] && codeWrites()[name] ||
-		receiver == "" && (codeBareWrites()[name] || (lang == "perl" || lang == "php") && codeStatements()[name])
+	writes := codeBareWrites()[name] || codeFiles()[receiver] && codeWrites()[name] ||
+		receiver == "" && scope.sigils() && codeStatements()[name]
 	add := func(arg []codeToken) {
+		_, arg = codeKeyword(arg)
 		if path, ok := scope.value(arg); ok {
 			j.codePath(path.text, env)
 		}
 	}
+	second, _ := nextCodeArg(rest)
 	switch {
-	case codeShells()[name] && (codeRunners()[receiver] || receiver == "" && name != "run" && name != "call" && name != "execute"):
+	case name == "chdir":
+		dir, ok := scope.value(first)
+		codeDirectory(env, dir.text, ok)
+	case scope.runsCommand(name, receiver):
 		j.codeShell(name, receiver, args, scope, env)
-	case name == "open" && known.path:
-		if scope.writeMode(first) {
+	case known.path && codeOpens()[name]:
+		if codeModeWrites(scope.openMode(args, true)) {
 			j.codePath(known.text, env)
-		}
-	case name == "open" && lang == "perl":
-		third, _ := nextCodeArg(rest)
-		if !scope.writeMode(second) {
-			return
-		}
-		if mode, _ := scope.value(second); len(third) == 0 {
-			j.codePath(strings.TrimLeft(mode.text, "+> "), env)
-		} else {
-			add(third)
-		}
-	case name == "open":
-		if scope.writeMode(second) {
-			add(first)
 		}
 	case known.path && codePathMethods()[name]:
 		j.codePath(known.text, env)
 		if codeTwoTargets()[name] {
+			add(first)
+		}
+	case codeOpens()[name] && scope.lang == "perl":
+		j.perlOpen(rest, scope, env)
+	case codeOpens()[name] && (receiver == "" || codeOpeners()[receiver]):
+		if codeModeWrites(scope.openMode(rest, true)) {
 			add(first)
 		}
 	case !writes:
@@ -471,9 +195,32 @@ func (j *judge) codeCall(tokens []codeToken, at int, args []codeToken, lang stri
 	}
 }
 
+func (j *judge) perlOpen(args []codeToken, scope *codeScope, env *shEnv) {
+	first, rest := nextCodeArg(args)
+	mode, _ := scope.value(first)
+	target, _ := nextCodeArg(rest)
+	writes := strings.HasPrefix(mode.text, ">") || strings.HasPrefix(mode.text, "+")
+	if len(target) == 0 && writes {
+		j.codePath(strings.TrimLeft(mode.text, "+<> "), env)
+	} else if path, ok := scope.value(target); ok && writes {
+		j.codePath(path.text, env)
+	}
+}
+
 func (j *judge) codePath(path string, env *shEnv) {
-	if len(path) < maxCodePath && !strings.Contains(path, "\n") {
+	if len(path) < maxCodePath && !strings.Contains(path, "\n") && !reShellVariable.MatchString(path) {
 		j.add(j.classifyValue(path, false, env))
+	}
+}
+
+func codeDirectory(env *shEnv, dir string, known bool) {
+	switch {
+	case !known:
+		env.cwd, env.state = "", cwdOutside
+	case filepath.IsAbs(dir):
+		env.cwd, env.state = filepath.Clean(dir), cwdKnown
+	case env.state == cwdKnown:
+		env.cwd = filepath.Join(env.cwd, dir)
 	}
 }
 
@@ -482,14 +229,20 @@ func (j *judge) awkCodeOutput(tokens []codeToken, scope *codeScope, env *shEnv) 
 		switch tokens[i].kind {
 		case ';', '\n', '}':
 			return
-		case '>':
-			if tokens[i+1].kind == '>' {
+		case '>', '|':
+			piped := tokens[i].kind == '|'
+			if tokens[i+1].kind == tokens[i].kind {
 				i++
 			}
-			if i+1 < len(tokens) {
-				if path, ok := scope.value(tokens[i+1 : i+2]); ok {
-					j.codePath(path.text, env)
-				}
+			if end := codeKind(tokens, i+2); end != 0 && strings.IndexByte(";\n}", end) < 0 {
+				return
+			}
+			value, ok := scope.value(tokens[min(i+1, len(tokens)):min(i+2, len(tokens))])
+			switch {
+			case ok && piped:
+				j.nested(value.text, env.clone())
+			case ok:
+				j.codePath(value.text, env)
 			}
 			return
 		}
@@ -499,16 +252,69 @@ func (j *judge) awkCodeOutput(tokens []codeToken, scope *codeScope, env *shEnv) 
 
 func (j *judge) codeShell(name, receiver string, args []codeToken, scope *codeScope, env *shEnv) {
 	first, rest := nextCodeArg(args)
+	env = env.clone()
+	scope.commandOptions(rest, env, false)
+	_, first = codeKeyword(first)
 	second, _ := nextCodeArg(rest)
 	command, ok := scope.value(first)
 	switch {
 	case !ok:
 		j.codeArgv(nil, first, scope, env)
-	case len(second) > 0 && second[0].kind == '[':
+	case codeKind(second, 0) == '[':
 		j.codeArgv([]string{command.text}, second, scope, env)
-	case receiver != "subprocess" || name == "getoutput" || codeShellFlag(rest):
-		j.nested(command.text, env.clone())
+	case receiver != "subprocess" && receiver != "sp" || name == "getoutput" || codeShellFlag(rest):
+		j.nested(command.text, env)
 	}
+}
+
+func (s *codeScope) commandOptions(options []codeToken, env *shEnv, object bool) {
+	scripts := codeScripts()[s.lang]
+	for len(options) > 0 {
+		var arg []codeToken
+		arg, options = nextCodeArg(options)
+		first, second := codeKind(arg, 0), codeKind(arg, 1)
+		switch {
+		case len(arg) > 2 && (first == codeName || first == codeString) && (second == '=' || second == ':'):
+			s.commandOption(arg[0].text, arg[2:], env)
+		case scripts && first == '{' && arg[0].span == len(arg)-1 && !object:
+			s.commandOptions(arg[1:len(arg)-1], env, true)
+		case scripts && first == codeName && len(arg) == 1 && (!object || arg[0].text == "cwd"):
+			s.commandOption("cwd", arg, env)
+		case scripts && first == '.' && second == '.', s.lang == "python" && first == '*' && second == '*':
+			codeDirectory(env, "", false)
+		}
+	}
+}
+
+func (s *codeScope) commandOption(name string, value []codeToken, env *shEnv) {
+	known, ok := s.value(value)
+	switch name {
+	case "cwd", "chdir":
+		codeDirectory(env, known.text, ok)
+	case "env":
+		if len(value) == 1 {
+			codeHome(env, "", false)
+		}
+		for i, token := range value {
+			if kind := codeKind(value, i+1); token.text == "HOME" && (kind == ':' || kind == '=') {
+				home, _ := nextCodeArg(value[i+2:])
+				if end := codeGroupEnd(home); end >= 0 {
+					home = home[:end]
+				}
+				known, ok = s.value(home)
+				codeHome(env, known.text, ok)
+			}
+		}
+	}
+}
+
+func codeGroupEnd(tokens []codeToken) int {
+	for i, token := range tokens {
+		if token.span < 0 && i+token.span < 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 func codeShellFlag(args []codeToken) bool {
@@ -521,7 +327,7 @@ func codeShellFlag(args []codeToken) bool {
 }
 
 func (j *judge) codeArgv(words []string, list []codeToken, scope *codeScope, env *shEnv) {
-	if j.depth >= maxNestDepth || len(list) < 2 || list[0].kind != '[' || list[0].span != len(list)-1 {
+	if j.depth >= maxNestDepth || codeKind(list, 0) != '[' || list[0].span != len(list)-1 {
 		return
 	}
 	for args := list[1 : len(list)-1]; len(args) > 0; {

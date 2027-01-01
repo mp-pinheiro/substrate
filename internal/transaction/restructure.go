@@ -114,7 +114,7 @@ func runRestructure(ctx context.Context, stop interruption, repo *vcs.Repo, meta
 		return ExitPreflight
 	}
 
-	own := &ownOperations{repo: repo, before: opBefore}
+	own := &ownOperations{repo: repo, before: opBefore, tip: tipBefore}
 	if err := executeRestructure(ctx, own, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore); err != nil {
 		outcome, undoErr := own.undo(context.WithoutCancel(ctx))
 		if undoErr != nil {
@@ -241,6 +241,7 @@ func rsUsage() {
 type ownOperations struct {
 	repo     *vcs.Repo
 	before   string
+	tip      string
 	commands []string
 }
 
@@ -284,7 +285,41 @@ func (o *ownOperations) undo(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("jj op revert %.12s: %w", id, err)
 		}
 	}
+	if err := o.replaceTip(ctx); err != nil {
+		return "", err
+	}
+	if doubled := setDifferenceSorted(o.divergent(ctx, "--at-operation", o.before), o.divergent(ctx)); len(doubled) != 0 {
+		return "its changes were undone, and jj shows two versions of " + strings.Join(doubled, ", ") + " because that commit changed meanwhile", nil
+	}
 	return "its changes were undone", nil
+}
+
+func (o *ownOperations) divergent(ctx context.Context, flags ...string) []string {
+	res, err := xshell.RunInC(ctx, o.repo.Root, "jj", append(flags, "log", "--no-graph", "-r", "mutable()", "-T", `if(divergent, change_id.short() ++ "\n")`)...)
+	if err != nil || res.Code != 0 {
+		return nil
+	}
+	return slices.Compact(splitNonEmpty(string(res.Stdout)))
+}
+
+func (o *ownOperations) replaceTip(ctx context.Context) error {
+	res, err := xshell.RunInC(ctx, o.repo.Root, "jj", "log", "--no-graph", "-r", "("+o.tip+" & ::visible_heads()) ~ @", "-T", "if(divergent, change_id)")
+	if err = xshell.Check(res, err); err != nil {
+		return fmt.Errorf("jj log: %w", err)
+	}
+	change := strings.TrimSpace(string(res.Stdout))
+	if change == "" {
+		return nil
+	}
+	for _, args := range [][]string{
+		{"rebase", "-s", "change_id(" + change + ") ~ " + o.tip, "-d", "parents(" + o.tip + ")"},
+		{"abandon", o.tip},
+	} {
+		if err := xshell.Check(xshell.RunIn(ctx, o.repo.Root, "jj", args...)); err != nil {
+			return fmt.Errorf("jj %s: %w", args[0], err)
+		}
+	}
+	return nil
 }
 
 func executeRestructure(ctx context.Context, own *ownOperations, metadataDir string, opts restructureOpts, targetChange string, allowedChanges []string, pendingBefore, tipBefore string) error {
