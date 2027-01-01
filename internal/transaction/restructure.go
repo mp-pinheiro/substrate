@@ -114,6 +114,10 @@ func runRestructure(ctx context.Context, stop interruption, repo *vcs.Repo, meta
 	}
 
 	if err := executeRestructure(ctx, repo, repo.Root, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore, opBefore); err != nil {
+		if restoreErr := restoreOperation(context.WithoutCancel(ctx), repo, opBefore); restoreErr != nil {
+			logx.Err().Line("restructure failed: %v; the repository was not restored: %v\nnext: run jj op restore %s", err, restoreErr, opBefore[:12])
+			return 1
+		}
 		logx.Err().Line("restructure failed: %v; repository restored to operation %s", err, opBefore[:12])
 		return 1
 	}
@@ -233,6 +237,10 @@ func rsUsage() {
 
 func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir string, opts restructureOpts, targetChange string, allowedChanges []string, pendingBefore, tipBefore, opBefore string) error {
 	var newChanges []string
+	conflictsBefore, err := conflictedChanges(ctx, repo)
+	if err != nil {
+		return err
+	}
 
 	switch opts.op {
 	case "split":
@@ -242,19 +250,16 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 		childrenBefore, _ := childrenChanges(ctx, repo, targetChange)
 		res, err := xshell.RunIn(ctx, repo.Root, "jj", append([]string{"split", "-r", targetChange, "-m", opts.message, "--"}, vcs.JJPrefixPatterns(opts.paths)...)...)
 		if err != nil || res.Code != 0 {
-			rollback(ctx, repo, opBefore)
 			return fmt.Errorf("jj split rejected the transaction")
 		}
 		childrenAfter, _ := childrenChanges(ctx, repo, targetChange)
 		remainder := setDifferenceSorted(childrenBefore, childrenAfter)
 		if len(remainder) != 1 {
-			rollback(ctx, repo, opBefore)
 			return fmt.Errorf("could not identify the remainder commit")
 		}
 		if opts.message2 != "" {
 			res, err := xshell.RunIn(ctx, repo.Root, "jj", "describe", "-r", remainder[0], "-m", opts.message2)
 			if err != nil || res.Code != 0 {
-				rollback(ctx, repo, opBefore)
 				return fmt.Errorf("jj describe rejected the remainder message")
 			}
 		}
@@ -263,7 +268,6 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 	case "describe":
 		res, err := xshell.RunIn(ctx, repo.Root, "jj", "describe", "-r", targetChange, "-m", opts.message)
 		if err != nil || res.Code != 0 {
-			rollback(ctx, repo, opBefore)
 			return fmt.Errorf("jj describe rejected the transaction")
 		}
 
@@ -283,19 +287,26 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 		}
 		res, err := xshell.RunIn(ctx, repo.Root, "jj", "squash", "--from", targetChange, "--into", destChange, "-m", opts.message)
 		if err != nil || res.Code != 0 {
-			rollback(ctx, repo, opBefore)
 			return fmt.Errorf("jj squash rejected the transaction")
 		}
 	}
 
-	if hasConflicts, _ := jjHasConflicts(ctx, repo); hasConflicts {
-		return fmt.Errorf("the operation produced conflicts")
+	conflictsAfter, err := conflictedChanges(ctx, repo)
+	if err != nil {
+		return err
+	}
+	if conflicts := setDifferenceSorted(conflictsBefore, conflictsAfter); len(conflicts) != 0 {
+		return fmt.Errorf("the operation produced conflicts in %s", strings.Join(conflicts, ", "))
 	}
 	pendingAfter := sortedDiffNames(ctx, repo)
 	if pendingBefore != pendingAfter {
 		return fmt.Errorf("pending working-copy paths changed")
 	}
-	if changed, _ := jjDiffRange(ctx, repo, tipBefore, "@"); changed != "" {
+	changed, err := jjDiffRange(ctx, repo, tipBefore, "@")
+	if err != nil {
+		return err
+	}
+	if changed != "" {
 		return fmt.Errorf("the working-copy tree changed")
 	}
 
@@ -331,8 +342,14 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 	return nil
 }
 
-func rollback(ctx context.Context, repo *vcs.Repo, opBefore string) {
-	_, _ = xshell.RunIn(ctx, repo.Root, "jj", "op", "restore", opBefore)
+func restoreOperation(ctx context.Context, repo *vcs.Repo, before string) error {
+	if jjOpID(ctx, repo, "--ignore-working-copy") == before {
+		return nil
+	}
+	if err := xshell.Check(xshell.RunIn(ctx, repo.Root, "jj", "op", "restore", before)); err != nil {
+		return fmt.Errorf("jj op restore: %w", err)
+	}
+	return nil
 }
 
 func resolveChange(ctx context.Context, repo *vcs.Repo, rev string) string {
@@ -396,12 +413,12 @@ func jjOpID(ctx context.Context, repo *vcs.Repo, flags ...string) string {
 	return strings.TrimSpace(string(res.Stdout))
 }
 
-func jjHasConflicts(ctx context.Context, repo *vcs.Repo) (bool, error) {
-	res, err := xshell.RunIn(ctx, repo.Root, "jj", "log", "-r", "conflicts()", "--no-graph", "-T", "change_id ++ \"\\n\"")
+func conflictedChanges(ctx context.Context, repo *vcs.Repo) ([]string, error) {
+	res, err := xshell.RunInC(ctx, repo.Root, "jj", "log", "-r", "conflicts()", "--no-graph", "-T", "change_id.short() ++ \"\\n\"")
 	if err = xshell.Check(res, err); err != nil {
-		return true, fmt.Errorf("restructure: conflicts: %w", err)
+		return nil, fmt.Errorf("restructure: conflicts: %w", err)
 	}
-	return strings.TrimSpace(string(res.Stdout)) != "", nil
+	return splitNonEmpty(string(res.Stdout)), nil
 }
 
 func jjDiffRange(ctx context.Context, repo *vcs.Repo, from, to string) (string, error) {

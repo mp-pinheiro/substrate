@@ -78,6 +78,28 @@ grep -qx 'one.sh' < <(jj diff -r "$remainder_change" --name-only) || fail "squas
 grep -qx 'two.sh' < <(jj diff -r "$remainder_change" --name-only) || fail "squash result lost two.sh"
 [ -z "$(jj diff --name-only)" ] || fail "squash left the working copy dirty"
 
+for word in four five six; do
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n"\n' "$word" > two.sh
+    substrate-engine checkpoint --message "refactor(shell): print $word" --path two.sh >/dev/null \
+        || fail "checkpoint of the conflict fixture failed"
+done
+oldest=$(jj log -r @--- --no-graph -T 'change_id')
+newest=$(jj log -r @- --no-graph -T 'change_id')
+stack=$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')
+if substrate-engine restructure --op squash --revision "$newest" --into "$oldest" \
+    --message 'refactor(shell): print words' --allow-change "$oldest" --allow-change "$newest" > "$T/out" 2>&1; then
+    fail "a squash with conflicts succeeded"
+fi
+grep -q "produced conflicts in ${oldest:0:12}.*repository restored to operation" "$T/out" \
+    || fail "the conflict was not reported: $(cat "$T/out")"
+[ -z "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "a failed squash left conflicts in the repository"
+[ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "a failed squash rewrote the commits"
+grep -q six two.sh || fail "a failed squash changed the working copy"
+jj duplicate "$newest" --destination "$seed_change" >/dev/null 2>&1 || fail "unrelated conflict fixture failed"
+[ -n "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "the unrelated fixture has no conflict"
+substrate-engine restructure --op describe --revision "$newest" --message 'refactor(shell): print the last word' \
+    --allow-change "$newest" > "$T/out" 2>&1 || fail "an unrelated conflict blocked a restructure: $(cat "$T/out")"
+
 mkdir -p 'src/routes/(app)/admin' 'src/routes/blog/[slug]'
 printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "admin\\n"\n' > 'src/routes/(app)/admin/+page.sh'
 printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "slug\\n"\n' > 'src/routes/blog/[slug]/+page.sh'
