@@ -32,7 +32,7 @@ function registerRestructureTool(pi: ExtensionAPI): void {
 			name: "substrate_restructure",
 			label: "Substrate restructure",
 			description:
-				"Reshape agent session-authored jj commits with one atomic gated operation: split by paths, describe, or squash. Recoverable via jj op restore. Never pushes.",
+				"Reshape agent session-authored jj commits with one atomic gated operation: split by paths, describe, or squash. Recoverable via jj op revert. Never pushes.",
 			parameters,
 			blockedPrefix: "restructure",
 			checkouts: "pending",
@@ -70,11 +70,13 @@ function registerRestructureTool(pi: ExtensionAPI): void {
 			const receipt = result.receipt;
 			if (!receipt) return blockedToolResult("restructure failed: transaction returned no valid receipt");
 			writeRuntimeState(root, { lastRestructure: receipt });
+			const operations = Array.isArray(receipt.operations) ? receipt.operations : [];
+			const undo = operations.map((id) => `jj op revert ${String(id).slice(0, 12)}`).join(" && ");
 			return {
 				content: [
 					{
 						type: "text" as const,
-						text: `Restructure ${op} applied to ${String(receipt.changeId).slice(0, 12)}. Undo with: jj op restore ${String(receipt.fromOperation).slice(0, 12)}. No push performed.\n${result.summary}`,
+						text: `Restructure ${op} applied to ${String(receipt.changeId).slice(0, 12)}.${undo ? ` Undo with: ${undo}.` : ""} No push performed.\n${result.summary}`,
 					},
 				],
 				details: receipt,

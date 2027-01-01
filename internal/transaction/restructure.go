@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -113,12 +114,14 @@ func runRestructure(ctx context.Context, stop interruption, repo *vcs.Repo, meta
 		return ExitPreflight
 	}
 
-	if err := executeRestructure(ctx, repo, repo.Root, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore, opBefore); err != nil {
-		if restoreErr := restoreOperation(context.WithoutCancel(ctx), repo, opBefore); restoreErr != nil {
-			logx.Err().Line("restructure failed: %v; the repository was not restored: %v\nnext: run jj op restore %s", err, restoreErr, opBefore[:12])
+	own := &ownOperations{repo: repo, before: opBefore}
+	if err := executeRestructure(ctx, own, metadataDir, opts, targetChange, allowedChanges, pendingBefore, tipBefore); err != nil {
+		outcome, undoErr := own.undo(context.WithoutCancel(ctx))
+		if undoErr != nil {
+			logx.Err().Line("restructure failed: %v; its changes were not undone: %v\nnext: find the restructure in jj op log and run jj op revert on it", err, undoErr)
 			return 1
 		}
-		logx.Err().Line("restructure failed: %v; repository restored to operation %s", err, opBefore[:12])
+		logx.Err().Line("restructure failed: %v; %s", err, outcome)
 		return 1
 	}
 
@@ -235,7 +238,57 @@ func rsUsage() {
 	logx.Err().Line("usage: substrate-engine restructure --op split|describe|squash --revision <rev> --message \"type(scope): subject\" [--message2 \"type(scope): subject\"] [--into <rev>] [--path <p> ...] (--session <id> | --allow-change <change-id> ...) [--json]")
 }
 
-func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataDir string, opts restructureOpts, targetChange string, allowedChanges []string, pendingBefore, tipBefore, opBefore string) error {
+type ownOperations struct {
+	repo     *vcs.Repo
+	before   string
+	commands []string
+}
+
+func (o *ownOperations) run(ctx context.Context, command []string, args ...string) error {
+	o.commands = append(o.commands, "jj "+strings.Join(command, " ")+" ")
+	if err := xshell.Check(xshell.RunIn(ctx, o.repo.Root, "jj", slices.Concat(command, args)...)); err != nil {
+		return fmt.Errorf("jj %s rejected the transaction: %w", command[0], err)
+	}
+	return nil
+}
+
+func (o *ownOperations) list(ctx context.Context) ([]string, error) {
+	if len(o.commands) == 0 {
+		return nil, nil
+	}
+	res, err := xshell.RunInC(ctx, o.repo.Root, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "--limit", "200",
+		"-T", `id.short(64) ++ "\0" ++ if(snapshot, "", attributes) ++ " \0"`)
+	if err = xshell.Check(res, err); err != nil {
+		return nil, fmt.Errorf("jj op log: %w", err)
+	}
+	var ids []string
+	fields := strings.Split(string(res.Stdout), "\x00")
+	for i := 0; i+1 < len(fields) && fields[i] != o.before; i += 2 {
+		if slices.ContainsFunc(o.commands, func(command string) bool { return strings.Contains(fields[i+1], command) }) {
+			ids = append(ids, fields[i])
+		}
+	}
+	return ids, nil
+}
+
+func (o *ownOperations) undo(ctx context.Context) (string, error) {
+	ids, err := o.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		return "nothing was changed", nil
+	}
+	for _, id := range ids {
+		if err := xshell.Check(xshell.RunIn(ctx, o.repo.Root, "jj", "op", "revert", id)); err != nil {
+			return "", fmt.Errorf("jj op revert %.12s: %w", id, err)
+		}
+	}
+	return "its changes were undone", nil
+}
+
+func executeRestructure(ctx context.Context, own *ownOperations, metadataDir string, opts restructureOpts, targetChange string, allowedChanges []string, pendingBefore, tipBefore string) error {
+	repo := own.repo
 	var newChanges []string
 	conflictsBefore, err := conflictedChanges(ctx, repo)
 	if err != nil {
@@ -248,9 +301,8 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 			return fmt.Errorf("split requires --path")
 		}
 		childrenBefore, _ := childrenChanges(ctx, repo, targetChange)
-		res, err := xshell.RunIn(ctx, repo.Root, "jj", append([]string{"split", "-r", targetChange, "-m", opts.message, "--"}, vcs.JJPrefixPatterns(opts.paths)...)...)
-		if err != nil || res.Code != 0 {
-			return fmt.Errorf("jj split rejected the transaction")
+		if err := own.run(ctx, []string{"split", "-r", targetChange}, append([]string{"-m", opts.message, "--"}, vcs.JJPrefixPatterns(opts.paths)...)...); err != nil {
+			return err
 		}
 		childrenAfter, _ := childrenChanges(ctx, repo, targetChange)
 		remainder := setDifferenceSorted(childrenBefore, childrenAfter)
@@ -258,17 +310,15 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 			return fmt.Errorf("could not identify the remainder commit")
 		}
 		if opts.message2 != "" {
-			res, err := xshell.RunIn(ctx, repo.Root, "jj", "describe", "-r", remainder[0], "-m", opts.message2)
-			if err != nil || res.Code != 0 {
-				return fmt.Errorf("jj describe rejected the remainder message")
+			if err := own.run(ctx, []string{"describe", "-r", remainder[0]}, "-m", opts.message2); err != nil {
+				return err
 			}
 		}
 		newChanges = append(newChanges, remainder[0])
 
 	case "describe":
-		res, err := xshell.RunIn(ctx, repo.Root, "jj", "describe", "-r", targetChange, "-m", opts.message)
-		if err != nil || res.Code != 0 {
-			return fmt.Errorf("jj describe rejected the transaction")
+		if err := own.run(ctx, []string{"describe", "-r", targetChange}, "-m", opts.message); err != nil {
+			return err
 		}
 
 	case "squash":
@@ -285,9 +335,8 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 		if destChange == targetChange {
 			return fmt.Errorf("squash source and destination are the same commit")
 		}
-		res, err := xshell.RunIn(ctx, repo.Root, "jj", "squash", "--from", targetChange, "--into", destChange, "-m", opts.message)
-		if err != nil || res.Code != 0 {
-			return fmt.Errorf("jj squash rejected the transaction")
+		if err := own.run(ctx, []string{"squash", "--from", targetChange, "--into", destChange}, "-m", opts.message); err != nil {
+			return err
 		}
 	}
 
@@ -316,15 +365,11 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 		targetCommit = "abandoned"
 	}
 
+	operations, _ := own.list(ctx)
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	newJSON := "[]"
-	if len(newChanges) > 0 {
-		data, _ := json.Marshal(newChanges)
-		newJSON = string(data)
-	}
 	receipt := fmt.Sprintf(
-		`{"operation":"restructure","op":"%s","changeId":"%s","commit":"%s","newChangeIds":%s,"revision":"%s","fromOperation":"%s","vcs":"jj","noPush":true,"at":"%s","status":"restructured"}`,
-		opts.op, targetChange, targetCommit, newJSON, newRevision, opBefore, now,
+		`{"operation":"restructure","op":"%s","changeId":"%s","commit":"%s","newChangeIds":%s,"revision":"%s","fromOperation":"%s","operations":%s,"vcs":"jj","noPush":true,"at":"%s","status":"restructured"}`,
+		opts.op, targetChange, targetCommit, jsonList(newChanges), newRevision, own.before, jsonList(operations), now,
 	)
 
 	receiptDir := filepath.Join(metadataDir, "substrate")
@@ -335,21 +380,19 @@ func executeRestructure(ctx context.Context, repo *vcs.Repo, repoRoot, metadataD
 	}
 
 	if opts.session != "" {
-		stateDir := lifecycle.StateDir(metadataDir, repoRoot)
+		stateDir := lifecycle.StateDir(metadataDir, repo.Root)
 		_ = updateSessionAfterRestructure(stateDir, repo, opts.session, newRevision, newChanges)
 	}
 
 	return nil
 }
 
-func restoreOperation(ctx context.Context, repo *vcs.Repo, before string) error {
-	if jjOpID(ctx, repo, "--ignore-working-copy") == before {
-		return nil
+func jsonList(values []string) string {
+	if len(values) == 0 {
+		return "[]"
 	}
-	if err := xshell.Check(xshell.RunIn(ctx, repo.Root, "jj", "op", "restore", before)); err != nil {
-		return fmt.Errorf("jj op restore: %w", err)
-	}
-	return nil
+	data, _ := json.Marshal(values)
+	return string(data)
 }
 
 func resolveChange(ctx context.Context, repo *vcs.Repo, rev string) string {

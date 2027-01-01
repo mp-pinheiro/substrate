@@ -47,7 +47,7 @@ substrate-engine restructure --op split --revision "$target_change" --path one.s
     --allow-change "$target_change" --json > "$T/split.json" 2> "$T/split.err" \
     || fail "split transaction failed: $(cat "$T/split.err")"
 receipt=$(tail -n 1 "$T/split.json")
-jq -e '.status == "restructured" and .op == "split" and (.newChangeIds | length == 1)' <<< "$receipt" >/dev/null \
+jq -e '.status == "restructured" and .op == "split" and (.newChangeIds | length == 1) and (.operations | length == 2)' <<< "$receipt" >/dev/null \
     || fail "split receipt is malformed: $receipt"
 remainder_change=$(jq -r '.newChangeIds[0]' <<< "$receipt")
 [ "$(jj log -r "$target_change" --no-graph -T 'description.first_line()')" = 'refactor(shell): isolate one' ] \
@@ -86,19 +86,41 @@ done
 oldest=$(jj log -r @--- --no-graph -T 'change_id')
 newest=$(jj log -r @- --no-graph -T 'change_id')
 stack=$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')
-if substrate-engine restructure --op squash --revision "$newest" --into "$oldest" \
-    --message 'refactor(shell): print words' --allow-change "$oldest" --allow-change "$newest" > "$T/out" 2>&1; then
-    fail "a squash with conflicts succeeded"
-fi
-grep -q "produced conflicts in ${oldest:0:12}.*repository restored to operation" "$T/out" \
-    || fail "the conflict was not reported: $(cat "$T/out")"
-[ -z "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "a failed squash left conflicts in the repository"
-[ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "a failed squash rewrote the commits"
-grep -q six two.sh || fail "a failed squash changed the working copy"
+jj workspace add "$T/other" >/dev/null 2>&1 || fail "second workspace fixture failed"
+mkdir "$T/busy"
+cat > "$T/busy/jj" <<SH
+#!/usr/bin/env bash
+"$(type -P jj)" "\$@"
+rc=\$?
+case " \$* " in
+    *" \$COMMIT_AFTER "*)
+        cd "$T/other" && date +%N > other.txt && "$(type -P jj)" commit -m "feat: other work \$COMMIT_AFTER" >/dev/null 2>&1 || exit 99 ;;
+esac
+exit "\$rc"
+SH
+chmod +x "$T/busy/jj"
+refuse_squash() {
+    local moment="$1" expected="$2"
+    shift 2
+    if PATH="$T/busy:$PATH" COMMIT_AFTER="$moment" substrate-engine restructure --op squash --revision "$newest" "$@" \
+        --message 'refactor(shell): print words' --allow-change "$oldest" --allow-change "$newest" > "$T/out" 2>&1; then
+        fail "a squash that must fail succeeded after $moment"
+    fi
+    grep -q "$expected" "$T/out" || fail "the failed squash did not report '$expected': $(cat "$T/out")"
+    [ -z "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "a failed squash left conflicts in the repository"
+    [ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "a failed squash rewrote the commits"
+    grep -q six two.sh || fail "a failed squash changed the working copy"
+    [ "$(jj log -r "description(substring:\"other work $moment\")" --no-graph -T '"found"')" = found ] \
+        || fail "a failed squash discarded a commit that another workspace made after $moment"
+}
+refuse_squash squash "produced conflicts in ${oldest:0:12}; its changes were undone" --into "$oldest"
+refuse_squash 'conflicts()' 'squash requires --into; nothing was changed'
 jj duplicate "$newest" --destination "$seed_change" >/dev/null 2>&1 || fail "unrelated conflict fixture failed"
 [ -n "$(jj log -r 'conflicts()' --no-graph -T 'change_id')" ] || fail "the unrelated fixture has no conflict"
 substrate-engine restructure --op describe --revision "$newest" --message 'refactor(shell): print the last word' \
-    --allow-change "$newest" > "$T/out" 2>&1 || fail "an unrelated conflict blocked a restructure: $(cat "$T/out")"
+    --allow-change "$newest" --json > "$T/out" 2>&1 || fail "an unrelated conflict blocked a restructure: $(cat "$T/out")"
+jj op revert "$(tail -n 1 "$T/out" | jq -r '.operations[0]')" >/dev/null 2>&1 || fail "the receipt names no operation to revert"
+[ "$(jj log -r '::@' --no-graph -T 'commit_id ++ "\n"')" = "$stack" ] || fail "reverting the named operation did not undo the describe"
 
 mkdir -p 'src/routes/(app)/admin' 'src/routes/blog/[slug]'
 printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "admin\\n"\n' > 'src/routes/(app)/admin/+page.sh'
@@ -190,7 +212,8 @@ omp_results=$(bun "$T/omp-restructure.ts" "$KIT_ROOT/core/omp/substrate-quality.
     || fail "omp restructure probe failed"
 jq -e '.checkpoint.details.status == "passed"' <<< "$omp_results" >/dev/null \
     || fail "omp checkpoint did not pass: $omp_results"
-jq -e '.restructure.details.status == "restructured" and (.restructure.isError // false) == false' \
+jq -e '.restructure.details.status == "restructured" and (.restructure.isError // false) == false
+    and (.restructure.details.operations[0][:12] as $id | .restructure.content[0].text | contains("Undo with: jj op revert " + $id))' \
     <<< "$omp_results" >/dev/null || fail "omp restructure tool did not apply: $omp_results"
 jq -e '.stop == null' <<< "$omp_results" >/dev/null \
     || fail "omp stop stayed blocked after restructure: $omp_results"
