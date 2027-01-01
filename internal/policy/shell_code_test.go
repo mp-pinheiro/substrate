@@ -25,7 +25,6 @@ func TestInlineCodeFollowsValues(t *testing.T) {
 				"run = dict(cwd=d); subprocess.run(['git','commit','-m','x'], **run)",
 				"exec(\"x = 1 > 0\"); db.execute('delete from a where b > 3')",
 				"shutil.copy('.env','/tmp/x'); subprocess.run(['echo','x > .env'])",
-				"a='x'\n" + strings.Repeat("a=a+a\n", 40) + "open(a,'w')",
 				"p='README.md'\ndef load(): p='.env'; return open(p).read()\nopen(p,'w').write(load())",
 				"class C:\n    path='.env'\n\ndef run():\n    open(path,'w')",
 				"p='.env'; t=open(p).read(); [open(p,'w') for p in ['a','b']]",

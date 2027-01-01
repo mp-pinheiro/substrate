@@ -417,6 +417,7 @@ func TestWholeCommandGuardStaysFast(t *testing.T) {
 	for name, cmd := range map[string]string{
 		"long text": "python3 - <<'PY'\ntext='''" + text + "'''\nopen('docs/a.md','w').write(text)\nPY",
 		"defaults":  `echo "` + nested + `"`,
+		"doubling":  "python3 - <<'PY'\na='x'\n" + strings.Repeat("a=a+a\n", 40) + "open(a,'w')\nPY",
 	} {
 		start := time.Now()
 		judgeShell(Input{Command: cmd, RepoRoot: t.TempDir(), HookEvent: "PreToolUse"}, nil)
